@@ -276,6 +276,8 @@ func (c *CLI) setupCloseHandler() func() {
 
 // persistentPreRun initializes the logger and writer for use by all commands.
 func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
+	command.ReadConfig()
+
 	cfg := config.NewConfig(nil)
 	c.logger = cfg.Logger
 
@@ -284,7 +286,6 @@ func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
 	} else if c.writer == nil {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
 	}
-	command.ReadConfig()
 }
 
 // defaultBinariesPath returns the default path where plugins are installed.
