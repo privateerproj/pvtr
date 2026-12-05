@@ -152,6 +152,8 @@ func TestRunCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 
 	c := NewCLI("1.0.0", "hash", "date")
+	var buf bytes.Buffer
+	routeCobraErrors(c, &buf)
 	c.rootCmd.SetArgs([]string{"run", "unexpected-arg"})
 	err := c.rootCmd.Execute()
 	if err == nil {
@@ -159,5 +161,8 @@ func TestRunCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `unknown command "unexpected-arg" for "pvtr run"`) {
 		t.Errorf("expected error message to indicate unknown command violation, got: %v", err)
+	}
+	if !strings.Contains(buf.String(), `Error: unknown command "unexpected-arg" for "pvtr run"`) {
+		t.Errorf("expected the error line to be captured in the buffer, got: %q", buf.String())
 	}
 }
