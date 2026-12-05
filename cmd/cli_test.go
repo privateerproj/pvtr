@@ -80,10 +80,12 @@ func TestRunCmd_DoesNotPanicWithoutPersistentPreRun(t *testing.T) {
 
 	defer func() {
 		if r := recover(); r != nil {
-			t.Errorf("runCmd.Run panicked without persistentPreRun: %v", r)
+			t.Errorf("runCmd.RunE panicked without persistentPreRun: %v", r)
 		}
 	}()
-	runCmd.Run(runCmd, []string{})
+	if err := runCmd.RunE(runCmd, []string{}); err != nil {
+		t.Errorf("expected nil error from runCmd.RunE, got: %v", err)
+	}
 }
 
 // The harness flags (hub-url, autoinstall) are registered by the SDK, not by
@@ -189,7 +191,6 @@ func TestNewCLI_SubcommandHonorsSetOut(t *testing.T) {
 	}
 }
 
-
 func TestDefaultBinariesPath(t *testing.T) {
 	path := defaultBinariesPath()
 	if path == "" {
@@ -202,6 +203,7 @@ func TestDefaultBinariesPath(t *testing.T) {
 }
 
 func TestExecute(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	var buf bytes.Buffer
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 	c.rootCmd.SetOut(&buf)
@@ -218,6 +220,330 @@ func TestExecute(t *testing.T) {
 	}
 }
 
+func TestExitCodeError(t *testing.T) {
+	baseErr := errors.New("bad input")
+	wrapped := newBadUsageError(baseErr)
+
+	if wrapped.Error() != "bad input" {
+		t.Errorf("expected Error() 'bad input', got %q", wrapped.Error())
+	}
+	if !errors.Is(wrapped, baseErr) {
+		t.Error("expected errors.Is to match wrapped error")
+	}
+
+	var extracted *exitCodeError
+	if !errors.As(wrapped, &extracted) {
+		t.Fatal("expected errors.As to extract *exitCodeError")
+	}
+	if extracted.ExitCode() != int(command.BadUsage) {
+		t.Errorf("expected code %d, got %d", int(command.BadUsage), extracted.ExitCode())
+	}
+	if extracted.isSilent() {
+		t.Error("expected BadUsage error not to be marked silent")
+	}
+
+	internalErr := newInternalError("boom: %w", baseErr)
+	if !errors.As(internalErr, &extracted) || extracted.ExitCode() != int(command.InternalError) {
+		t.Errorf("expected InternalError code %d, got %v", int(command.InternalError), internalErr)
+	}
+	if !errors.Is(internalErr, baseErr) {
+		t.Error("expected newInternalError to wrap underlying error")
+	}
+
+	silentErr := newSilentExitError(int(command.NoTests))
+	if !errors.As(silentErr, &extracted) || extracted.ExitCode() != int(command.NoTests) {
+		t.Errorf("expected NoTests code %d, got %v", int(command.NoTests), silentErr)
+	}
+	if !extracted.isSilent() {
+		t.Error("expected newSilentExitError to be marked silent")
+	}
+	if silentErr.Error() != "command exited with code 5" {
+		t.Errorf("expected fallback Error() message, got %q", silentErr.Error())
+	}
+	if extracted.Unwrap() != nil {
+		t.Errorf("expected nil Unwrap(), got %v", extracted.Unwrap())
+	}
+}
+
+func TestCLI_ExecuteExitCodes(t *testing.T) {
+	tests := []struct {
+		name            string
+		args            []string
+		runExitCode     int
+		addCmd          *cobra.Command
+		wantCode        int
+		wantErrContain  string
+		wantUsageOut    bool
+		wantEmptyOutput bool
+	}{
+		{
+			name:            "successful execution",
+			args:            []string{"run"},
+			runExitCode:     int(command.TestPass),
+			wantCode:        int(command.TestPass),
+			wantEmptyOutput: true,
+		},
+		{
+			name:            "test failure",
+			args:            []string{"run"},
+			runExitCode:     int(command.TestFail),
+			wantCode:        int(command.TestFail),
+			wantEmptyOutput: true,
+		},
+		{
+			name:            "aborted",
+			args:            []string{"run"},
+			runExitCode:     int(command.Aborted),
+			wantCode:        int(command.Aborted),
+			wantEmptyOutput: true,
+		},
+		{
+			name:            "internal error",
+			args:            []string{"run"},
+			runExitCode:     int(command.InternalError),
+			wantCode:        int(command.InternalError),
+			wantEmptyOutput: true,
+		},
+		{
+			name:            "bad usage from harness",
+			args:            []string{"run"},
+			runExitCode:     int(command.BadUsage),
+			wantCode:        int(command.BadUsage),
+			wantEmptyOutput: true,
+		},
+		{
+			name:            "no tests from harness",
+			args:            []string{"run"},
+			runExitCode:     int(command.NoTests),
+			wantCode:        int(command.NoTests),
+			wantEmptyOutput: true,
+		},
+		{
+			name:           "unknown flag maps to BadUsage",
+			args:           []string{"run", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on run maps to BadUsage",
+			args:           []string{"run", "unexpected-arg"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "unexpected-arg" for "pvtr run"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on env maps to BadUsage",
+			args:           []string{"env", "unexpected-arg"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "unexpected-arg" for "pvtr env"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on version maps to BadUsage",
+			args:           []string{"version", "unexpected-arg"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "unexpected-arg" for "pvtr version"`,
+			wantUsageOut:   true,
+		},
+		{
+			name: "generic non-typed execution error exits 1",
+			args: []string{"failing"},
+			addCmd: &cobra.Command{
+				Use: "failing",
+				RunE: func(_ *cobra.Command, _ []string) error {
+					return errors.New("generic failure")
+				},
+			},
+			wantCode:       int(command.TestFail),
+			wantErrContain: "generic failure",
+		},
+		{
+			name: "foreign ExitCode error returns TestFail",
+			args: []string{"foreign"},
+			addCmd: &cobra.Command{
+				Use: "foreign",
+				RunE: func(_ *cobra.Command, _ []string) error {
+					return foreignExitCodeError{code: 255}
+				},
+			},
+			wantCode:       int(command.TestFail),
+			wantErrContain: "child exited",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			origRunFn := runFn
+			defer func() { runFn = origRunFn }()
+			runFn = func(_ context.Context, _ *CLI) int {
+				return tc.runExitCode
+			}
+
+			var outBuf, errBuf bytes.Buffer
+			c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+			if tc.addCmd != nil {
+				c.rootCmd.AddCommand(tc.addCmd)
+			}
+			c.rootCmd.SetOut(&outBuf)
+			c.rootCmd.SetErr(&errBuf)
+			c.rootCmd.SetArgs(tc.args)
+
+			gotCode := c.execute()
+			if gotCode != tc.wantCode {
+				t.Errorf("execute() = %d, want %d (out: %q, err: %q)", gotCode, tc.wantCode, outBuf.String(), errBuf.String())
+			}
+
+			if tc.wantEmptyOutput {
+				if outBuf.Len() != 0 {
+					t.Errorf("expected empty stdout, got %q", outBuf.String())
+				}
+				if errBuf.Len() != 0 {
+					t.Errorf("expected empty stderr, got %q", errBuf.String())
+				}
+			}
+			if tc.wantErrContain != "" && !strings.Contains(errBuf.String(), tc.wantErrContain) {
+				t.Errorf("expected stderr to contain %q, got %q", tc.wantErrContain, errBuf.String())
+			}
+			if tc.wantUsageOut {
+				if !strings.Contains(outBuf.String(), "Usage:") {
+					t.Errorf("expected stdout to contain usage output, got %q", outBuf.String())
+				}
+			} else if strings.Contains(outBuf.String(), "Usage:") || strings.Contains(errBuf.String(), "Usage:") {
+				t.Errorf("expected no usage output, got out=%q err=%q", outBuf.String(), errBuf.String())
+			}
+		})
+	}
+
+	t.Run("version success returns TestPass", func(t *testing.T) {
+		var buf bytes.Buffer
+		c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.addVersionCmd()
+		c.rootCmd.SetArgs([]string{"version"})
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("expected exit code %d, got %d", int(command.TestPass), got)
+		}
+	})
+
+	t.Run("version output failure returns InternalError", func(t *testing.T) {
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetErr(&errBuf)
+		c.addVersionCmd()
+		c.rootCmd.SetArgs([]string{"version"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing version output") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("env output failure returns InternalError", func(t *testing.T) {
+		isolateEnvCmdConfig(t)
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetErr(&errBuf)
+		c.addEnvCmd()
+		c.rootCmd.SetArgs([]string{"env"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing env output") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+}
+
+func TestCLI_ReuseDoesNotLeakSilenceFlags(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	origRunFn := runFn
+	defer func() { runFn = origRunFn }()
+	runCode := int(command.TestFail)
+	runFn = func(_ context.Context, _ *CLI) int {
+		return runCode
+	}
+
+	origGenFn := generatePluginFn
+	defer func() { generatePluginFn = origGenFn }()
+	genCode := int(command.InternalError)
+	generatePluginFn = func(_ *CLI) int {
+		return genCode
+	}
+
+	assertReuse := func(name, subcmd string, failCode int, setSuccess func()) {
+		t.Helper()
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		var outBuf, errBuf bytes.Buffer
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+
+		c.rootCmd.SetArgs([]string{subcmd})
+		if code := c.execute(); code != failCode {
+			t.Fatalf("%s first run: got exit code %d, want %d", name, code, failCode)
+		}
+		if outBuf.Len() != 0 || errBuf.Len() != 0 {
+			t.Fatalf("%s first run: expected empty out/err, got out=%q err=%q", name, outBuf.String(), errBuf.String())
+		}
+
+		outBuf.Reset()
+		errBuf.Reset()
+		c.rootCmd.SetArgs([]string{subcmd, "--unknown-flag"})
+		if code := c.execute(); code != int(command.BadUsage) {
+			t.Fatalf("%s (--unknown-flag): got exit code %d, want %d", name, code, int(command.BadUsage))
+		}
+		if !strings.Contains(errBuf.String(), "unknown flag: --unknown-flag") {
+			t.Errorf("%s (--unknown-flag): expected error on stderr, got %q", name, errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Usage:") {
+			t.Errorf("%s (--unknown-flag): expected usage on stdout, got out=%q err=%q", name, outBuf.String(), errBuf.String())
+		}
+
+		outBuf.Reset()
+		errBuf.Reset()
+		c.rootCmd.SetArgs([]string{subcmd, "unexpected-arg"})
+		if code := c.execute(); code != int(command.BadUsage) {
+			t.Fatalf("%s (unexpected-arg): got exit code %d, want %d", name, code, int(command.BadUsage))
+		}
+		wantMsg := `unknown command "unexpected-arg" for "pvtr ` + subcmd + `"`
+		if !strings.Contains(errBuf.String(), wantMsg) {
+			t.Errorf("%s (unexpected-arg): expected %q on stderr, got %q", name, wantMsg, errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Usage:") {
+			t.Errorf("%s (unexpected-arg): expected usage on stdout, got out=%q err=%q", name, outBuf.String(), errBuf.String())
+		}
+
+		outBuf.Reset()
+		errBuf.Reset()
+		setSuccess()
+		c.rootCmd.SetArgs([]string{subcmd})
+		if code := c.execute(); code != int(command.TestPass) {
+			t.Fatalf("%s success run: got exit code %d, want %d", name, code, int(command.TestPass))
+		}
+		if outBuf.Len() != 0 || errBuf.Len() != 0 {
+			t.Errorf("%s success run: expected empty out/err, got out=%q err=%q", name, outBuf.String(), errBuf.String())
+		}
+	}
+
+	assertReuse("run", "run", int(command.TestFail), func() { runCode = int(command.TestPass) })
+	assertReuse("generate-plugin", "generate-plugin", int(command.InternalError), func() { genCode = int(command.TestPass) })
+}
+
 func TestDefaultBinariesPath_NoHome(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", "")
@@ -229,71 +555,6 @@ func TestDefaultBinariesPath_NoHome(t *testing.T) {
 	if path != expected {
 		t.Errorf("expected fallback %q, got %q", expected, path)
 	}
-}
-
-func TestCLI_ExecuteExitCodes(t *testing.T) {
-	t.Run("success returns TestPass", func(t *testing.T) {
-		var buf bytes.Buffer
-		c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
-		c.addVersionCmd()
-		c.rootCmd.SetArgs([]string{"version"})
-		if got := c.execute(); got != int(command.TestPass) {
-			t.Errorf("expected exit code %d, got %d", int(command.TestPass), got)
-		}
-	})
-
-	t.Run("generic error returns TestFail", func(t *testing.T) {
-		var buf bytes.Buffer
-		c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
-		c.rootCmd.SetErr(&bytes.Buffer{})
-		c.rootCmd.AddCommand(&cobra.Command{
-			Use: "fail",
-			RunE: func(_ *cobra.Command, _ []string) error {
-				return errors.New("boom")
-			},
-		})
-		c.rootCmd.SetArgs([]string{"fail"})
-		if got := c.execute(); got != int(command.TestFail) {
-			t.Errorf("expected exit code %d, got %d", int(command.TestFail), got)
-		}
-	})
-
-	t.Run("version output failure returns InternalError", func(t *testing.T) {
-		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
-		c.rootCmd.SetErr(&bytes.Buffer{})
-		c.addVersionCmd()
-		c.rootCmd.SetArgs([]string{"version"})
-		if got := c.execute(); got != int(command.InternalError) {
-			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
-		}
-	})
-
-	t.Run("env output failure returns InternalError", func(t *testing.T) {
-		isolateEnvCmdConfig(t)
-		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
-		c.rootCmd.SetErr(&bytes.Buffer{})
-		c.addEnvCmd()
-		c.rootCmd.SetArgs([]string{"env"})
-		if got := c.execute(); got != int(command.InternalError) {
-			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
-		}
-	})
-
-	t.Run("foreign ExitCode error returns TestFail", func(t *testing.T) {
-		var buf bytes.Buffer
-		c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
-		c.rootCmd.SetErr(&bytes.Buffer{})
-		c.rootCmd.AddCommand(&cobra.Command{
-			Use: "foreign",
-			RunE: func(_ *cobra.Command, _ []string) error {
-				return foreignExitCodeError{code: 255}
-			},
-		})
-		c.rootCmd.SetArgs([]string{"foreign"})
-		if got := c.execute(); got != int(command.TestFail) {
-			t.Errorf("expected exit code %d, got %d", int(command.TestFail), got)
-		}
-	})
 }
 
 type foreignExitCodeError struct{ code int }

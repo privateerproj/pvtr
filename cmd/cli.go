@@ -47,7 +47,12 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 		Use:              "pvtr",
 		Short:            "pvtr root command",
 		PersistentPreRun: c.persistentPreRun,
+		SilenceErrors:    true,
+		SilenceUsage:     true,
 	}
+	c.rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return newBadUsageError(err)
+	})
 
 	command.SetBase(c.rootCmd)
 	harness.SetHarnessFlags(c.rootCmd)
@@ -70,7 +75,8 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	return c
 }
 
-// Execute runs the root command. This is called by main.main().
+// Execute runs the root command and exits with the resulting status code.
+// This is called by main.main().
 func (c *CLI) Execute() {
 	if code := c.execute(); code != 0 {
 		os.Exit(code)
@@ -78,16 +84,44 @@ func (c *CLI) Execute() {
 }
 
 func (c *CLI) execute() int {
-	if err := c.rootCmd.Execute(); err != nil {
-		// Match only pvtr's own internalError, not wrapped foreign errors
-		// such as *exec.ExitError that also implement ExitCode() int.
-		var ie *internalError
-		if errors.As(err, &ie) {
-			return ie.ExitCode()
-		}
-		return int(command.TestFail)
+	executedCmd, err := c.rootCmd.ExecuteC()
+	if err == nil {
+		return int(command.TestPass)
 	}
-	return int(command.TestPass)
+
+	// Match only pvtr's own exitCodeError, not wrapped foreign errors
+	// such as *exec.ExitError that also implement ExitCode() int.
+	var exitErr *exitCodeError
+	isExitCodeError := errors.As(err, &exitErr)
+
+	// Root silences Cobra's automatic printing for NewCLI so execute() owns the
+	// output policy centrally without mutating per-command Silence* flags.
+	if c.rootCmd.SilenceErrors && (!isExitCodeError || !exitErr.isSilent()) {
+		target := executedCmd
+		if target == nil {
+			target = c.rootCmd
+		}
+		target.PrintErrln(target.ErrPrefix(), err.Error())
+		if isExitCodeError && exitErr.ExitCode() == int(command.BadUsage) {
+			target.Println(target.UsageString())
+		}
+	}
+
+	if isExitCodeError {
+		return exitErr.ExitCode()
+	}
+	return int(command.TestFail)
+}
+
+// badUsageArgs wraps a Cobra positional argument validator so any validation
+// error exits with command.BadUsage while preserving Cobra's message.
+func badUsageArgs(fn cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := fn(cmd, args); err != nil {
+			return newBadUsageError(err)
+		}
+		return nil
+	}
 }
 
 // setupCloseHandler creates a signal listener on a new goroutine which will notify

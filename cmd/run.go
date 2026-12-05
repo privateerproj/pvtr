@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -26,13 +25,14 @@ func (c *CLI) addRunCmd() {
 		Short: "Run plugins that have been specified in the config.",
 		Long: `
 When everything is battoned down, it is time to run forth.`,
-		Args: cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
+		Args: badUsageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			c.logger.Trace("run called")
 			exitCode := runFn(cmd.Context(), c)
-			if exitCode != 0 {
-				os.Exit(exitCode)
+			if exitCode == 0 {
+				return nil
 			}
+			return newSilentExitError(exitCode)
 		},
 	}
 	// Execution-specific flags (output, write-directory, etc.) live on the run

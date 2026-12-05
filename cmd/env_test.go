@@ -445,7 +445,7 @@ func TestEnvCmd_OutputFailureReturnsError(t *testing.T) {
 			if strings.Contains(stderr.String(), "Usage:") {
 				t.Errorf("expected no usage help for an output failure, got:\n%s", stderr.String())
 			}
-			var ie *internalError
+			var ie *exitCodeError
 			if !errors.As(err, &ie) || ie.ExitCode() != int(command.InternalError) {
 				t.Errorf("expected InternalError exit code (%d), got err: %v", int(command.InternalError), err)
 			}
