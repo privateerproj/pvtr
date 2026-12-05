@@ -33,8 +33,8 @@ fi
 ./pvtr version || STATUS=1
 
 # generate-plugin: exit-code contract checks.
-# Codes are defined in privateer-sdk/command/run.go:
-#   TestPass=0  TestFail=1  Aborted=2  InternalError=3  BadUsage=4
+# Codes are defined in privateer-sdk/shared/exitcodes.go (aliased in command/run.go):
+#   TestPass=0  TestFail=1  Aborted=2  InternalError=3  BadUsage=4  NoTests=5
 
 # BadUsage (4): no required flags supplied
 ./pvtr generate-plugin

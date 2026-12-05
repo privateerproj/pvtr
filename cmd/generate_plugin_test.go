@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"log"
 	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command"
 )
 
 func TestGeneratePluginCmd_Flags(t *testing.T) {
@@ -119,5 +122,63 @@ func TestGeneratePluginCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	if !strings.Contains(err.Error(), `unknown command "unexpected-arg" for "pvtr generate-plugin"`) {
 		t.Errorf("expected error message to indicate unknown command violation, got: %v", err)
 	}
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.code != int(command.BadUsage) {
+		t.Errorf("expected BadUsage exit code %d, got err: %v", int(command.BadUsage), err)
+	}
 }
 
+func TestGeneratePluginCmd_ExitCodes(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+	}{
+		{name: "test failure", code: int(command.TestFail)},
+		{name: "aborted", code: int(command.Aborted)},
+		{name: "internal error", code: int(command.InternalError)},
+		{name: "bad usage", code: int(command.BadUsage)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			origGeneratePluginFn := generatePluginFn
+			defer func() { generatePluginFn = origGeneratePluginFn }()
+			generatePluginFn = func(_ *CLI) int {
+				return tc.code
+			}
+
+			var outBuf, errBuf bytes.Buffer
+			c := NewCLI("1.0.0", "hash", "date")
+			c.rootCmd.SetOut(&outBuf)
+			c.rootCmd.SetErr(&errBuf)
+			c.rootCmd.SetArgs([]string{"generate-plugin"})
+
+			err := c.rootCmd.Execute()
+			if err == nil {
+				t.Fatalf("expected error for exit code %d, got nil", tc.code)
+			}
+
+			var exitErr *exitCodeError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("expected *exitCodeError, got %T: %v", err, err)
+			}
+			if exitErr.code != tc.code {
+				t.Errorf("expected exit code %d, got %d", tc.code, exitErr.code)
+			}
+			if strings.Contains(errBuf.String(), "Usage:") {
+				t.Errorf("expected usage output to be suppressed, got %q", errBuf.String())
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("expected no duplicate Cobra error output, got %q", errBuf.String())
+			}
+		})
+	}
+}

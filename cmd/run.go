@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -26,15 +25,23 @@ func (c *CLI) addRunCmd() {
 		Short: "Run plugins that have been specified in the config.",
 		Long: `
 When everything is battoned down, it is time to run forth.`,
-		Args: cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
+		Args: noArgsBadUsage,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = false
+			cmd.SilenceErrors = false
 			c.logger.Trace("run called")
 			exitCode := runFn(cmd.Context(), c)
-			if exitCode != 0 {
-				os.Exit(exitCode)
+			if exitCode == 0 {
+				return nil
 			}
+			// The harness already logged/reported the failure; suppress Cobra's
+			// duplicate error line and usage dump while preserving pre-RunE errors.
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			return &exitCodeError{code: exitCode, silent: true}
 		},
 	}
+	resetSilenceBeforeValidation(runCmd)
 	// Execution-specific flags (output, write-directory, etc.) live on the run
 	// command rather than the shared root, so their shorthands (e.g. -o) do not
 	// collide with sibling subcommands like generate-plugin's --output-dir.
