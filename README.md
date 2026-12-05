@@ -46,7 +46,24 @@ installing. Pass flags after `--`:
 | `-p <dir>` | Install to `<dir>` instead of `~/.privateer/bin` |
 | `-v <version>` | Install a specific release, e.g. `v0.22.0`, instead of the latest |
 | `-y` | Add the install directory to `PATH` without prompting |
+| `-a` | Verify the release provenance attestation before installing (requires GitHub CLI) |
 | `-h` | Print usage and exit |
+
+### Verifying a pvtr release
+
+The installer verifies the SHA-256 checksum of the downloaded release archive
+by default. For additional supply-chain security, use the optional `-a` flag
+to verify the signed SLSA provenance attestation for `checksums.txt` before
+installing.
+
+This requires the [GitHub CLI](https://cli.github.com/) to be installed.
+
+```bash
+/bin/bash -c "$(curl -sSL https://raw.githubusercontent.com/privateerproj/pvtr/main/install.sh)" -- -a
+```
+
+If attestation verification fails, the installer refuses to install the binary.
+Without `-a`, the existing installation behavior remains unchanged.
 
 `PVTR_VERSION` is equivalent to `-v`; the flag wins if both are set. Pin a
 version to keep CI reproducible:

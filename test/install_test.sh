@@ -76,7 +76,14 @@ EOF
 printf '%s  %s\n' "${MOCK_ACTUAL_CHECKSUM:-expected-checksum}" "$1"
 EOF
 
-    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum"
+    cat <<'EOF' > "$mock_bin/gh"
+#!/bin/bash
+printf '%s\n' "$*" >> "${MOCK_GH_ARGS_LOG:-/dev/null}"
+exit "${MOCK_GH_STATUS:-0}"
+EOF
+
+
+    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/gh"
 }
 
 fail() {
@@ -115,6 +122,7 @@ run_in_sandbox() {
         export MOCK_UNAME_S MOCK_UNAME_M MOCK_ARCHIVE_NAME MOCK_CHECKSUMS_CONTENT
         export MOCK_CHECKSUMS_NAME MOCK_ACTUAL_CHECKSUM MOCK_FAIL_CHECKSUM_DOWNLOAD
         export MOCK_TAR_FAIL MOCK_URL_LOG SHELL PVTR_VERSION
+        export MOCK_GH_STATUS MOCK_GH_ARGS_LOG
         bash -c 'source "$1"; snippet="$2"; shift 2; eval "$snippet"' \
             _ "$INSTALL_SCRIPT" "$snippet" "$@" < "${SANDBOX_STDIN:-/dev/null}"
     )
@@ -131,10 +139,12 @@ setup() {
     MOCK_ACTUAL_CHECKSUM=expected-checksum
     MOCK_FAIL_CHECKSUM_DOWNLOAD=0
     MOCK_TAR_FAIL=0
+    MOCK_GH_STATUS=0
+    work_dir="$(mktemp -d)"
+    MOCK_GH_ARGS_LOG="$work_dir/gh-args.txt"
     SHELL=/bin/bash
     PVTR_VERSION=""
     SANDBOX_STDIN=/dev/null
-    work_dir="$(mktemp -d)"
     MOCK_URL_LOG="$work_dir/urls.txt"
 }
 
@@ -261,6 +271,68 @@ test_installs_when_checksum_matches() {
     [[ -x "$work_dir/install/pvtr" ]] || fail "expected pvtr to be executable"
 }
 
+test_main_attestation_flag_verifies_release() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    run_in_sandbox "$work_dir" 'main -a -p "$1" -y' \
+        "$work_dir/install" > /dev/null
+
+    assert_contains "$(cat "$MOCK_GH_ARGS_LOG")" "attestation verify"
+    assert_contains "$(cat "$MOCK_GH_ARGS_LOG")" "--repo privateerproj/pvtr"
+
+    [[ -f "$work_dir/install/pvtr" ]] \
+        || fail "expected installation after successful attestation verification"
+}
+test_default_install_skips_attestation() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    run_in_sandbox "$work_dir" 'download_release "$1" "$2" "$3" "$4"' \
+        "$work_dir/install" Linux_x86_64 https://example.test/latest/download latest \
+        > /dev/null
+
+    [[ ! -s "$MOCK_GH_ARGS_LOG" ]] \
+        || fail "default installation must not verify attestations"
+}
+
+
+
+test_fails_when_attestation_verification_fails() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_STATUS=1
+
+    local output
+    output="$(run_in_sandbox "$work_dir" \
+        'download_release "$1" "$2" "$3" "$4" true' \
+        "$work_dir/install" Linux_x86_64 https://example.test/latest/download latest 2>&1)" \
+        && fail "expected installation to fail when attestation verification fails"
+
+    assert_contains "$output" "Release provenance verification failed"
+    [[ ! -f "$work_dir/install/pvtr" ]] \
+        || fail "must not install when attestation verification fails"
+}
+
+
+test_verifies_attestation_when_enabled() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" \
+        'download_release "$1" "$2" "$3" "$4" true' \
+        "$work_dir/install" Linux_x86_64 https://example.test/latest/download latest 2>&1)" \
+        || fail "Attestation verification should succeed" "$output"
+
+    assert_contains "$output" "Release provenance verified."
+    assert_contains "$(cat "$MOCK_GH_ARGS_LOG")" "attestation verify"
+    assert_contains "$(cat "$MOCK_GH_ARGS_LOG")" "--repo privateerproj/pvtr"
+
+    [[ -f "$work_dir/install/pvtr" ]] ||
+        fail "Expected binary installation after verification"
+}
 test_falls_back_to_legacy_archive_name() {
     local work_dir; setup
     trap 'rm -rf "$work_dir"' RETURN
@@ -629,7 +701,11 @@ test_requires_a_checksum_tool
 test_requires_curl
 test_prerequisites_pass_on_a_normal_system
 test_missing_tool_aborts_before_download
+test_main_attestation_flag_verifies_release
 test_installs_when_checksum_matches
+test_default_install_skips_attestation
+test_fails_when_attestation_verification_fails
+test_verifies_attestation_when_enabled
 test_falls_back_to_legacy_archive_name
 test_falls_back_to_legacy_checksums_name
 test_latest_does_not_probe_legacy_checksums_name
