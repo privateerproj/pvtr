@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"errors"
 	"log"
 	"os"
 	"os/signal"
@@ -47,6 +48,12 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 		Short:            "pvtr root command",
 		PersistentPreRun: c.persistentPreRun,
 	}
+	c.rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return &exitCodeError{
+			code: int(command.BadUsage),
+			err:  err,
+		}
+	})
 
 	command.SetBase(c.rootCmd)
 	harness.SetHarnessFlags(c.rootCmd)
@@ -66,12 +73,59 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	return c
 }
 
-// Execute runs the root command. This is called by main.main().
+// Execute runs the root command and exits with the resulting status code.
+// This is called by main.main().
 func (c *CLI) Execute() {
-	err := c.rootCmd.Execute()
-	if err != nil {
-		os.Exit(1)
+	if code := c.execute(); code != 0 {
+		os.Exit(code)
 	}
+}
+
+func (c *CLI) execute() int {
+	executedCmd, err := c.rootCmd.ExecuteC()
+	if err != nil {
+		var exitErr *exitCodeError
+		if errors.As(err, &exitErr) {
+			if exitErr.silent && executedCmd != nil {
+				executedCmd.SilenceUsage = false
+				executedCmd.SilenceErrors = false
+			}
+			return exitErr.code
+		}
+		return int(command.TestFail)
+	}
+	return int(command.TestPass)
+}
+
+// resetSilenceBeforeValidation clears temporary RunE silence flags on commands
+// that suppress Cobra output for harness-reported failures, so reusing the same
+// CLI instance does not silence subsequent flag or argument errors.
+func resetSilenceBeforeValidation(cmd *cobra.Command) {
+	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		c.SilenceUsage = false
+		c.SilenceErrors = false
+		return &exitCodeError{
+			code: int(command.BadUsage),
+			err:  err,
+		}
+	})
+	cmd.Args = func(c *cobra.Command, args []string) error {
+		c.SilenceUsage = false
+		c.SilenceErrors = false
+		return noArgsBadUsage(c, args)
+	}
+}
+
+// noArgsBadUsage enforces cobra.NoArgs and wraps any validation error with
+// command.BadUsage so unexpected positional arguments exit with code 4.
+func noArgsBadUsage(cmd *cobra.Command, args []string) error {
+	if err := cobra.NoArgs(cmd, args); err != nil {
+		return &exitCodeError{
+			code: int(command.BadUsage),
+			err:  err,
+		}
+	}
+	return nil
 }
 
 // setupCloseHandler creates a signal listener on a new goroutine which will notify

@@ -3,11 +3,14 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command"
 )
 
 type runContextKey struct{}
@@ -159,5 +162,86 @@ func TestRunCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `unknown command "unexpected-arg" for "pvtr run"`) {
 		t.Errorf("expected error message to indicate unknown command violation, got: %v", err)
+	}
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.code != int(command.BadUsage) {
+		t.Errorf("expected BadUsage exit code %d, got err: %v", int(command.BadUsage), err)
+	}
+}
+
+func TestRunCmd_ExitCodes(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+	}{
+		{name: "test failure", code: int(command.TestFail)},
+		{name: "aborted", code: int(command.Aborted)},
+		{name: "internal error", code: int(command.InternalError)},
+		{name: "bad usage", code: int(command.BadUsage)},
+		{name: "no tests", code: int(command.NoTests)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			origRunFn := runFn
+			defer func() { runFn = origRunFn }()
+			runFn = func(_ context.Context, _ *CLI) int {
+				return tc.code
+			}
+
+			var outBuf, errBuf bytes.Buffer
+			c := NewCLI("1.0.0", "hash", "date")
+			c.rootCmd.SetOut(&outBuf)
+			c.rootCmd.SetErr(&errBuf)
+			c.rootCmd.SetArgs([]string{"run"})
+
+			err := c.rootCmd.Execute()
+			if err == nil {
+				t.Fatalf("expected error for exit code %d, got nil", tc.code)
+			}
+
+			var exitErr *exitCodeError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("expected *exitCodeError, got %T: %v", err, err)
+			}
+			if exitErr.code != tc.code {
+				t.Errorf("expected exit code %d, got %d", tc.code, exitErr.code)
+			}
+			if strings.Contains(errBuf.String(), "Usage:") {
+				t.Errorf("expected usage output to be suppressed, got %q", errBuf.String())
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("expected no duplicate Cobra error output, got %q", errBuf.String())
+			}
+		})
+	}
+}
+
+func TestRunCmd_UnknownFlagReturnsBadUsage(t *testing.T) {
+	t.Cleanup(viper.Reset)
+
+	var errBuf bytes.Buffer
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetErr(&errBuf)
+	c.rootCmd.SetArgs([]string{"run", "--unknown-flag"})
+
+	err := c.rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected unknown flag to fail")
+	}
+	if !strings.Contains(err.Error(), "unknown flag: --unknown-flag") {
+		t.Errorf("expected unknown flag message, got: %v", err)
+	}
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.code != int(command.BadUsage) {
+		t.Errorf("expected BadUsage exit code %d, got err: %v", int(command.BadUsage), err)
 	}
 }
