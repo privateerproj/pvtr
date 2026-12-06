@@ -6,7 +6,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-UPDATE_SCRIPT="$SCRIPT_DIR/update-formula.sh"
+UPDATE_SCRIPT="$SCRIPT_DIR/../.github/scripts/update-formula.sh"
 
 TEST_TMP="$(mktemp -d)"
 trap 'rm -rf "$TEST_TMP"' EXIT
@@ -53,12 +53,9 @@ NEW_TAG="v0.24.4"
 echo "Test 1: Valid formula updates successfully"
 cp "$TEST_TMP/valid_pvtr.rb" "$TEST_TMP/test1.rb"
 bash "$UPDATE_SCRIPT" "$TEST_TMP/test1.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA"
-grep -q "releases/download/${NEW_TAG}/pvtr_Darwin_all.tar.gz" "$TEST_TMP/test1.rb"
-grep -q "sha256 \"${DARWIN_SHA}\"" "$TEST_TMP/test1.rb"
-grep -q "releases/download/${NEW_TAG}/pvtr_Linux_x86_64.tar.gz" "$TEST_TMP/test1.rb"
-grep -q "sha256 \"${AMD64_SHA}\"" "$TEST_TMP/test1.rb"
-grep -q "releases/download/${NEW_TAG}/pvtr_Linux_arm64.tar.gz" "$TEST_TMP/test1.rb"
-grep -q "sha256 \"${ARM64_SHA}\"" "$TEST_TMP/test1.rb"
+grep -A1 "releases/download/${NEW_TAG}/pvtr_Darwin_all.tar.gz" "$TEST_TMP/test1.rb" | grep -q "sha256 \"${DARWIN_SHA}\""
+grep -A1 "releases/download/${NEW_TAG}/pvtr_Linux_x86_64.tar.gz" "$TEST_TMP/test1.rb" | grep -q "sha256 \"${AMD64_SHA}\""
+grep -A1 "releases/download/${NEW_TAG}/pvtr_Linux_arm64.tar.gz" "$TEST_TMP/test1.rb" | grep -q "sha256 \"${ARM64_SHA}\""
 echo "  -> PASSED"
 
 echo "Test 2: Legacy privateer_ prefix is updated to pvtr_"

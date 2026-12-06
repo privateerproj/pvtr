@@ -132,6 +132,6 @@ if ! grep -q "sha256 \"${LINUX_ARM64_SHA}\"" "$TMP_FILE"; then
     exit 1
 fi
 
-# Atomically overwrite target formula
+# Overwrite target formula with validated output
 cp "$TMP_FILE" "$FORMULA_FILE"
 echo "Successfully updated $FORMULA_FILE for release $TAG"

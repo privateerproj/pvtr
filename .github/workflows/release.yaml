@@ -80,7 +80,7 @@ jobs:
           LINUX_AMD64_SHA: ${{ steps.checksums.outputs.linux_amd64_sha256 }}
           LINUX_ARM64_SHA: ${{ steps.checksums.outputs.linux_arm64_sha256 }}
         run: |
-          bash ../pvtr-src/test/update-formula.sh pvtr.rb "$TAG" "$DARWIN_SHA" "$LINUX_AMD64_SHA" "$LINUX_ARM64_SHA"
+          bash ../pvtr-src/.github/scripts/update-formula.sh pvtr.rb "$TAG" "$DARWIN_SHA" "$LINUX_AMD64_SHA" "$LINUX_ARM64_SHA"
 
           # Skip commit if formula is unchanged (e.g., workflow rerun for same tag)
           if git diff --quiet pvtr.rb; then
