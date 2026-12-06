@@ -65,20 +65,6 @@ Installing to a directory you do not own (such as `/usr/local/bin`) requires
 
 Download the latest release from [GitHub Releases](https://github.com/privateerproj/pvtr/releases).
 
-#### Verifying a pvtr release
-
-Every `pvtr` release includes a signed SLSA build provenance attestation covering `checksums.txt` and the release archives. You can verify it with the [GitHub CLI](https://cli.github.com/):
-
-```bash
-gh attestation verify checksums.txt --repo privateerproj/pvtr
-```
-
-Or pass `-a` to `install.sh` to verify `checksums.txt` automatically before installing:
-
-```bash
-/bin/bash -c "$(curl -sSL https://raw.githubusercontent.com/privateerproj/pvtr/main/install.sh)" -- -a
-```
-
 #### Option 4: Build from Source
 
 ```bash
@@ -86,6 +72,21 @@ git clone https://github.com/privateerproj/pvtr.git
 cd pvtr
 go mod tidy
 make build
+```
+
+#### Verifying a pvtr release
+
+Every `pvtr` release includes a signed SLSA build provenance attestation covering `checksums.txt` and the release archives. You can verify it with the [GitHub CLI](https://cli.github.com/) (requires `gh auth login` first):
+
+```bash
+gh attestation verify checksums.txt --repo privateerproj/pvtr \
+  --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml
+```
+
+Or pass `-a` to `install.sh` to verify `checksums.txt` automatically before installing:
+
+```bash
+/bin/bash -c "$(curl -sSL https://raw.githubusercontent.com/privateerproj/pvtr/main/install.sh)" -- -a
 ```
 
 ### Step 3: Choose Your Plugins
