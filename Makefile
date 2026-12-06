@@ -1,22 +1,38 @@
 # Ref: https://www.digitalocean.com/community/tutorials/using-ldflags-to-set-version-information-for-go-applications
 
-BUILD_FLAGS=-X 'main.GitCommitHash=`git rev-parse --short HEAD`' -X 'main.BuiltAt=`date +%FT%T%z`' -X 'main.Version=`git describe --tags`'
-BUILD_WIN_AMD64=@env GOOS=windows GOARCH=amd64 go build -o pvtr-windows-amd64.exe
-BUILD_WIN_ARM64=@env GOOS=windows GOARCH=arm64 go build -o pvtr-windows-arm64.exe
-BUILD_LINUX_AMD64=@env GOOS=linux GOARCH=amd64 go build -o pvtr-linux-amd64
-BUILD_LINUX_ARM64=@env GOOS=linux GOARCH=arm64 go build -o pvtr-linux-arm64
-BUILD_MAC_AMD64=@env GOOS=darwin GOARCH=amd64 go build -o pvtr-darwin-amd64
-BUILD_MAC_ARM64=@env GOOS=darwin GOARCH=arm64 go build -o pvtr-darwin-arm64
-
-# Detect Windows so we can build to pvtr.exe and skip bash-only steps.
-# On Windows make (e.g. via choco/scoop), the OS env var is "Windows_NT".
+# Detect Windows cmd.exe vs a POSIX shell (Linux/macOS or Windows with sh.exe on PATH).
+# On Windows, GNU Make sets $(SHELL) to "sh.exe" by default even when sh.exe is
+# absent and Make falls back to cmd.exe, so probe %ComSpec% expansion directly.
 ifeq ($(OS),Windows_NT)
 	BINARY_NAME=pvtr.exe
-	HAVE_BASH=$(shell where bash 2>NUL)
+ifneq ($(findstring cmd.exe,$(subst CMD.EXE,cmd.exe,$(shell echo %ComSpec%))),)
+	IS_CMD=1
+endif
 else
 	BINARY_NAME=pvtr
-	HAVE_BASH=$(shell command -v bash 2>/dev/null)
 endif
+
+ifdef IS_CMD
+	HAVE_BASH := $(shell bash -c "command -v go >/dev/null 2>&1" >NUL 2>&1 && echo yes)
+	GIT_COMMIT := $(shell git rev-parse --short HEAD 2>NUL)
+	BUILT_AT := $(shell powershell -NoProfile -Command "(Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')" 2>NUL)
+	BUILD_VERSION := $(shell git describe --tags 2>NUL)
+	BUILD_TARGET = @set "GOOS=$(1)" && set "GOARCH=$(2)" && go build -o $(3)
+else
+	HAVE_BASH := $(shell bash -c "command -v go >/dev/null 2>&1" >/dev/null 2>&1 && echo yes)
+	GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+	BUILT_AT := $(shell date +%FT%T%z 2>/dev/null)
+	BUILD_VERSION := $(shell git describe --tags 2>/dev/null)
+	BUILD_TARGET = @GOOS=$(1) GOARCH=$(2) go build -o $(3)
+endif
+
+BUILD_FLAGS=$(strip $(if $(GIT_COMMIT),-X 'main.GitCommitHash=$(GIT_COMMIT)') $(if $(BUILT_AT),-X 'main.BuiltAt=$(BUILT_AT)') $(if $(BUILD_VERSION),-X 'main.Version=$(BUILD_VERSION)'))
+BUILD_WIN_AMD64=$(call BUILD_TARGET,windows,amd64,pvtr-windows-amd64.exe)
+BUILD_WIN_ARM64=$(call BUILD_TARGET,windows,arm64,pvtr-windows-arm64.exe)
+BUILD_LINUX_AMD64=$(call BUILD_TARGET,linux,amd64,pvtr-linux-amd64)
+BUILD_LINUX_ARM64=$(call BUILD_TARGET,linux,arm64,pvtr-linux-arm64)
+BUILD_MAC_AMD64=$(call BUILD_TARGET,darwin,amd64,pvtr-darwin-amd64)
+BUILD_MAC_ARM64=$(call BUILD_TARGET,darwin,arm64,pvtr-darwin-arm64)
 
 .PHONY: build test testcov release binary tidy test-cov release-candidate release-nix release-nix-amd64 release-nix-arm64 release-win release-win-amd64 release-win-arm64 release-mac release-mac-amd64 release-mac-arm64 todo
 
@@ -46,7 +62,11 @@ test-cov:
 	@echo "Running tests and generating coverage output ..."
 	@go test ./... -coverprofile coverage.out -covermode count
 ifeq ($(HAVE_BASH),)
+ifdef IS_CMD
+	@go tool cover -func=coverage.out | findstr "total:"
+else
 	@echo "Current test coverage : $$(go tool cover -func=coverage.out | grep total | grep -Eo '[0-9]+\.[0-9]+') %"
+endif
 	@echo "  >  bash not found; skipping coverage threshold gate"
 else
 	@bash ./test/coverage.sh coverage.out $(or $(TESTCOVERAGE_THRESHOLD),80)
