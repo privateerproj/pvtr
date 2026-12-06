@@ -164,7 +164,7 @@ setup() {
     MOCK_GH_LOG="$work_dir/gh.txt"
 }
 
-# --- platform detection ------------------------------------------------------
+# --- attestation verification ------------------------------------------------
 
 test_attestation_flag_verifies_and_installs() {
     local work_dir; setup
@@ -176,6 +176,7 @@ test_attestation_flag_verifies_and_installs() {
     [[ -x "$work_dir/bin/pvtr" ]] || fail "expected binary to be installed"
     assert_contains "$(cat "$MOCK_GH_LOG")" "attestation verify"
     assert_contains "$(cat "$MOCK_GH_LOG")" "--repo privateerproj/pvtr"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml"
 }
 
 test_attestation_flag_fails_when_gh_verify_fails() {

@@ -195,6 +195,7 @@ download_release() {
 
     if [[ "$verify_attestation" == true ]]; then
         gh attestation verify "$tmp_dir/checksums.txt" --repo "$REPO" \
+            --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml \
             || fail "Attestation verification failed for $checksums; refusing to install."
         echo "Attestation verified."
     fi
