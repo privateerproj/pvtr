@@ -167,8 +167,11 @@ make testcov
 ```bash
 privateer/
 ├── cmd/              # CLI commands (run, list, generate-plugin, etc.)
-├── test/             # Test data and fixtures
-├── build/            # Build scripts and CI configurations
+├── docs/             # Additional documentation
+├── test/             # Test data, fixtures, and integration test scripts
+├── .github/          # CI workflows and issue templates
+├── Dockerfile        # Container image build
+├── Makefile          # Build, test, and release targets
 ├── main.go           # Application entry point
 └── go.mod            # Go module dependencies
 ```
