@@ -45,6 +45,7 @@ installing. Pass flags after `--`:
 | --- | --- |
 | `-p <dir>` | Install to `<dir>` instead of `~/.privateer/bin` |
 | `-v <version>` | Install a specific release, e.g. `v0.22.0`, instead of the latest |
+| `-a` | Verify release build provenance attestation with `gh` (requires GitHub CLI) |
 | `-y` | Add the install directory to `PATH` without prompting |
 | `-h` | Print usage and exit |
 
@@ -63,6 +64,20 @@ Installing to a directory you do not own (such as `/usr/local/bin`) requires
 #### Option 3: Download from Releases
 
 Download the latest release from [GitHub Releases](https://github.com/privateerproj/pvtr/releases).
+
+#### Verifying a pvtr release
+
+Every `pvtr` release includes a signed SLSA build provenance attestation covering `checksums.txt` and the release archives. You can verify it with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify checksums.txt --repo privateerproj/pvtr
+```
+
+Or pass `-a` to `install.sh` to verify `checksums.txt` automatically before installing:
+
+```bash
+/bin/bash -c "$(curl -sSL https://raw.githubusercontent.com/privateerproj/pvtr/main/install.sh)" -- -a
+```
 
 #### Option 4: Build from Source
 
