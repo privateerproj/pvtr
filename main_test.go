@@ -67,6 +67,24 @@ func TestFormatVersion(t *testing.T) {
 			postfix:  "-rc1",
 			expected: "2.0.0-rc1",
 		},
+		{
+			name:     "custom version with unhyphenated platform postfix",
+			version:  "0.22.0",
+			postfix:  "linux",
+			expected: "0.22.0-linux",
+		},
+		{
+			name:     "custom version with unhyphenated rc postfix",
+			version:  "0.22.0",
+			postfix:  "nix-rc",
+			expected: "0.22.0-nix-rc",
+		},
+		{
+			name:     "empty version with unhyphenated postfix",
+			version:  "",
+			postfix:  "darwin",
+			expected: "edge-darwin",
+		},
 	}
 
 	for _, tc := range tests {

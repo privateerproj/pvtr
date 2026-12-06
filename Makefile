@@ -1,6 +1,6 @@
 # Ref: https://www.digitalocean.com/community/tutorials/using-ldflags-to-set-version-information-for-go-applications
 
-BUILD_FLAGS=-X 'main.GitCommitHash=`git rev-parse --short HEAD`' -X 'main.BuiltAt=`date +%FT%T%z`' -X 'main.Version=`git describe --tags`'
+BUILD_FLAGS=-X 'main.GitCommitHash=`git rev-parse --short HEAD`' -X 'main.BuiltAt=`date +%FT%T%z`' -X 'main.Version=`git describe --tags 2>/dev/null`'
 BUILD_WIN_AMD64=@env GOOS=windows GOARCH=amd64 go build -o pvtr-windows-amd64.exe
 BUILD_WIN_ARM64=@env GOOS=windows GOARCH=arm64 go build -o pvtr-windows-arm64.exe
 BUILD_LINUX_AMD64=@env GOOS=linux GOARCH=amd64 go build -o pvtr-linux-amd64

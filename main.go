@@ -5,6 +5,7 @@ package main
 
 import (
 	"runtime/debug"
+	"strings"
 
 	"github.com/privateerproj/pvtr/cmd"
 )
@@ -50,10 +51,17 @@ func setVCSInfo(settings []debug.BuildSetting) {
 	}
 }
 
-// formatVersion returns the version string, defaulting to "edge" if empty and appending any postfix.
+// formatVersion returns the version string, defaulting to "edge" if empty and
+// appending any non-empty postfix separated by a hyphen.
 func formatVersion(version, postfix string) string {
 	if version == "" {
 		version = "edge"
+	}
+	if postfix == "" {
+		return version
+	}
+	if !strings.HasPrefix(postfix, "-") {
+		return version + "-" + postfix
 	}
 	return version + postfix
 }
