@@ -41,3 +41,6 @@ evaluation_results
 
 # Git worktrees
 .worktrees/
+
+# Local todo list (make todo)
+TODO.md
