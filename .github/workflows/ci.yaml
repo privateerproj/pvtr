@@ -126,3 +126,4 @@ jobs:
         run: |
           docker run --rm pvtr:smoke pvtr --help
           docker run --rm pvtr:smoke pvtr version
+          docker run --rm pvtr:smoke sh -c 'mkdir -p ~/.privateer/bin evaluation_results && pvtr env && test ! -w /usr/local/bin/pvtr'
