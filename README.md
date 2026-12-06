@@ -75,7 +75,13 @@ make build
 
 ### Step 3: Choose Your Plugins
 
-We do not currently maintain an authoritative list of community plugins, but a good place to start would be the OpenSSF's [plugin](https://github.com/revanite-io/pvtr-github-repo) for scanning GitHub repos against the _Open Source Project Security Baseline_.
+Plugins are published to grc.store and named by a coordinate, `<namespace>/<plugin_id>`. To see the ones you can install:
+
+```bash
+pvtr list --installable
+```
+
+To scan a GitHub repo against the _Open Source Project Security Baseline_, use `openssf/github-repo` ([source](https://github.com/ossf/pvtr-github-repo-scanner)). The steps below use it as the example.
 
 ### Step 4: Install & Verify Your Plugins
 
@@ -85,11 +91,42 @@ Install a plugin from grc.store by its coordinate:
 pvtr install <namespace>/<plugin_id>[@<version>]
 ```
 
+For example, `pvtr install openssf/github-repo`.
+
 Every plugin installed this way is checked before it is written to disk: its Sigstore signature, its signer identity (pinned the first time you install it), and its full digest chain. See [Plugin Supply-Chain Security](docs/plugin-supply-chain.md) for the trust model, its first-install limits, and installing from an air-gapped or internal registry.
 
 The default location for plugin binaries is `$HOME/.privateer/bin`. You may specify a different location at runtime via `--binaries-path` if you install your plugins elsewhere.
 
-To review the plugins you have installed, run `pvtr list -a`.
+To review the plugins you have installed, run `pvtr list`.
+
+### Step 5: Write a Config
+
+`pvtr run` reads `./config.yml` by default, or the file you pass with `-c`. Each entry under `targets` names one thing to evaluate and the plugin that evaluates it:
+
+```yaml
+targets:
+  my-repo:                        # any name; results are written under it
+    plugin: openssf/github-repo   # the coordinate you installed
+    policy:
+      catalogs: [osps-baseline]   # the control catalog to assess against
+      applicability: [maturity-1] # which of its requirements apply
+    vars:                         # defined by each plugin; see its README
+      owner: <github org or user>
+      repo: <repo name>
+      token: <GitHub token>
+```
+
+`openssf/github-repo` needs a GitHub token; its [example config](https://github.com/ossf/pvtr-github-repo-scanner/blob/main/example-config.yml) lists the scopes. Don't commit a config that holds a token.
+
+### Step 6: Run and Read the Results
+
+```bash
+pvtr run -l info
+```
+
+pvtr logs at `error` level by default, so a run where every check passes prints nothing. `-l info` prints each passing check as well. If the config is missing a var the plugin requires, the run stops before any check with `missing required variables: [...]`.
+
+Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
 ## Contributing
 
