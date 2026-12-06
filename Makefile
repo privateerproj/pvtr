@@ -45,7 +45,12 @@ tidy:
 test-cov:
 	@echo "Running tests and generating coverage output ..."
 	@go test ./... -coverprofile coverage.out -covermode count
+ifeq ($(HAVE_BASH),)
 	@echo "Current test coverage : $$(go tool cover -func=coverage.out | grep total | grep -Eo '[0-9]+\.[0-9]+') %"
+	@echo "  >  bash not found; skipping coverage threshold gate"
+else
+	@bash ./test/coverage.sh coverage.out $(or $(TESTCOVERAGE_THRESHOLD),80)
+endif
 
 release-candidate: tidy test
 	@echo "  >  Building release candidate for Linux (amd64)..."
@@ -57,9 +62,9 @@ release-candidate: tidy test
 	@echo "  >  Building release candidate for Windows (arm64)..."
 	$(BUILD_WIN_ARM64) -ldflags="$(BUILD_FLAGS) -X 'main.VersionPostfix=win-rc'"
 	@echo "  >  Building release candidate for Darwin (amd64)..."
-	$(BUILD_MAC_AMD64) -ldflags="$(BUILD_FLAGS) -X 'main.VersionPostfix=darwin'"
+	$(BUILD_MAC_AMD64) -ldflags="$(BUILD_FLAGS) -X 'main.VersionPostfix=darwin-rc'"
 	@echo "  >  Building release candidate for Darwin (arm64)..."
-	$(BUILD_MAC_ARM64) -ldflags="$(BUILD_FLAGS) -X 'main.VersionPostfix=darwin'"
+	$(BUILD_MAC_ARM64) -ldflags="$(BUILD_FLAGS) -X 'main.VersionPostfix=darwin-rc'"
 
 release-nix: release-nix-amd64 release-nix-arm64
 
