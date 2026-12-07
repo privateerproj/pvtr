@@ -10,6 +10,9 @@ import (
 	"github.com/privateerproj/privateer-sdk/command/harness"
 )
 
+// exitFn is os.Exit in production and can be swapped in tests to verify exit codes.
+var exitFn = os.Exit
+
 // runFn is the function used by runCmd to execute plugins. It's a package-level
 // variable so tests can swap it out to avoid actually running plugins.
 var runFn = func(ctx context.Context, c *CLI) int {
@@ -29,9 +32,14 @@ When everything is battoned down, it is time to run forth.`,
 		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			c.logger.Trace("run called")
+			if c.configErr != nil {
+				c.logger.Error("failed to read configuration", "error", c.configErr)
+				exitFn(int(command.BadUsage))
+				return
+			}
 			exitCode := runFn(cmd.Context(), c)
 			if exitCode != 0 {
-				os.Exit(exitCode)
+				exitFn(exitCode)
 			}
 		},
 	}

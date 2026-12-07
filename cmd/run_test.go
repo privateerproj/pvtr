@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/spf13/viper"
 )
 
@@ -159,5 +162,89 @@ func TestRunCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `unknown command "unexpected-arg" for "pvtr run"`) {
 		t.Errorf("expected error message to indicate unknown command violation, got: %v", err)
+	}
+}
+
+func TestRunCmd_InvalidConfigExitsBadUsage(t *testing.T) {
+	badFile := filepath.Join(t.TempDir(), "bad-config.yml")
+	if err := os.WriteFile(badFile, []byte("services: [unclosed\n"), 0644); err != nil {
+		t.Fatalf("failed to write malformed config: %v", err)
+	}
+	missingFile := filepath.Join(t.TempDir(), "nonexistent.yml")
+
+	tests := []struct {
+		name       string
+		configPath string
+	}{
+		{name: "missing explicit config", configPath: missingFile},
+		{name: "malformed YAML config", configPath: badFile},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			origRunFn := runFn
+			t.Cleanup(func() { runFn = origRunFn })
+			runFn = func(context.Context, *CLI) int {
+				t.Error("runFn must not be called when config fails to load")
+				return 0
+			}
+
+			origExitFn := exitFn
+			t.Cleanup(func() { exitFn = origExitFn })
+			gotExit := -1
+			exitFn = func(code int) { gotExit = code }
+
+			c := NewCLI("1.0.0", "hash", "date")
+			c.rootCmd.SetArgs([]string{"run", "-c", tc.configPath})
+			if err := c.rootCmd.Execute(); err != nil {
+				t.Fatalf("unexpected cobra execute error: %v", err)
+			}
+
+			if c.configErr == nil {
+				t.Fatal("expected c.configErr to be populated")
+			}
+			if gotExit != int(command.BadUsage) {
+				t.Errorf("expected exit code %d (BadUsage), got %d", int(command.BadUsage), gotExit)
+			}
+		})
+	}
+}
+
+func TestRunCmd_MissingDefaultConfigAllowed(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	origRunFn := runFn
+	t.Cleanup(func() { runFn = origRunFn })
+	called := false
+	runFn = func(context.Context, *CLI) int {
+		called = true
+		return 0
+	}
+
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetArgs([]string{"run"})
+	if err := c.rootCmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if c.configErr != nil {
+		t.Errorf("expected nil configErr when default config is absent, got: %v", c.configErr)
+	}
+	if !called {
+		t.Error("expected runFn to be called when default config is absent")
 	}
 }

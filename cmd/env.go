@@ -32,10 +32,12 @@ func (c *CLI) addEnvCmd() {
 			var configStatus string
 			if configFile == "" {
 				configStatus = "none"
-			} else if _, err := os.Stat(configFile); err == nil {
-				configStatus = fmt.Sprintf("%s (found)", configFile)
-			} else {
+			} else if _, err := os.Stat(configFile); err != nil {
 				configStatus = fmt.Sprintf("%s (not found)", configFile)
+			} else if c.configErr != nil {
+				configStatus = fmt.Sprintf("%s (parse error: %v)", configFile, c.configErr)
+			} else {
+				configStatus = fmt.Sprintf("%s (found)", configFile)
 			}
 
 			pluginsDir := viper.GetString("binaries-path")

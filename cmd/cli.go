@@ -4,10 +4,12 @@
 package cmd
 
 import (
+	"errors"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 
@@ -26,9 +28,10 @@ type CLI struct {
 	buildGitCommitHash string
 	buildTime          string
 
-	logger  hclog.Logger
-	writer  *tabwriter.Writer
-	rootCmd *cobra.Command
+	logger    hclog.Logger
+	writer    *tabwriter.Writer
+	rootCmd   *cobra.Command
+	configErr error
 }
 
 // NewCLI creates a CLI instance with the given build metadata
@@ -89,6 +92,8 @@ func (c *CLI) setupCloseHandler() {
 
 // persistentPreRun initializes the logger and writer for use by all commands.
 func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
+	c.configErr = readConfig()
+
 	cfg := config.NewConfig(nil)
 	c.logger = cfg.Logger
 
@@ -97,7 +102,37 @@ func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
 	} else if c.writer == nil {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
 	}
-	command.ReadConfig()
+}
+
+// readConfig loads configuration from --config (if set) or the default search
+// paths (./config.yml, ~/.privateer/config.yml). Missing default configs are
+// non-fatal so config-free commands continue to work, while explicit --config
+// errors and parse failures are returned.
+func readConfig() error {
+	viper.SetEnvPrefix("PVTR")
+	viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+	viper.AutomaticEnv()
+
+	configPath := viper.GetString("config")
+	if configPath != "" {
+		viper.SetConfigFile(configPath)
+	} else {
+		viper.SetConfigName("config")
+		viper.SetConfigType("yml")
+		viper.AddConfigPath(".")
+		if home, err := os.UserHomeDir(); err == nil {
+			viper.AddConfigPath(filepath.Join(home, ".privateer"))
+		}
+	}
+
+	if err := viper.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if configPath == "" && errors.As(err, &notFound) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // defaultBinariesPath returns the default path where plugins are installed.

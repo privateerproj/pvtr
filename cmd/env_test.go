@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -328,6 +329,70 @@ func TestEnvCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `unknown command "unexpected-arg" for "pvtr env"`) {
 		t.Errorf("expected error message to indicate unknown command violation, got: %v", err)
+	}
+}
+
+func TestEnvCmd_ConfigStatusErrors(t *testing.T) {
+	badFile := filepath.Join(t.TempDir(), "bad-config.yml")
+	if err := os.WriteFile(badFile, []byte("services: [unclosed\n"), 0644); err != nil {
+		t.Fatalf("failed to write malformed config: %v", err)
+	}
+	missingFile := filepath.Join(t.TempDir(), "nonexistent.yml")
+
+	tests := []struct {
+		name       string
+		args       []string
+		wantSubstr string
+		notWant    string
+	}{
+		{
+			name:       "malformed config reports parse error",
+			args:       []string{"env", "-c", badFile},
+			wantSubstr: "(parse error:",
+			notWant:    "(found)",
+		},
+		{
+			name:       "missing explicit config reports not found",
+			args:       []string{"env", "-c", missingFile},
+			wantSubstr: "(not found)",
+			notWant:    "(found)",
+		},
+		{
+			name:       "missing default config reports none",
+			args:       []string{"env"},
+			wantSubstr: "Config:",
+			notWant:    "(parse error:",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Chdir(tmpHome)
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			var outBuf bytes.Buffer
+			c := NewCLI("1.2.3", "a1b2c3d", "2026-01-01T00:00:00Z")
+			c.rootCmd.SetOut(&outBuf)
+			c.rootCmd.SetArgs(tc.args)
+
+			if err := c.rootCmd.Execute(); err != nil {
+				t.Fatalf("expected env to succeed, got: %v", err)
+			}
+
+			out := outBuf.String()
+			if !strings.Contains(out, tc.wantSubstr) {
+				t.Errorf("expected output to contain %q, got:\n%s", tc.wantSubstr, out)
+			}
+			if tc.notWant != "" && strings.Contains(out, tc.notWant) {
+				t.Errorf("expected output NOT to contain %q, got:\n%s", tc.notWant, out)
+			}
+		})
 	}
 }
 
