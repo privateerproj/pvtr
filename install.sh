@@ -213,12 +213,54 @@ The download is corrupt or has been altered in transit."
     echo "Installed $install_dir/pvtr"
 }
 
+# Checks whether a shell config file already adds install_dir to PATH.
+# Strips full-line and inline comments and requires path boundaries on a PATH /
+# fish_add_path line so subdirectories, unrelated variables, or comments do not
+# match as configured.
+config_references_dir() {
+    local config_file="$1" install_dir="$2"
+    [[ -f "$config_file" ]] || return 1
+
+    awk -v dir="$install_dir" '
+        BEGIN {
+            dir_len = length(dir)
+            found = 0
+        }
+        /^[ \t]*#/ { next }
+        {
+            line = $0
+            sub(/[ \t]#.*$/, "", line)
+            if (line !~ /(^|[ \t;])(export[ \t]+)?PATH=/ &&
+                line !~ /(^|[ \t;])(fish_add_path|set[ \t].*[ \t]PATH)([ \t]|$)/) {
+                next
+            }
+            rest = line
+            while ((pos = index(rest, dir)) > 0) {
+                prev = (pos > 1) ? substr(rest, pos - 1, 1) : ""
+                if (prev == "" || prev ~ /^[=:"'\'' \t]$/) {
+                    after_idx = pos + dir_len
+                    nxt = substr(rest, after_idx, 1)
+                    if (nxt == "/" && dir != "/") {
+                        nxt = substr(rest, after_idx + 1, 1)
+                    }
+                    if (nxt == "" || nxt ~ /^[:;"'\'' \t]$/) {
+                        found = 1
+                        exit
+                    }
+                }
+                rest = substr(rest, pos + 1)
+            }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$config_file"
+}
+
 update_path() {
     local install_dir="$1" assume_yes="$2"
     local config_file path_line consent reply
 
     case ":$PATH:" in
-        *":$install_dir:"*) return ;;
+        *":$install_dir:"* | *":$install_dir/:"*) return ;;
     esac
 
     case "$(basename "${SHELL:-}")" in
@@ -246,8 +288,7 @@ update_path() {
             ;;
     esac
 
-    # Ignore commented-out lines so a leftover comment does not read as configured.
-    if grep -vE '^[[:space:]]*#' "$config_file" 2> /dev/null | grep -qF -- "$install_dir"; then
+    if config_references_dir "$config_file" "$install_dir"; then
         echo "$config_file already references $install_dir. Restart your shell to use pvtr."
         return
     fi

@@ -576,6 +576,47 @@ test_commented_out_path_line_is_not_treated_as_configured() {
     assert_equals "$(grep -c "^export PATH" "$work_dir/home/.bashrc")" "1"
 }
 
+test_trailing_slash_in_path_is_recognized() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    run_in_sandbox "$work_dir" 'PATH="$1/:$PATH"; update_path "$1" true' "$work_dir/install" > /dev/null
+    [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not modify shell config when PATH already contains dir with trailing slash"
+}
+
+test_substring_path_in_config_still_adds_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'export PATH="%s/sub:%s-old:$PATH"\n' "$work_dir/install" "$work_dir/install" > "$work_dir/home/.bashrc"
+
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+}
+
+test_non_path_reference_in_config_still_adds_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'PVTR_BACKUP="%s"\n' "$work_dir/install" > "$work_dir/home/.bashrc"
+
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+}
+
+test_inline_comment_in_config_still_adds_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'export FOO=1 # installed in %s\n' "$work_dir/install" > "$work_dir/home/.bashrc"
+
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+}
+
 # --- argument handling -------------------------------------------------------
 
 test_rejects_unexpected_arguments() {
@@ -656,6 +697,10 @@ test_bash_on_macos_uses_bash_profile
 test_bash_on_linux_uses_bashrc
 test_fish_gets_native_path_syntax
 test_commented_out_path_line_is_not_treated_as_configured
+test_trailing_slash_in_path_is_recognized
+test_substring_path_in_config_still_adds_path
+test_non_path_reference_in_config_still_adds_path
+test_inline_comment_in_config_still_adds_path
 test_rejects_unexpected_arguments
 test_rejects_unknown_flag
 test_runs_when_piped_to_bash
