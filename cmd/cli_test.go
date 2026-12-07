@@ -223,3 +223,61 @@ func TestDefaultBinariesPath_NoHome(t *testing.T) {
 		t.Errorf("expected fallback %q, got %q", expected, path)
 	}
 }
+
+func TestCLI_SilencesUsageOnRuntimeError(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Setenv("PVTR_HUB_URL", "http://127.0.0.1:0")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	var outBuf, errBuf bytes.Buffer
+	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&errBuf)
+	c.rootCmd.SetArgs([]string{"login"})
+
+	err := c.rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected login to fail with unreachable hub URL")
+	}
+	errOut := errBuf.String()
+	if !strings.Contains(errOut, "hub discovery") {
+		t.Errorf("expected error output to contain 'hub discovery', got:\n%s", errOut)
+	}
+	if strings.Contains(errOut, "Usage:") || strings.Contains(outBuf.String(), "Usage:") {
+		t.Errorf("expected runtime error not to print Usage, got err:\n%s\nout:\n%s", errOut, outBuf.String())
+	}
+}
+
+func TestCLI_ShowsUsageOnFlagAndArgErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "unknown flag", args: []string{"login", "--nonexistent-flag"}},
+		{name: "unexpected positional arg", args: []string{"env", "unexpected-arg"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(viper.Reset)
+			var outBuf, errBuf bytes.Buffer
+			c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+			c.rootCmd.SetOut(&outBuf)
+			c.rootCmd.SetErr(&errBuf)
+			c.rootCmd.SetArgs(tc.args)
+
+			if err := c.rootCmd.Execute(); err == nil {
+				t.Fatalf("expected %s to return an error", tc.name)
+			}
+			combined := outBuf.String() + errBuf.String()
+			if !strings.Contains(combined, "Usage:") {
+				t.Errorf("expected %s to display Usage, got:\n%s", tc.name, combined)
+			}
+		})
+	}
+}
