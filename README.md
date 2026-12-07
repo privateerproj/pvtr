@@ -81,7 +81,7 @@ Plugins are published to grc.store and named by a coordinate, `<namespace>/<plug
 pvtr list --installable
 ```
 
-To scan a GitHub repo against the _Open Source Project Security Baseline_, use `openssf/github-repo` ([source](https://github.com/ossf/pvtr-github-repo-scanner)). The steps below use it as the example.
+To scan a GitHub repo against the _Open Source Project Security Baseline_, use `openssf/github-repo` ([source](https://github.com/ossf/pvtr-github-repo-scanner)). Install it with `pvtr install openssf/github-repo`, not from the plugin's releases page. The releases download skips the signature and identity checks that `pvtr install` runs. The steps below use it as the example.
 
 ### Step 4: Install & Verify Your Plugins
 
@@ -183,4 +183,4 @@ See the [Security Policy](https://github.com/privateerproj/.github/blob/main/.gi
 
 - **[Privateer SDK](https://github.com/privateerproj/privateer-sdk)** - SDK for developing pvtr plugins
 - **[Privateer Documentation](https://privateerproj.com)** - Complete documentation site
-- **[Example Plugin](https://github.com/privateerproj/raid-wireframe)** - Reference implementation
+- **[Example Plugin](https://github.com/privateerproj/plugin-example)** - Reference implementation
