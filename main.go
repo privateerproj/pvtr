@@ -5,6 +5,7 @@ package main
 
 import (
 	"runtime/debug"
+	"strings"
 
 	"github.com/privateerproj/pvtr/cmd"
 )
@@ -37,13 +38,19 @@ func parseVCSInfo(settings []debug.BuildSetting) (commit, builtAt, postfix strin
 	return
 }
 
-func setVCSInfo(settings []debug.BuildSetting) {
-	commit, builtAt, postfix := parseVCSInfo(settings)
+func setVCSInfo(info *debug.BuildInfo) {
+	commit, builtAt, postfix := parseVCSInfo(info.Settings)
 	if GitCommitHash == "" && commit != "" {
 		GitCommitHash = commit
 	}
 	if BuiltAt == "" && builtAt != "" {
 		BuiltAt = builtAt
+	}
+	// Module builds (`go install pkg@version`) have no vcs.* settings, whereas local
+	// workspace builds (`go build .`) carry vcs.revision and synthesize a VCS
+	// pseudo-version in info.Main.Version on Go 1.24+.
+	if Version == "" && commit == "" && info.Main.Version != "" && info.Main.Version != "(devel)" && !strings.HasSuffix(info.Main.Version, "+dirty") {
+		Version = info.Main.Version
 	}
 	if Version == "" && VersionPostfix == "" && postfix != "" {
 		VersionPostfix = postfix
@@ -68,8 +75,8 @@ var (
 func runMain() {
 	if Version == "" || GitCommitHash == "" || BuiltAt == "" {
 		info, ok := readBuildInfo()
-		if ok {
-			setVCSInfo(info.Settings)
+		if ok && info != nil {
+			setVCSInfo(info)
 		}
 	}
 	Version = formatVersion(Version, VersionPostfix)
