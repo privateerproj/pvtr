@@ -53,9 +53,9 @@ NEW_TAG="v0.24.4"
 echo "Test 1: Valid formula updates successfully"
 cp "$TEST_TMP/valid_pvtr.rb" "$TEST_TMP/test1.rb"
 bash "$UPDATE_SCRIPT" "$TEST_TMP/test1.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA"
-grep -A1 "releases/download/${NEW_TAG}/pvtr_Darwin_all.tar.gz" "$TEST_TMP/test1.rb" | grep -q "sha256 \"${DARWIN_SHA}\""
-grep -A1 "releases/download/${NEW_TAG}/pvtr_Linux_x86_64.tar.gz" "$TEST_TMP/test1.rb" | grep -q "sha256 \"${AMD64_SHA}\""
-grep -A1 "releases/download/${NEW_TAG}/pvtr_Linux_arm64.tar.gz" "$TEST_TMP/test1.rb" | grep -q "sha256 \"${ARM64_SHA}\""
+grep -q "sha256 \"${DARWIN_SHA}\"" < <(grep -A1 "releases/download/${NEW_TAG}/pvtr_Darwin_all.tar.gz" "$TEST_TMP/test1.rb")
+grep -q "sha256 \"${AMD64_SHA}\"" < <(grep -A1 "releases/download/${NEW_TAG}/pvtr_Linux_x86_64.tar.gz" "$TEST_TMP/test1.rb")
+grep -q "sha256 \"${ARM64_SHA}\"" < <(grep -A1 "releases/download/${NEW_TAG}/pvtr_Linux_arm64.tar.gz" "$TEST_TMP/test1.rb")
 echo "  -> PASSED"
 
 echo "Test 2: Legacy privateer_ prefix is updated to pvtr_"
@@ -86,6 +86,68 @@ echo "Test 5: Invalid SHA256 format fails safely"
 cp "$TEST_TMP/valid_pvtr.rb" "$TEST_TMP/test5.rb"
 if bash "$UPDATE_SCRIPT" "$TEST_TMP/test5.rb" "$NEW_TAG" "invalid_short_hash" "$AMD64_SHA" "$ARM64_SHA" 2>/dev/null; then
     echo "  -> FAILED (expected non-zero exit for malformed SHA)" >&2
+    exit 1
+fi
+echo "  -> PASSED"
+
+echo "Test 6: Checksums follow platform conditions, not block order"
+# Swap the intel and arm blocks. A positional replacement would put the
+# amd64 checksum in the arm block.
+awk '
+/elsif OS\.linux\? && Hardware::CPU\.intel\?/ { intel = $0; getline intel_url; getline intel_sha; next }
+/elsif OS\.linux\? && Hardware::CPU\.arm\?/ { print; getline; print; getline; print; print intel; print intel_url; print intel_sha; next }
+{ print }
+' "$TEST_TMP/valid_pvtr.rb" > "$TEST_TMP/test6.rb"
+arm_line=$(grep -n 'CPU\.arm?' "$TEST_TMP/test6.rb" | cut -d: -f1)
+intel_line=$(grep -n 'CPU\.intel?' "$TEST_TMP/test6.rb" | cut -d: -f1)
+if [[ -z "$arm_line" || -z "$intel_line" ]] || (( arm_line > intel_line )); then
+    echo "  -> FAILED (fixture did not swap the intel and arm blocks)" >&2
+    exit 1
+fi
+bash "$UPDATE_SCRIPT" "$TEST_TMP/test6.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA"
+grep -q "sha256 \"${DARWIN_SHA}\"" < <(grep -A1 "releases/download/${NEW_TAG}/pvtr_Darwin_all.tar.gz" "$TEST_TMP/test6.rb")
+grep -q "sha256 \"${AMD64_SHA}\"" < <(grep -A1 "releases/download/${NEW_TAG}/pvtr_Linux_x86_64.tar.gz" "$TEST_TMP/test6.rb")
+grep -q "sha256 \"${ARM64_SHA}\"" < <(grep -A1 "releases/download/${NEW_TAG}/pvtr_Linux_arm64.tar.gz" "$TEST_TMP/test6.rb")
+echo "  -> PASSED"
+
+echo "Test 7: Condition that disagrees with its archive URL fails safely"
+# The intel condition guards the arm64 archive and vice versa, so each
+# checksum would land next to the wrong archive.
+sed -e 's/pvtr_Linux_x86_64/__SWAP__/' -e 's/pvtr_Linux_arm64/pvtr_Linux_x86_64/' -e 's/__SWAP__/pvtr_Linux_arm64/' \
+    "$TEST_TMP/valid_pvtr.rb" > "$TEST_TMP/test7.rb"
+cp "$TEST_TMP/test7.rb" "$TEST_TMP/test7.orig.rb"
+if bash "$UPDATE_SCRIPT" "$TEST_TMP/test7.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA" 2>"$TEST_TMP/test7.err"; then
+    echo "  -> FAILED (expected non-zero exit for mismatched condition and URL)" >&2
+    exit 1
+fi
+if ! grep -q "is not paired" "$TEST_TMP/test7.err"; then
+    echo "  -> FAILED (failed for a reason other than the pairing check)" >&2
+    exit 1
+fi
+if ! cmp -s "$TEST_TMP/test7.rb" "$TEST_TMP/test7.orig.rb"; then
+    echo "  -> FAILED (formula was modified despite validation failure)" >&2
+    exit 1
+fi
+echo "  -> PASSED"
+
+echo "Test 8: Unrecognized platform condition fails safely"
+sed 's/if OS\.mac?/on_macos do/' "$TEST_TMP/valid_pvtr.rb" > "$TEST_TMP/test8.rb"
+cp "$TEST_TMP/test8.rb" "$TEST_TMP/test8.orig.rb"
+if bash "$UPDATE_SCRIPT" "$TEST_TMP/test8.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA" 2>/dev/null; then
+    echo "  -> FAILED (expected non-zero exit for unrecognized condition)" >&2
+    exit 1
+fi
+if ! cmp -s "$TEST_TMP/test8.rb" "$TEST_TMP/test8.orig.rb"; then
+    echo "  -> FAILED (formula was modified despite validation failure)" >&2
+    exit 1
+fi
+echo "  -> PASSED"
+
+echo "Test 9: Rerunning on an updated formula leaves it unchanged"
+cp "$TEST_TMP/test1.rb" "$TEST_TMP/test9.rb"
+bash "$UPDATE_SCRIPT" "$TEST_TMP/test9.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA"
+if ! cmp -s "$TEST_TMP/test1.rb" "$TEST_TMP/test9.rb"; then
+    echo "  -> FAILED (second run changed the formula)" >&2
     exit 1
 fi
 echo "  -> PASSED"

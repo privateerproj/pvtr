@@ -102,35 +102,26 @@ if [[ "$POST_URL_COUNT" -ne 3 || "$POST_SHA_COUNT" -ne 3 ]]; then
     exit 1
 fi
 
-if ! grep -q "releases/download/${TAG}/pvtr_Darwin_all.tar.gz" "$TMP_FILE"; then
-    echo "Error: Darwin URL was not updated correctly" >&2
-    exit 1
-fi
+# Each archive URL must be immediately followed by its own checksum. Checking
+# the URL and checksum separately would pass a formula whose platform
+# condition and archive disagree, pairing a checksum with the wrong archive.
+verify_entry() {
+    local label="$1" archive="$2" sha="$3"
+    if ! grep -qF "releases/download/${TAG}/${archive}\"" "$TMP_FILE"; then
+        echo "Error: ${label} URL was not updated correctly" >&2
+        exit 1
+    fi
+    # Process substitution, not a pipe: under pipefail, grep -q exiting early
+    # can SIGPIPE the producer and fail a check that matched.
+    if ! grep -qF "sha256 \"${sha}\"" < <(grep -A1 -F "releases/download/${TAG}/${archive}\"" "$TMP_FILE"); then
+        echo "Error: ${label} SHA is not paired with the ${label} archive" >&2
+        exit 1
+    fi
+}
 
-if ! grep -q "sha256 \"${DARWIN_SHA}\"" "$TMP_FILE"; then
-    echo "Error: Darwin SHA was not updated correctly" >&2
-    exit 1
-fi
-
-if ! grep -q "releases/download/${TAG}/pvtr_Linux_x86_64.tar.gz" "$TMP_FILE"; then
-    echo "Error: Linux x86_64 URL was not updated correctly" >&2
-    exit 1
-fi
-
-if ! grep -q "sha256 \"${LINUX_AMD64_SHA}\"" "$TMP_FILE"; then
-    echo "Error: Linux x86_64 SHA was not updated correctly" >&2
-    exit 1
-fi
-
-if ! grep -q "releases/download/${TAG}/pvtr_Linux_arm64.tar.gz" "$TMP_FILE"; then
-    echo "Error: Linux arm64 URL was not updated correctly" >&2
-    exit 1
-fi
-
-if ! grep -q "sha256 \"${LINUX_ARM64_SHA}\"" "$TMP_FILE"; then
-    echo "Error: Linux arm64 SHA was not updated correctly" >&2
-    exit 1
-fi
+verify_entry "Darwin" "pvtr_Darwin_all.tar.gz" "$DARWIN_SHA"
+verify_entry "Linux x86_64" "pvtr_Linux_x86_64.tar.gz" "$LINUX_AMD64_SHA"
+verify_entry "Linux arm64" "pvtr_Linux_arm64.tar.gz" "$LINUX_ARM64_SHA"
 
 # Overwrite target formula with validated output
 cp "$TMP_FILE" "$FORMULA_FILE"
