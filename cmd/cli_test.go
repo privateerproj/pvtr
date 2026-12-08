@@ -129,6 +129,26 @@ func TestPersistentPreRun(t *testing.T) {
 	}
 }
 
+func TestPersistentPreRun_EnvVarWithoutConfig(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "debug")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	c := &CLI{}
+	c.persistentPreRun(nil, []string{})
+
+	if c.logger == nil {
+		t.Fatal("expected logger to be initialized after persistentPreRun")
+	}
+	if c.logger.GetLevel() != hclog.Debug {
+		t.Errorf("expected logger level debug from PVTR_LOGLEVEL without config file, got %v", c.logger.GetLevel())
+	}
+}
+
 func TestPersistentPreRun_UsesCmdOutOrStdout(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
