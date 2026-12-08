@@ -98,7 +98,9 @@ awk '
 /elsif OS\.linux\? && Hardware::CPU\.arm\?/ { print; getline; print; getline; print; print intel; print intel_url; print intel_sha; next }
 { print }
 ' "$TEST_TMP/valid_pvtr.rb" > "$TEST_TMP/test6.rb"
-if ! grep -q "pvtr_Linux_arm64" < <(grep -A1 "Hardware::CPU.arm?" "$TEST_TMP/test6.rb"); then
+arm_line=$(grep -n 'CPU\.arm?' "$TEST_TMP/test6.rb" | cut -d: -f1)
+intel_line=$(grep -n 'CPU\.intel?' "$TEST_TMP/test6.rb" | cut -d: -f1)
+if [[ -z "$arm_line" || -z "$intel_line" ]] || (( arm_line > intel_line )); then
     echo "  -> FAILED (fixture did not swap the intel and arm blocks)" >&2
     exit 1
 fi
@@ -114,8 +116,12 @@ echo "Test 7: Condition that disagrees with its archive URL fails safely"
 sed -e 's/pvtr_Linux_x86_64/__SWAP__/' -e 's/pvtr_Linux_arm64/pvtr_Linux_x86_64/' -e 's/__SWAP__/pvtr_Linux_arm64/' \
     "$TEST_TMP/valid_pvtr.rb" > "$TEST_TMP/test7.rb"
 cp "$TEST_TMP/test7.rb" "$TEST_TMP/test7.orig.rb"
-if bash "$UPDATE_SCRIPT" "$TEST_TMP/test7.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA" 2>/dev/null; then
+if bash "$UPDATE_SCRIPT" "$TEST_TMP/test7.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA" 2>"$TEST_TMP/test7.err"; then
     echo "  -> FAILED (expected non-zero exit for mismatched condition and URL)" >&2
+    exit 1
+fi
+if ! grep -q "is not paired" "$TEST_TMP/test7.err"; then
+    echo "  -> FAILED (failed for a reason other than the pairing check)" >&2
     exit 1
 fi
 if ! cmp -s "$TEST_TMP/test7.rb" "$TEST_TMP/test7.orig.rb"; then
@@ -126,8 +132,13 @@ echo "  -> PASSED"
 
 echo "Test 8: Unrecognized platform condition fails safely"
 sed 's/if OS\.mac?/on_macos do/' "$TEST_TMP/valid_pvtr.rb" > "$TEST_TMP/test8.rb"
+cp "$TEST_TMP/test8.rb" "$TEST_TMP/test8.orig.rb"
 if bash "$UPDATE_SCRIPT" "$TEST_TMP/test8.rb" "$NEW_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA" 2>/dev/null; then
     echo "  -> FAILED (expected non-zero exit for unrecognized condition)" >&2
+    exit 1
+fi
+if ! cmp -s "$TEST_TMP/test8.rb" "$TEST_TMP/test8.orig.rb"; then
+    echo "  -> FAILED (formula was modified despite validation failure)" >&2
     exit 1
 fi
 echo "  -> PASSED"
