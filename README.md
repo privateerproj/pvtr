@@ -120,6 +120,8 @@ targets:
 
 `openssf/github-repo` needs a GitHub token; its [example config](https://github.com/ossf/pvtr-github-repo-scanner/blob/main/example-config.yml) lists the scopes. Don't commit a config that holds a token.
 
+Before running, `pvtr config validate` checks the config the way `pvtr run` reads it and lists every problem it finds: a plugin that is not installed, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step.
+
 ### Step 6: Run and Read the Results
 
 ```bash
