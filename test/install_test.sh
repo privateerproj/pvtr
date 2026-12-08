@@ -510,6 +510,21 @@ test_version_flag_beats_env_var() {
     assert_not_contains "$(cat "$MOCK_URL_LOG")" "v0.21.0"
 }
 
+test_rejects_empty_version() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'release_base_url ""' 2>&1)" \
+        && fail "expected release_base_url to reject an empty version"
+    assert_contains "$output" "must not be empty"
+
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1" -v ""' "$work_dir/install" 2>&1)" \
+        && fail "expected main to reject an empty -v flag"
+    assert_contains "$output" "must not be empty"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when -v is empty"
+}
+
 # --- install directory -------------------------------------------------------
 
 test_fails_before_downloading_when_dir_not_writable() {
@@ -552,6 +567,49 @@ test_install_dir_is_normalized() {
     assert_equals "$(run_in_sandbox "$work_dir" 'abspath /opt//pvtr/./bin/')" "/opt/pvtr/bin"
     assert_equals "$(run_in_sandbox "$work_dir" 'abspath /')" "/"
     assert_equals "$(run_in_sandbox "$work_dir" 'abspath /already/absolute')" "/already/absolute"
+}
+
+test_rejects_empty_install_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'abspath ""' 2>&1)" \
+        && fail "expected abspath to reject an empty path"
+    assert_contains "$output" "must not be empty"
+
+    output="$(run_in_sandbox "$work_dir" 'main -p ""' 2>&1)" \
+        && fail "expected main to reject an empty -p flag"
+    assert_contains "$output" "must not be empty"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when -p is empty"
+}
+
+test_fails_before_downloading_when_target_is_a_file() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local file_path="$work_dir/notadir"
+    : > "$file_path"
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' "$file_path" 2>&1)" \
+        && fail "expected main to fail when -p points to an existing file"
+    assert_contains "$output" "not a directory"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when target path is a file"
+}
+
+test_fails_before_downloading_when_parent_is_a_file() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local file_path="$work_dir/notadir"
+    : > "$file_path"
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' "$file_path/bin" 2>&1)" \
+        && fail "expected main to fail when an ancestor of -p is a file"
+    assert_contains "$output" "not a directory"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when an ancestor path is a file"
 }
 
 # --- PATH handling -----------------------------------------------------------
@@ -719,9 +777,13 @@ test_normalizes_version_without_v_prefix
 test_version_flag_reaches_the_download_url
 test_version_env_var_is_honoured
 test_version_flag_beats_env_var
+test_rejects_empty_version
 test_fails_before_downloading_when_dir_not_writable
 test_relative_install_dir_is_made_absolute
 test_install_dir_is_normalized
+test_rejects_empty_install_dir
+test_fails_before_downloading_when_target_is_a_file
+test_fails_before_downloading_when_parent_is_a_file
 test_path_is_not_modified_without_consent
 test_path_is_modified_with_consent
 test_prompt_accepts_yes

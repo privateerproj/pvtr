@@ -44,6 +44,7 @@ abspath() {
     local path="$1" part result=""
     local -a parts=()
 
+    [[ -n "$path" ]] || fail "Install directory path must not be empty."
     [[ "$path" == /* ]] || path="$PWD/$path"
 
     local IFS='/'
@@ -88,6 +89,8 @@ detect_platform() {
 release_base_url() {
     local version="$1"
 
+    [[ -n "$version" ]] || fail "Version must not be empty."
+
     if [[ "$version" == "latest" ]]; then
         printf '%s\n' "https://github.com/${REPO}/releases/latest/download"
         return
@@ -130,7 +133,14 @@ ensure_writable_dir() {
         return
     fi
 
+    if [[ -e "$dir" || -L "$dir" ]]; then
+        fail "$dir exists and is not a directory. Choose another directory with -p."
+    fi
+
     while [[ ! -d "$ancestor" ]]; do
+        if [[ -e "$ancestor" || -L "$ancestor" ]]; then
+            fail "Cannot create $dir: $ancestor exists and is not a directory."
+        fi
         ancestor="$(dirname "$ancestor")"
     done
 
@@ -279,8 +289,14 @@ main() {
 
     while getopts "p:v:yh" opt; do
         case "$opt" in
-            p) install_dir="$OPTARG" ;;
-            v) version="$OPTARG" ;;
+            p)
+                [[ -n "$OPTARG" ]] || fail "Install directory (-p) must not be empty."
+                install_dir="$OPTARG"
+                ;;
+            v)
+                [[ -n "$OPTARG" ]] || fail "Version (-v) must not be empty."
+                version="$OPTARG"
+                ;;
             y) assume_yes=true ;;
             h)
                 usage
