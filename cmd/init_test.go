@@ -33,8 +33,9 @@ func runInit(t *testing.T, pluginsDir string, args ...string) (stdout, stderr st
 // generatedConfig mirrors the parts of the config `pvtr init` writes.
 type generatedConfig struct {
 	Targets map[string]struct {
-		Plugin string `yaml:"plugin"`
-		Policy struct {
+		Plugin  string `yaml:"plugin"`
+		Version string `yaml:"version"`
+		Policy  struct {
 			Catalogs      []string `yaml:"catalogs"`
 			Applicability []string `yaml:"applicability"`
 		} `yaml:"policy"`
@@ -63,7 +64,6 @@ func readFile(t *testing.T, path string) []byte {
 func TestTargetNameFor(t *testing.T) {
 	tests := map[string]string{
 		"openssf/github-repo":           "github-repo",
-		"openssf/github-repo@v0.2.0":    "github-repo",
 		"ossf/pvtr-github-repo-scanner": "pvtr-github-repo-scanner",
 		"plain":                         "plain",
 		"acme/My.Plugin":                "my-plugin",
@@ -81,12 +81,12 @@ func TestTargetNameFor(t *testing.T) {
 }
 
 func TestInitTargets_DisambiguatesNames(t *testing.T) {
-	got := initTargets([]string{"a/x", "b/x", "c/x@v1", "d/y"})
+	got := initTargets([]string{"a/x", "b/x", "c/x@v1", "d/y@1.2.3"})
 	want := []initTarget{
 		{Name: "x", Plugin: "a/x"},
 		{Name: "x-2", Plugin: "b/x"},
-		{Name: "x-3", Plugin: "c/x@v1"},
-		{Name: "y", Plugin: "d/y"},
+		{Name: "x-3", Plugin: "c/x", Version: "v1"},
+		{Name: "y", Plugin: "d/y", Version: "1.2.3"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
@@ -113,7 +113,7 @@ func TestInitPluginRefs_Requested(t *testing.T) {
 }
 
 func TestInitPluginRefs_RejectsInvalidRequested(t *testing.T) {
-	for _, bad := range []string{"", "  ", "a/b c", "a/b\nmalicious: true"} {
+	for _, bad := range []string{"", "  ", "a/b c", "a/b\nmalicious: true", "a/b@", "@v1"} {
 		if _, _, err := initPluginRefs([]string{bad}, t.TempDir()); err == nil {
 			t.Errorf("expected an error for --plugin %q", bad)
 		}
@@ -136,10 +136,10 @@ func TestInitPluginRefs_FromManifest(t *testing.T) {
 	if fromExample {
 		t.Error("expected fromExample=false when plugins are installed")
 	}
-	// Coordinates win over names, two versions collapse to one target, and
-	// entries with neither are skipped.
-	if got := strings.Join(refs, ","); got != "openssf/github-repo,z/legacy" {
-		t.Errorf("got %q, want %q", got, "openssf/github-repo,z/legacy")
+	// The manifest name is used (it is what run matches on), two versions
+	// collapse to one unpinned target, and nameless entries are skipped.
+	if got := strings.Join(refs, ","); got != "ossf/pvtr-github-repo-scanner,z/legacy" {
+		t.Errorf("got %q, want %q", got, "ossf/pvtr-github-repo-scanner,z/legacy")
 	}
 }
 
@@ -243,6 +243,24 @@ func TestRenderInitConfig_ValuesStayStrings(t *testing.T) {
 	}
 }
 
+func TestRenderInitConfig_VersionOnlyWhenPinned(t *testing.T) {
+	data, err := renderInitConfig([]initTarget{{Name: "a", Plugin: "n/a"}, {Name: "b", Plugin: "n/b", Version: "1.0"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("renderInitConfig returned error: %v", err)
+	}
+	cfg := parseGenerated(t, data)
+	if cfg.Targets["a"].Version != "" {
+		t.Errorf("expected no version for an unpinned target, got %q", cfg.Targets["a"].Version)
+	}
+	// "1.0" must stay a string, not become the float 1.
+	if cfg.Targets["b"].Version != "1.0" {
+		t.Errorf("version = %q, want %q", cfg.Targets["b"].Version, "1.0")
+	}
+	if strings.Count(string(data), "version:") != 1 {
+		t.Errorf("expected exactly one version key, got:\n%s", data)
+	}
+}
+
 func TestRenderInitConfig_NoTargets(t *testing.T) {
 	if _, err := renderInitConfig(nil, nil, nil); err == nil {
 		t.Fatal("expected an error with no targets")
@@ -252,7 +270,7 @@ func TestRenderInitConfig_NoTargets(t *testing.T) {
 func TestRenderInitConfig_LoadsInSDK(t *testing.T) {
 	// The real test of the output: the SDK must accept it for a run.
 	data, err := renderInitConfig(
-		[]initTarget{{Name: "github-repo", Plugin: "openssf/github-repo"}, {Name: "other", Plugin: "acme/other"}},
+		initTargets([]string{"openssf/github-repo", "acme/other@v2.0.0"}),
 		[]string{"osps-baseline"},
 		[]string{"maturity-1"},
 	)
@@ -284,8 +302,15 @@ func TestRenderInitConfig_LoadsInSDK(t *testing.T) {
 		strings.Join(cfg.Policy.Applicability, ",") != "maturity-1" {
 		t.Errorf("SDK read policy %+v", cfg.Policy)
 	}
-	if got := viper.GetString("targets.other.plugin"); got != "acme/other" {
-		t.Errorf("targets.other.plugin = %q", got)
+	// A pin must land where the run-time resolver reads it.
+	if got := config.GetServicePlugin("other"); got != "acme/other" {
+		t.Errorf("GetServicePlugin(other) = %q, want acme/other", got)
+	}
+	if got := config.GetServiceVersion("other"); got != "2.0.0" {
+		t.Errorf("GetServiceVersion(other) = %q, want 2.0.0", got)
+	}
+	if got := config.GetServiceVersion("github-repo"); got != "" {
+		t.Errorf("GetServiceVersion(github-repo) = %q, want unpinned", got)
 	}
 }
 
@@ -417,8 +442,8 @@ func TestInitCmd_PluginFlagSkipsManifest(t *testing.T) {
 	}
 
 	cfg := parseGenerated(t, readFile(t, path))
-	if cfg.Targets["scanner"].Plugin != "acme/scanner@v2" {
-		t.Errorf("unexpected targets: %+v", cfg.Targets)
+	if got := cfg.Targets["scanner"]; got.Plugin != "acme/scanner" || got.Version != "v2" {
+		t.Errorf("expected plugin acme/scanner pinned to v2, got: %+v", cfg.Targets)
 	}
 }
 

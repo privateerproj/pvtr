@@ -31,10 +31,13 @@ const (
 	placeholderApplicability = "<applicability>"
 )
 
-// initTarget is one entry under `targets` in the generated config.
+// initTarget is one entry under `targets` in the generated config. Version is
+// written as the target's separate `version` key, which is where the SDK reads
+// a pin from; an "@<version>" left in the plugin field would never resolve.
 type initTarget struct {
-	Name   string
-	Plugin string
+	Name    string
+	Plugin  string
+	Version string
 }
 
 func (c *CLI) addInitCmd() {
@@ -98,7 +101,7 @@ by hand; see the plugin's README.`,
 		},
 	}
 
-	initCmd.Flags().StringSliceP("plugin", "p", nil, "Plugin to add a target for, as <namespace>/<plugin_id> (repeatable; default: installed plugins)")
+	initCmd.Flags().StringSliceP("plugin", "p", nil, "Plugin to add a target for, as <namespace>/<plugin_id>[@<version>] (repeatable; default: installed plugins)")
 	initCmd.Flags().StringSlice("catalog", nil, "Control catalog for every target's policy.catalogs (repeatable)")
 	initCmd.Flags().StringSlice("applicability", nil, "Applicability for every target's policy.applicability (repeatable)")
 	initCmd.Flags().Bool("force", false, "Overwrite the config file if it already exists")
@@ -108,14 +111,17 @@ by hand; see the plugin's README.`,
 
 // initPluginRefs picks the plugins to write targets for: the requested ones
 // if any, else every installed plugin, else the example plugin. fromExample
-// reports the last case. Installed plugins are referenced by their grc.store
-// coordinate when the manifest records one, else by name.
+// reports the last case. Installed plugins are referenced by their manifest
+// name, which is what `pvtr run` matches a target's plugin against (for a
+// grc.store install it is the coordinate). Their version is left unpinned, so
+// the run uses the latest installed one.
 func initPluginRefs(requested []string, binariesPath string) (refs []string, fromExample bool, err error) {
 	if len(requested) > 0 {
 		for _, r := range requested {
 			r = strings.TrimSpace(r)
-			if r == "" || strings.ContainsAny(r, " \t\r\n") {
-				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>", r)
+			plugin, version, pinned := strings.Cut(r, "@")
+			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
+				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
 			}
 			refs = append(refs, r)
 		}
@@ -127,10 +133,7 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 		return nil, false, fmt.Errorf("reading installed plugins (pass --plugin to skip this): %w", err)
 	}
 	for _, p := range installed {
-		switch {
-		case p.Coordinate != "":
-			refs = append(refs, p.Coordinate)
-		case p.Name != "":
+		if p.Name != "" {
 			refs = append(refs, p.Name)
 		}
 	}
@@ -160,30 +163,29 @@ func dedupe(values []string) []string {
 // so it is limited to a safe, portable set.
 var targetNameUnsafe = regexp.MustCompile(`[^a-z0-9_-]+`)
 
-// initTargets names one target per plugin ref after the ref's last path
-// segment ("openssf/github-repo@v1" -> "github-repo"), adding "-2", "-3", ...
-// when two refs would get the same name.
+// initTargets makes one target per plugin ref. A ref's "@<version>" suffix
+// becomes the target's version pin. Targets are named after the plugin id
+// ("openssf/github-repo@v1" -> "github-repo"), adding "-2", "-3", ... when two
+// refs would get the same name.
 func initTargets(refs []string) []initTarget {
 	used := make(map[string]bool, len(refs))
 	targets := make([]initTarget, 0, len(refs))
 	for _, ref := range refs {
-		base := targetNameFor(ref)
+		plugin, version, _ := strings.Cut(ref, "@")
+		base := targetNameFor(plugin)
 		name := base
 		for i := 2; used[name]; i++ {
 			name = base + "-" + strconv.Itoa(i)
 		}
 		used[name] = true
-		targets = append(targets, initTarget{Name: name, Plugin: ref})
+		targets = append(targets, initTarget{Name: name, Plugin: plugin, Version: version})
 	}
 	return targets
 }
 
-// targetNameFor derives a target name from a plugin ref.
-func targetNameFor(ref string) string {
-	name := ref
-	if i := strings.LastIndex(name, "@"); i >= 0 {
-		name = name[:i]
-	}
+// targetNameFor derives a target name from a plugin coordinate.
+func targetNameFor(plugin string) string {
+	name := plugin
 	if i := strings.LastIndex(name, "/"); i >= 0 {
 		name = name[i+1:]
 	}
@@ -216,6 +218,9 @@ func renderInitConfig(targets []initTarget, catalogs, applicability []string) ([
 
 		target := mappingNode()
 		addPair(target, scalarNode("plugin"), scalarNode(t.Plugin))
+		if t.Version != "" {
+			addPair(target, scalarNode("version"), scalarNode(t.Version))
+		}
 		addPair(target, scalarNode("policy"), policy)
 		addPair(target, varsKey, mappingNode())
 
