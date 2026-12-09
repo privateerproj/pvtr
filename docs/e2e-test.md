@@ -1,0 +1,125 @@
+# Local Plugin End To End Test
+
+`test/e2e` checks the path a plugin author takes with pvtr, from a catalog to
+a results file:
+
+1. Build pvtr from this checkout.
+2. `pvtr generate-plugin` from the real
+   [plugin-generator-templates](https://github.com/privateerproj/plugin-generator-templates)
+   and a small test catalog.
+3. Pin the plugin to the SDK version in pvtr's `go.mod`, swap the generated
+   placeholder step and loader for test fixtures, then build the plugin.
+4. `pvtr install --local` the binary and `pvtr list --installed`.
+5. `pvtr run` it with passing, failing and broken configs, and check the exit
+   code and the results file of each run.
+
+It needs no token and no network access to grc.store. Every command gets a
+temporary HOME, no `XDG_` or `PVTR_` variables, a temporary plugin directory
+and `--hub-url http://127.0.0.1:9`, where nothing listens. It does use the network to download
+Go modules for the generated plugin.
+
+## Running it
+
+The test needs a checkout of the templates. Without one it is skipped, so
+`go test ./...` and `make test` are unchanged.
+
+```sh
+git clone https://github.com/privateerproj/plugin-generator-templates.git /tmp/plugin-generator-templates
+PVTR_E2E_TEMPLATES=/tmp/plugin-generator-templates make test-e2e
+```
+
+It takes a few seconds once the Go module cache is warm. The test keeps your
+Go module and build caches, and changes nothing else in your home directory.
+
+To try a template change against pvtr, point `PVTR_E2E_TEMPLATES` at your
+templates branch.
+
+## What it checks
+
+`install --local` and `list --installed`:
+
+* The plugin is installed as `local/e2esvc` (`local/e2esvc.exe` on Windows), its binary is in the plugin
+  directory and `plugins.json` lists it.
+* Installing it again replaces it, and `list --installed` shows it once.
+* Installing a binary that does not exist fails and leaves `plugins.json` as
+  it was.
+* `env` lists it as `local/e2esvc@local`.
+* `list --installed` shows it as installed.
+
+`run`, one target, with the step's outcome set by the `outcome` var:
+
+| Outcome | Exit code | Suite result |
+| --- | --- | --- |
+| `pass` | 0 | Passed |
+| `fail` | 1 | Failed |
+| `review` | 1 | Needs Review |
+| any other value | 1 | Unknown |
+
+For each run it also checks:
+
+* The results file is at `<write-directory>/mytarget/mytarget.json`. pvtr
+  lowercases target names, and so the directory and file names.
+* The requirement ran the generated evaluation plan's step.
+* The requirement outside the target's applicability did not run.
+
+Output and targets:
+
+* `yaml`, `json` and `sarif` output each write a file that parses and reports
+  the requirement.
+* Two targets in one run, one passing and one failing, exit 1 and each write
+  their own results.
+* `--write=false` writes no results.
+
+Failure paths:
+
+| Case | Exit code |
+| --- | --- |
+| The target's plugin is not installed | 4 |
+| The plugin does not provide the requested catalog | 4 |
+| The plugin's loader returns an error | 3 |
+| A step panics | 3 |
+| The installed binary was removed | 3 |
+
+Each failure also checks the error pvtr prints, and that no results file was
+written.
+
+The plugin also runs on its own: `e2esvc debug` with the same config writes a
+results file that reports the failed requirement. Its exit code is not
+checked, because `debug` exits 0 when controls fail
+([privateer-sdk#328](https://github.com/privateerproj/privateer-sdk/issues/328)).
+
+## How the plugin is made
+
+The fixtures are in `test/e2e/testdata`:
+
+* `catalog.yaml` has two controls. `E2E.C01.TR01` applies to the `default`
+  group and `E2E.C02.TR01` only to `extended`.
+* `plugin/steps.go` replaces the generated
+  `evaluation_plans/reusable_steps/steps.go`. It keeps the name of the
+  template's placeholder step, `NotImplemented`, so the generated evaluation
+  plan runs it unchanged. It returns the result named by the `outcome` var, or
+  panics when the var is `panic`.
+* `plugin/data_collection.go` replaces the generated `data/data_collection.go`.
+  Its loader fails when the `loader` var is `fail`.
+
+`generate-plugin` builds against the latest SDK. The test then runs `go get`
+for `privateer-sdk` and `go-gemara` at the versions in pvtr's `go.mod`. Exit
+codes, error text and the results schema come from the SDK, so this keeps an
+SDK release from changing the test's outcome on an unrelated pvtr change. A
+pvtr change that bumps the SDK runs the test against the new version.
+
+Go tools skip `testdata`, so the fixtures are not built as part of pvtr.
+
+When the templates stop generating a file the test replaces, the test fails
+and names the file. That is
+a template change the fixtures need to follow.
+
+## In CI
+
+The `Local Plugin End To End Test` job in
+`.github/workflows/integration.yaml` checks out the templates' default branch
+next to pvtr and runs the test. It turns off the Go cache, so modules and
+builds from the unpinned templates are not saved to the cache other jobs on
+`main` restore. It is not pinned to a templates commit, so a
+template change that breaks pvtr shows up here, as the scanner integration test
+does for the published scanner plugin. The job fails if the test was skipped.
