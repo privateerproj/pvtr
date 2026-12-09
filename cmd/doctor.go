@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -340,17 +342,19 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	check := doctorCheck{Name: "hub"}
 	ctx, cancel := context.WithTimeout(ctx, doctorHubTimeout)
 	defer cancel()
+	shown := displayHubURL(hubURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
 	if err != nil {
 		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("%s is not a valid hub URL: %v", hubURL, err)
+		check.Detail = fmt.Sprintf("%s is not a valid hub URL", shown)
 		check.Fix = "check --hub-url or PVTR_HUB_URL"
 		return check
 	}
 	resp, err := doctorHTTPClient.Do(req)
 	if err != nil {
 		check.Status = doctorWarn
-		check.Detail = fmt.Sprintf("cannot reach %s: %v", hubURL, err)
+		// The client's error names the URL with any password already stripped.
+		check.Detail = fmt.Sprintf("cannot reach %s: %v", shown, err)
 		check.Fix = "pvtr install needs the hub; check your network or proxy, or --hub-url. Installed plugins still run"
 		return check
 	}
@@ -358,13 +362,26 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		check.Status = doctorWarn
-		check.Detail = fmt.Sprintf("%s answered %s", hubURL, resp.Status)
+		// resp.Status carries the server's own reason phrase, and the hub URL
+		// can come from a config.yml in the current directory, so print only
+		// the code and Go's text for it.
+		check.Detail = strings.TrimSpace(fmt.Sprintf("%s answered %d %s", shown, resp.StatusCode, http.StatusText(resp.StatusCode)))
 		check.Fix = "pvtr install needs the hub; check --hub-url, or try again later"
 		return check
 	}
 	check.Status = doctorOK
-	check.Detail = hubURL
+	check.Detail = shown
 	return check
+}
+
+// displayHubURL is the hub URL as doctor prints it: with any password in it
+// redacted, so it stays out of CI logs, or quoted when it does not parse.
+func displayHubURL(hubURL string) string {
+	u, err := url.Parse(hubURL)
+	if err != nil {
+		return strconv.Quote(hubURL)
+	}
+	return u.Redacted()
 }
 
 // writeDoctorReport prints one aligned line per check, with the fix under

@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -364,6 +366,42 @@ func TestDoctorCheckHub(t *testing.T) {
 		t.Errorf("unexpected fix %q", unreachable.Fix)
 	}
 	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://bad host"), doctorFail, "is not a valid hub URL")
+}
+
+// A hub's reason phrase is never printed, so a hostile hub cannot put escape
+// sequences on the terminal, and a password in the hub URL is redacted.
+func TestDoctorCheckHub_PrintsOnlySafeText(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = bufio.NewReader(conn).ReadString('\n')
+			_, _ = conn.Write([]byte("HTTP/1.1 502 \x1b]0;pwned\x07\x1b[2Jgone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+			_ = conn.Close()
+		}
+	}()
+
+	hub := "http://ci-user:s3cret@" + ln.Addr().String()
+	check := doctorCheckHub(context.Background(), hub)
+	expectDoctorCheck(t, check, doctorWarn, "answered 502 Bad Gateway")
+	if strings.ContainsAny(check.Detail, "\x1b\x07") || strings.Contains(check.Detail, "gone") {
+		t.Errorf("the hub's reason phrase reached the output: %q", check.Detail)
+	}
+	if strings.Contains(check.Detail, "s3cret") || !strings.Contains(check.Detail, "ci-user:xxxxx@") {
+		t.Errorf("expected the password redacted, got %q", check.Detail)
+	}
+
+	unreachable := doctorCheckHub(context.Background(), "http://ci-user:s3cret@127.0.0.1:1")
+	if strings.Contains(unreachable.Detail, "s3cret") {
+		t.Errorf("the password reached the unreachable detail: %q", unreachable.Detail)
+	}
 }
 
 func TestDoctorHubURL(t *testing.T) {
