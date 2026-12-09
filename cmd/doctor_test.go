@@ -195,7 +195,7 @@ func TestDoctorCheckBinariesPath(t *testing.T) {
 		}
 		expectDoctorCheck(t, doctorCheckBinariesPath(binDir), doctorOK, binDir)
 		if entries, _ := os.ReadDir(binDir); len(entries) != 0 {
-			t.Errorf("the write probe left files behind: %v", entries)
+			t.Errorf("the writability check left files behind: %v", entries)
 		}
 	})
 	t.Run("read-only", func(t *testing.T) {
@@ -245,6 +245,9 @@ func TestDoctorCheckPlugins(t *testing.T) {
 }
 
 func TestDoctor_DefaultBinariesPath(t *testing.T) {
+	// Start clean too: another test can leave binaries-path bound to a flag
+	// whose default was computed from the real home directory.
+	viper.Reset()
 	t.Cleanup(viper.Reset)
 	viper.Set("write-directory", filepath.Join(t.TempDir(), "results"))
 	home := t.TempDir()
@@ -291,9 +294,56 @@ func TestDoctorCheckWriteDirectory(t *testing.T) {
 	})
 	t.Run("defaults to evaluation_results", func(t *testing.T) {
 		doctorEnv(t)
+		t.Chdir(t.TempDir())
 		viper.Set("write-directory", "")
 		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorOK, "evaluation_results")
 	})
+	t.Run("parent not writable", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not stop this user from writing")
+		}
+		doctorEnv(t)
+		parent := filepath.Join(t.TempDir(), "locked")
+		if err := os.Mkdir(parent, 0o555); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+		viper.Set("write-directory", filepath.Join(parent, "results"))
+		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorFail, "is not writable")
+	})
+}
+
+// doctor only reads: a full run leaves the working directory, the plugins
+// directory and the write directory's parent exactly as they were.
+func TestDoctor_WritesNothing(t *testing.T) {
+	binDir := doctorEnv(t)
+	doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	viper.Set("write-directory", "")
+	before := map[string][]string{cwd: dirNames(t, cwd), binDir: dirNames(t, binDir)}
+
+	c := newTestCLI(&bytes.Buffer{}, "1.2.3", "abc", "now")
+	_ = c.runDoctor(context.Background(), true)
+
+	for dir, names := range before {
+		if after := dirNames(t, dir); strings.Join(after, ",") != strings.Join(names, ",") {
+			t.Errorf("doctor changed %s: %v -> %v", dir, names, after)
+		}
+	}
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	return names
 }
 
 func TestDoctorCheckHub(t *testing.T) {

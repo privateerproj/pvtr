@@ -235,7 +235,7 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 		check.Fix = "move the file aside, or point --binaries-path at a directory"
 		return check
 	}
-	if err := probeWritable(binDir); err != nil {
+	if err := canCreateIn(binDir); err != nil {
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%s is not writable: %v", binDir, err)
 		check.Fix = "pvtr install writes plugins here; fix its permissions or choose another --binaries-path"
@@ -244,17 +244,6 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 	check.Status = doctorOK
 	check.Detail = binDir
 	return check
-}
-
-// probeWritable creates and removes a temporary file in dir.
-func probeWritable(dir string) error {
-	f, err := os.CreateTemp(dir, ".pvtr-doctor-*")
-	if err != nil {
-		return err
-	}
-	name := f.Name()
-	_ = f.Close()
-	return os.Remove(name)
 }
 
 // doctorCheckPlugins lists the installed plugins the way pvtr env does, from
@@ -282,7 +271,9 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 }
 
 // doctorCheckWriteDirectory checks pvtr run can write its results: the directory
-// is writable, or the nearest existing parent is so it can be created.
+// is writable, or the nearest existing parent is so it can be created. Like
+// every check, it only looks: permissions are checked with canCreateIn, and
+// nothing is created.
 func doctorCheckWriteDirectory() doctorCheck {
 	check := doctorCheck{Name: "write-directory"}
 	dir := viper.GetString("write-directory")
@@ -314,7 +305,7 @@ func doctorCheckWriteDirectory() doctorCheck {
 		}
 		existing = parent
 	}
-	if err := probeWritable(existing); err != nil {
+	if err := canCreateIn(existing); err != nil {
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("results go to %s, but %s is not writable: %v", dir, existing, err)
 		check.Fix = "fix its permissions, or set write-directory (-w) to a writable directory"
