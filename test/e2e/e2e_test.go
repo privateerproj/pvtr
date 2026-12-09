@@ -288,6 +288,38 @@ func TestLocalPlugin(t *testing.T) {
 		}
 	})
 
+	t.Run("compare finds what changed between two runs", func(t *testing.T) {
+		for _, output := range []string{"yaml", "json", "gemara"} {
+			t.Run(output, func(t *testing.T) {
+				passing := e.config(t, output, target{name: "myTarget", vars: map[string]string{"outcome": "pass"}})
+				failing := e.config(t, output, target{name: "myTarget", vars: map[string]string{"outcome": "fail"}})
+				e.pvtr(t, "run", "-c", passing)
+				e.pvtr(t, "run", "-c", failing)
+
+				r := e.pvtr(t, "compare", e.results(passing), e.results(failing))
+				if r.code != testFail {
+					t.Fatalf("a regression: want exit %d:\n%s", testFail, r)
+				}
+				if row := lineContaining(r.stdout, "E2E.C01.TR01"); !strings.Contains(row, "mytarget") || !strings.Contains(row, "Passed -> Failed") {
+					t.Errorf("E2E.C01.TR01 is not reported as regressed:\n%s", r)
+				}
+				if !strings.Contains(r.stdout, "Regressed (1)") {
+					t.Errorf("want exactly one regression:\n%s", r)
+				}
+
+				r = e.pvtr(t, "compare", e.results(failing), e.results(passing))
+				if r.code != testPass || !strings.Contains(r.stdout, "Improved (1)") {
+					t.Errorf("an improvement: want exit %d and one improved requirement:\n%s", testPass, r)
+				}
+
+				r = e.pvtr(t, "compare", e.results(passing), e.results(passing))
+				if r.code != testPass || !strings.Contains(r.stdout, "0 regressed, 0 improved, 0 changed, 0 added, 0 removed") {
+					t.Errorf("the same run twice: want exit %d and no changes:\n%s", testPass, r)
+				}
+			})
+		}
+	})
+
 	t.Run("run with write off leaves no files", func(t *testing.T) {
 		cfg := e.config(t, "yaml", target{name: "myTarget", vars: map[string]string{"outcome": "pass"}})
 		r := e.pvtr(t, "run", "-c", cfg, "--write=false")
