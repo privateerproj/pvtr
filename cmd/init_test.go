@@ -123,6 +123,32 @@ func TestInitPluginRefs_RejectsInvalidRequested(t *testing.T) {
 	}
 }
 
+func TestInitPluginRefs_RejectsWhatTheInstallerRefuses(t *testing.T) {
+	for _, bad := range []string{"foo", "a/b/c", "../x", "-a/b", "local/mine", "catalogs/x@v1"} {
+		_, _, err := initPluginRefs([]string{bad}, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "invalid --plugin value") {
+			t.Errorf("--plugin %q: expected an invalid --plugin error, got %v", bad, err)
+			continue
+		}
+		plugin, _, _ := strings.Cut(bad, "@")
+		if want := installCoordinateError(plugin); want == nil || !strings.Contains(err.Error(), want.Error()) {
+			t.Errorf("--plugin %q: error %q does not carry the installer rule %v", bad, err, want)
+		}
+	}
+}
+
+func TestInitPluginRefs_AcceptsInstalledNonCoordinate(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{"local/mine@local":{"name":"local/mine","version":"local","binaryPath":"local/mine"}}}`)
+	refs, _, err := initPluginRefs([]string{"local/mine"}, dir)
+	if err != nil || len(refs) != 1 || refs[0] != "local/mine" {
+		t.Fatalf("expected the installed local plugin to be accepted, got %v, %v", refs, err)
+	}
+	if _, _, err := initPluginRefs([]string{"local/other"}, dir); err == nil {
+		t.Error("expected local/other, which is not installed, to be refused")
+	}
+}
+
 func TestInitPluginRefs_FromManifest(t *testing.T) {
 	dir := t.TempDir()
 	writeManifest(t, dir, `{"plugins":{
@@ -620,6 +646,7 @@ func TestInitCmd_Errors(t *testing.T) {
 	}{
 		"too many args":      {t.TempDir(), []string{"a.yml", "b.yml"}, "accepts at most 1 arg"},
 		"bad plugin":         {t.TempDir(), []string{"-", "-p", "a b"}, "invalid --plugin"},
+		"not a coordinate":   {t.TempDir(), []string{"-", "-p", "foo"}, "is not a grc.store coordinate"},
 		"malformed manifest": {malformed, []string{"-"}, "reading installed plugins"},
 	}
 	for name, tc := range cases {

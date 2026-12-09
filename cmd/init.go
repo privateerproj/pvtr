@@ -120,6 +120,11 @@ by hand; see the plugin's README.`,
 // name, which is what `pvtr run` matches a target's plugin against (for a
 // grc.store install it is the coordinate). Their version is left unpinned, so
 // the run uses the latest installed one.
+//
+// A requested plugin must be a coordinate the installer accepts, the same
+// rule config validate applies to a plugin autoinstall would install, unless
+// it names a plugin that is already installed, such as a local/ one. The
+// manifest is read only for a plugin that fails that rule.
 func initPluginRefs(requested []string, binariesPath string) (refs []string, fromExample bool, err error) {
 	if len(requested) > 0 {
 		for _, r := range requested {
@@ -127,6 +132,9 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			plugin, version, pinned := strings.Cut(r, "@")
 			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
+			}
+			if err := installCoordinateError(plugin); err != nil && !pluginInstalled(binariesPath, plugin) {
+				return nil, false, fmt.Errorf("invalid --plugin value %q: %w", r, err)
 			}
 			refs = append(refs, r)
 		}
@@ -148,6 +156,21 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 	refs = dedupe(refs)
 	sort.Strings(refs)
 	return refs, false, nil
+}
+
+// pluginInstalled reports whether the manifest in binariesPath records a
+// plugin named name. An unreadable manifest counts as not installed.
+func pluginInstalled(binariesPath, name string) bool {
+	installed, err := loadManifestPlugins(binariesPath)
+	if err != nil {
+		return false
+	}
+	for _, p := range installed {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // dedupe drops repeated values, keeping the first occurrence of each.
