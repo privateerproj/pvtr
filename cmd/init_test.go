@@ -1,0 +1,692 @@
+package cmd
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/privateerproj/privateer-sdk/config"
+	"github.com/spf13/viper"
+	yaml "go.yaml.in/yaml/v3"
+)
+
+// runInit runs `pvtr init` with args in a fresh CLI whose binaries-path is
+// pluginsDir, or left unset when it is empty, and returns stdout, stderr and
+// the command's error.
+func runInit(t *testing.T, pluginsDir string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	t.Cleanup(viper.Reset)
+	if pluginsDir != "" {
+		viper.Set("binaries-path", pluginsDir)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	c := newTestCLI(&outBuf, "1.0.0", "hash", "date")
+	c.addInitCmd()
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&errBuf)
+	c.rootCmd.SetArgs(append([]string{"init"}, args...))
+	err = c.rootCmd.Execute()
+	return outBuf.String(), errBuf.String(), err
+}
+
+// generatedConfig mirrors the parts of the config `pvtr init` writes.
+type generatedConfig struct {
+	Targets map[string]struct {
+		Plugin  string `yaml:"plugin"`
+		Version string `yaml:"version"`
+		Policy  struct {
+			Catalogs      []string `yaml:"catalogs"`
+			Applicability []string `yaml:"applicability"`
+		} `yaml:"policy"`
+		Vars map[string]any `yaml:"vars"`
+	} `yaml:"targets"`
+}
+
+func parseGenerated(t *testing.T, data []byte) generatedConfig {
+	t.Helper()
+	var cfg generatedConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("generated config is not valid YAML: %v\n%s", err, data)
+	}
+	return cfg
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	return data
+}
+
+func TestTargetNameFor(t *testing.T) {
+	tests := map[string]string{
+		"openssf/github-repo":           "github-repo",
+		"ossf/pvtr-github-repo-scanner": "pvtr-github-repo-scanner",
+		"plain":                         "plain",
+		"acme/My.Plugin":                "my-plugin",
+		"acme/under_score":              "under_score",
+		"acme/../../etc":                "etc",
+		"acme/...":                      "target",
+		"acme/":                         "target",
+		"":                              "target",
+	}
+	for ref, want := range tests {
+		if got := targetNameFor(ref); got != want {
+			t.Errorf("targetNameFor(%q) = %q, want %q", ref, got, want)
+		}
+	}
+}
+
+func TestInitTargets_DisambiguatesNames(t *testing.T) {
+	got := initTargets([]string{"a/x", "b/x", "c/x@v1", "d/y@1.2.3"})
+	want := []initTarget{
+		{Name: "x", Plugin: "a/x"},
+		{Name: "x-2", Plugin: "b/x"},
+		{Name: "x-3", Plugin: "c/x", Version: "v1"},
+		{Name: "y", Plugin: "d/y", Version: "1.2.3"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("target %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestInitPluginRefs_Requested(t *testing.T) {
+	refs, fromExample, err := initPluginRefs([]string{" b/two ", "a/one", "b/two"}, "/does/not/matter")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if fromExample {
+		t.Error("expected fromExample=false for requested plugins")
+	}
+	// Requested order is kept (no sort), duplicates dropped, spaces trimmed.
+	if got := strings.Join(refs, ","); got != "b/two,a/one" {
+		t.Errorf("got %q, want %q", got, "b/two,a/one")
+	}
+}
+
+func TestInitPluginRefs_RejectsInvalidRequested(t *testing.T) {
+	for _, bad := range []string{"", "  ", "a/b c", "a/b\nmalicious: true", "a/b@", "@v1"} {
+		if _, _, err := initPluginRefs([]string{bad}, t.TempDir()); err == nil {
+			t.Errorf("expected an error for --plugin %q", bad)
+		}
+	}
+}
+
+func TestInitPluginRefs_RejectsWhatTheInstallerRefuses(t *testing.T) {
+	for _, bad := range []string{"foo", "a/b/c", "../x", "-a/b", "local/mine", "catalogs/x@v1"} {
+		_, _, err := initPluginRefs([]string{bad}, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "invalid --plugin value") {
+			t.Errorf("--plugin %q: expected an invalid --plugin error, got %v", bad, err)
+			continue
+		}
+		plugin, _, _ := strings.Cut(bad, "@")
+		if want := installCoordinateError(plugin); want == nil || !strings.Contains(err.Error(), want.Error()) {
+			t.Errorf("--plugin %q: error %q does not carry the installer rule %v", bad, err, want)
+		}
+	}
+}
+
+func TestInitPluginRefs_AcceptsInstalledNonCoordinate(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{"local/mine@local":{"name":"local/mine","version":"local","binaryPath":"local/mine"}}}`)
+	refs, _, err := initPluginRefs([]string{"local/mine"}, dir)
+	if err != nil || len(refs) != 1 || refs[0] != "local/mine" {
+		t.Fatalf("expected the installed local plugin to be accepted, got %v, %v", refs, err)
+	}
+	if _, _, err := initPluginRefs([]string{"local/other"}, dir); err == nil {
+		t.Error("expected local/other, which is not installed, to be refused")
+	}
+}
+
+func TestInitPluginRefs_FromManifest(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{
+		"z/legacy@v1":{"name":"z/legacy","version":"v1","binaryPath":"legacy"},
+		"ossf/pvtr-github-repo-scanner@v0.2.0":{"name":"ossf/pvtr-github-repo-scanner","version":"v0.2.0","binaryPath":"a","coordinate":"openssf/github-repo"},
+		"ossf/pvtr-github-repo-scanner@v0.3.0":{"name":"ossf/pvtr-github-repo-scanner","version":"v0.3.0","binaryPath":"b","coordinate":"openssf/github-repo"},
+		"nameless@":{"name":"","binaryPath":"c"}
+	}}`)
+
+	refs, fromExample, err := initPluginRefs(nil, dir)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if fromExample {
+		t.Error("expected fromExample=false when plugins are installed")
+	}
+	// The manifest name is used (it is what run matches on), two versions
+	// collapse to one unpinned target, and nameless entries are skipped.
+	if got := strings.Join(refs, ","); got != "ossf/pvtr-github-repo-scanner,z/legacy" {
+		t.Errorf("got %q, want %q", got, "ossf/pvtr-github-repo-scanner,z/legacy")
+	}
+}
+
+func TestInitPluginRefs_FallsBackToExample(t *testing.T) {
+	for name, setup := range map[string]func(dir string){
+		"no manifest":    func(string) {},
+		"empty manifest": func(dir string) { writeManifest(t, dir, `{"plugins":{}}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			setup(dir)
+			refs, fromExample, err := initPluginRefs(nil, dir)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !fromExample || len(refs) != 1 || refs[0] != initExamplePlugin {
+				t.Errorf("got refs=%v fromExample=%v, want the example plugin", refs, fromExample)
+			}
+		})
+	}
+}
+
+func TestInitPluginRefs_MalformedManifest(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `not json`)
+
+	_, _, err := initPluginRefs(nil, dir)
+	if err == nil || !strings.Contains(err.Error(), "--plugin") {
+		t.Fatalf("expected an error that suggests --plugin, got: %v", err)
+	}
+}
+
+func TestRenderInitConfig_WithPolicy(t *testing.T) {
+	data, err := renderInitConfig(
+		[]initTarget{{Name: "github-repo", Plugin: "openssf/github-repo"}},
+		[]string{"osps-baseline"},
+		[]string{"maturity-1", "maturity-2"},
+	)
+	if err != nil {
+		t.Fatalf("renderInitConfig returned error: %v", err)
+	}
+
+	cfg := parseGenerated(t, data)
+	target, ok := cfg.Targets["github-repo"]
+	if !ok {
+		t.Fatalf("expected target github-repo, got:\n%s", data)
+	}
+	if target.Plugin != "openssf/github-repo" {
+		t.Errorf("plugin = %q", target.Plugin)
+	}
+	if strings.Join(target.Policy.Catalogs, ",") != "osps-baseline" {
+		t.Errorf("catalogs = %v", target.Policy.Catalogs)
+	}
+	if strings.Join(target.Policy.Applicability, ",") != "maturity-1,maturity-2" {
+		t.Errorf("applicability = %v", target.Policy.Applicability)
+	}
+	if target.Vars == nil || len(target.Vars) != 0 {
+		t.Errorf("expected an empty vars mapping, got %v", target.Vars)
+	}
+	if strings.Contains(string(data), "TODO") {
+		t.Errorf("expected no TODO comments when the policy is given, got:\n%s", data)
+	}
+}
+
+func TestRenderInitConfig_Placeholders(t *testing.T) {
+	data, err := renderInitConfig([]initTarget{{Name: "x", Plugin: "a/x"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("renderInitConfig returned error: %v", err)
+	}
+
+	target := parseGenerated(t, data).Targets["x"]
+	if len(target.Policy.Catalogs) != 1 || target.Policy.Catalogs[0] != placeholderCatalog {
+		t.Errorf("expected the catalog placeholder, got %v", target.Policy.Catalogs)
+	}
+	if len(target.Policy.Applicability) != 1 || target.Policy.Applicability[0] != placeholderApplicability {
+		t.Errorf("expected the applicability placeholder, got %v", target.Policy.Applicability)
+	}
+	if got := strings.Count(string(data), "# TODO:"); got != 2 {
+		t.Errorf("expected 2 TODO comments, got %d:\n%s", got, data)
+	}
+}
+
+func TestRenderInitConfig_ValuesStayStrings(t *testing.T) {
+	// Values YAML would otherwise read as other types, or that look like YAML
+	// syntax, must come back as the exact strings given.
+	tricky := []string{"true", "1.0", "null", "~", "a: b", "[x]", "# not a comment", "quote\"d", "tab\there"}
+	data, err := renderInitConfig([]initTarget{{Name: "x", Plugin: "yes"}}, tricky, tricky)
+	if err != nil {
+		t.Fatalf("renderInitConfig returned error: %v", err)
+	}
+
+	target := parseGenerated(t, data).Targets["x"]
+	if target.Plugin != "yes" {
+		t.Errorf("plugin = %q, want %q", target.Plugin, "yes")
+	}
+	if strings.Join(target.Policy.Catalogs, "|") != strings.Join(tricky, "|") {
+		t.Errorf("catalogs changed:\ngot:  %q\nwant: %q\n%s", target.Policy.Catalogs, tricky, data)
+	}
+	if strings.Join(target.Policy.Applicability, "|") != strings.Join(tricky, "|") {
+		t.Errorf("applicability changed:\ngot:  %q\nwant: %q", target.Policy.Applicability, tricky)
+	}
+}
+
+func TestRenderInitConfig_VersionOnlyWhenPinned(t *testing.T) {
+	data, err := renderInitConfig([]initTarget{{Name: "a", Plugin: "n/a"}, {Name: "b", Plugin: "n/b", Version: "1.0"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("renderInitConfig returned error: %v", err)
+	}
+	cfg := parseGenerated(t, data)
+	if cfg.Targets["a"].Version != "" {
+		t.Errorf("expected no version for an unpinned target, got %q", cfg.Targets["a"].Version)
+	}
+	// "1.0" must stay a string, not become the float 1.
+	if cfg.Targets["b"].Version != "1.0" {
+		t.Errorf("version = %q, want %q", cfg.Targets["b"].Version, "1.0")
+	}
+	if strings.Count(string(data), "version:") != 1 {
+		t.Errorf("expected exactly one version key, got:\n%s", data)
+	}
+}
+
+func TestRenderInitConfig_NoTargets(t *testing.T) {
+	if _, err := renderInitConfig(nil, nil, nil); err == nil {
+		t.Fatal("expected an error with no targets")
+	}
+}
+
+func TestRenderInitConfig_LoadsInSDK(t *testing.T) {
+	// The real test of the output: the SDK must accept it for a run.
+	data, err := renderInitConfig(
+		initTargets([]string{"openssf/github-repo", "acme/other@v2.0.0"}),
+		[]string{"osps-baseline"},
+		[]string{"maturity-1"},
+	)
+	if err != nil {
+		t.Fatalf("renderInitConfig returned error: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	t.Cleanup(viper.Reset)
+	viper.SetConfigFile(path)
+	if err := viper.ReadInConfig(); err != nil {
+		t.Fatalf("viper could not read the generated config: %v", err)
+	}
+	viper.Set("write", false)
+	viper.Set("write-directory", t.TempDir())
+	viper.Set("target", "github-repo")
+
+	cfg := config.NewConfig(nil)
+	if cfg.Error != nil {
+		t.Fatalf("SDK rejected the generated config: %v", cfg.Error)
+	}
+	if cfg.ServiceName != "github-repo" {
+		t.Errorf("ServiceName = %q", cfg.ServiceName)
+	}
+	if strings.Join(cfg.Policy.ControlCatalogs, ",") != "osps-baseline" ||
+		strings.Join(cfg.Policy.Applicability, ",") != "maturity-1" {
+		t.Errorf("SDK read policy %+v", cfg.Policy)
+	}
+	// A pin must land where the run-time resolver reads it.
+	if got := config.GetServicePlugin("other"); got != "acme/other" {
+		t.Errorf("GetServicePlugin(other) = %q, want acme/other", got)
+	}
+	if got := config.GetServiceVersion("other"); got != "2.0.0" {
+		t.Errorf("GetServiceVersion(other) = %q, want 2.0.0", got)
+	}
+	if got := config.GetServiceVersion("github-repo"); got != "" {
+		t.Errorf("GetServiceVersion(github-repo) = %q, want unpinned", got)
+	}
+}
+
+func TestWriteInitConfig_CreatesOwnerOnlyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := writeInitConfig(path, []byte("a: b\n"), false); err != nil {
+		t.Fatalf("writeInitConfig returned error: %v", err)
+	}
+	if got := string(readFile(t, path)); got != "a: b\n" {
+		t.Errorf("content = %q", got)
+	}
+	if runtime.GOOS == "windows" {
+		return // Windows does not have Unix permission bits.
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("permissions = %o, want 600", perm)
+	}
+}
+
+func TestWriteInitConfig_RefusesExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(path, []byte("original\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	err := writeInitConfig(path, []byte("new\n"), false)
+	if err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("expected an error that mentions --force, got: %v", err)
+	}
+	if got := string(readFile(t, path)); got != "original\n" {
+		t.Errorf("existing file was modified: %q", got)
+	}
+}
+
+func TestWriteInitConfig_ForceReplacesLongerFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(path, []byte("a much longer original file\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if err := writeInitConfig(path, []byte("new\n"), true); err != nil {
+		t.Fatalf("writeInitConfig returned error: %v", err)
+	}
+	if got := string(readFile(t, path)); got != "new\n" {
+		t.Errorf("expected the file to be fully replaced, got %q", got)
+	}
+	if runtime.GOOS == "windows" {
+		return // Windows does not have Unix permission bits.
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("permissions after --force = %o, want 600 (the old file was 644)", perm)
+	}
+}
+
+func TestWriteInitConfig_ForceReplacesSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs extra privileges on Windows")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "elsewhere.yml")
+	if err := os.WriteFile(target, []byte("not yours to truncate\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	path := filepath.Join(dir, "config.yml")
+	if err := os.Symlink("elsewhere.yml", path); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if err := writeInitConfig(path, []byte("new\n"), true); err != nil {
+		t.Fatalf("writeInitConfig returned error: %v", err)
+	}
+	if got := string(readFile(t, target)); got != "not yours to truncate\n" {
+		t.Errorf("the symlink's target was written through: %q", got)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Errorf("expected a regular 0600 file at the path, got mode %v", info.Mode())
+	}
+	if got := string(readFile(t, path)); got != "new\n" {
+		t.Errorf("content = %q", got)
+	}
+}
+
+func TestWriteInitConfig_SymlinkNeedsForce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs extra privileges on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	if err := os.Symlink(filepath.Join(dir, "missing.yml"), path); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := writeInitConfig(path, []byte("new\n"), false); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("expected a dangling symlink to count as existing, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing.yml")); !os.IsNotExist(err) {
+		t.Errorf("expected nothing created through the symlink, stat err: %v", err)
+	}
+}
+
+func TestWriteInitConfig_Errors(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]string{
+		"missing parent dir": filepath.Join(dir, "missing", "config.yml"),
+		"path is a dir":      dir,
+	}
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			for _, force := range []bool{false, true} {
+				if err := writeInitConfig(path, []byte("a: b\n"), force); err == nil {
+					t.Errorf("expected an error (force=%v)", force)
+				}
+			}
+		})
+	}
+}
+
+func TestInitCmd_DefaultPathUsesExample(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	stdout, _, err := runInit(t, t.TempDir())
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	cfg := parseGenerated(t, readFile(t, defaultInitPath))
+	if cfg.Targets["github-repo"].Plugin != initExamplePlugin {
+		t.Errorf("expected the example plugin target, got %+v", cfg.Targets)
+	}
+	for _, want := range []string{
+		"Wrote config.yml with 1 target: github-repo",
+		"pvtr install " + initExamplePlugin,
+		"Replace the policy placeholders",
+		"Check it: pvtr config validate\n",
+		"Run: pvtr run\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected output to contain %q, got:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestInitCmd_InstalledPluginsAndPolicyFlags(t *testing.T) {
+	pluginsDir := t.TempDir()
+	writeManifest(t, pluginsDir, `{"plugins":{
+		"b/two@v1":{"name":"b/two","version":"v1","binaryPath":"two"},
+		"a/one@v1":{"name":"a/one","version":"v1","binaryPath":"one"}
+	}}`)
+	path := filepath.Join(t.TempDir(), "ci.yml")
+
+	stdout, _, err := runInit(t, pluginsDir, path, "--catalog", "osps-baseline", "--applicability", "maturity-1")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	cfg := parseGenerated(t, readFile(t, path))
+	if len(cfg.Targets) != 2 || cfg.Targets["one"].Plugin != "a/one" || cfg.Targets["two"].Plugin != "b/two" {
+		t.Errorf("unexpected targets: %+v", cfg.Targets)
+	}
+	if !strings.Contains(stdout, "with 2 targets: one, two") {
+		t.Errorf("expected the target summary, got:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "placeholders") || strings.Contains(stdout, "example plugin") {
+		t.Errorf("expected no placeholder or example notes, got:\n%s", stdout)
+	}
+	for _, want := range []string{"Check it: pvtr config validate -c " + shellQuote(path), "Run: pvtr run -c " + shellQuote(path)} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected %q, got:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestInitCmd_SiblingConfigGetsDashC(t *testing.T) {
+	for _, sibling := range []string{"config.json", "config.toml", "config.yaml"} {
+		t.Run(sibling, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile(sibling, []byte("{}"), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			stdout, _, err := runInit(t, t.TempDir(), "-p", "a/x")
+			if err != nil {
+				t.Fatalf("init failed: %v", err)
+			}
+			for _, want := range []string{
+				"pvtr run reads " + sibling + " before config.yml",
+				"Check it: pvtr config validate -c config.yml\n",
+				"Run: pvtr run -c config.yml\n",
+			} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("expected %q, got:\n%s", want, stdout)
+				}
+			}
+		})
+	}
+}
+
+func TestInitCmd_PathIsShellQuoted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "my config's.yml")
+	stdout, _, err := runInit(t, t.TempDir(), path, "-p", "a/x")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	want := "Run: pvtr run -c '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("expected %q, got:\n%s", want, stdout)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"config.yml":         "config.yml",
+		"/tmp/ci/config.yml": "/tmp/ci/config.yml",
+		"my config.yml":      "'my config.yml'",
+		"it's.yml":           `'it'\''s.yml'`,
+		"$(rm -rf).yml":      "'$(rm -rf).yml'",
+	} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestInitCmd_PluginFlagSkipsManifest(t *testing.T) {
+	pluginsDir := t.TempDir()
+	writeManifest(t, pluginsDir, `not json`) // would fail if it were read
+	path := filepath.Join(t.TempDir(), "config.yml")
+
+	if _, _, err := runInit(t, pluginsDir, path, "-p", "acme/scanner@v2"); err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	cfg := parseGenerated(t, readFile(t, path))
+	if got := cfg.Targets["scanner"]; got.Plugin != "acme/scanner" || got.Version != "v2" {
+		t.Errorf("expected plugin acme/scanner pinned to v2, got: %+v", cfg.Targets)
+	}
+}
+
+func TestInitCmd_StdoutIsPureYAML(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	stdout, stderr, err := runInit(t, t.TempDir(), initStdoutPath, "-p", "a/x")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	if cfg := parseGenerated(t, []byte(stdout)); cfg.Targets["x"].Plugin != "a/x" {
+		t.Errorf("unexpected YAML on stdout:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "Next steps") {
+		t.Errorf("notes leaked onto stdout:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, "Next steps") {
+		t.Errorf("expected the notes on stderr, got:\n%s", stderr)
+	}
+	if _, err := os.Stat(defaultInitPath); !os.IsNotExist(err) {
+		t.Errorf("expected no file to be written with %q, stat err: %v", initStdoutPath, err)
+	}
+}
+
+func TestInitCmd_ExistingFileNeedsForce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(path, []byte("keep: me\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	_, stderr, err := runInit(t, t.TempDir(), path, "-p", "a/x")
+	if err == nil {
+		t.Fatal("expected init to refuse an existing file")
+	}
+	if strings.Contains(stderr, "Usage:") {
+		t.Errorf("expected no usage text under the error, got:\n%s", stderr)
+	}
+	if got := string(readFile(t, path)); got != "keep: me\n" {
+		t.Errorf("existing file was modified: %q", got)
+	}
+
+	if _, _, err := runInit(t, t.TempDir(), path, "-p", "a/x", "--force"); err != nil {
+		t.Fatalf("init --force failed: %v", err)
+	}
+	if cfg := parseGenerated(t, readFile(t, path)); cfg.Targets["x"].Plugin != "a/x" {
+		t.Errorf("expected --force to replace the file, got:\n%s", readFile(t, path))
+	}
+}
+
+func TestInitCmd_Errors(t *testing.T) {
+	malformed := t.TempDir()
+	writeManifest(t, malformed, `not json`)
+
+	cases := map[string]struct {
+		pluginsDir string
+		args       []string
+		want       string
+	}{
+		"too many args":      {t.TempDir(), []string{"a.yml", "b.yml"}, "accepts at most 1 arg"},
+		"bad plugin":         {t.TempDir(), []string{"-", "-p", "a b"}, "invalid --plugin"},
+		"not a coordinate":   {t.TempDir(), []string{"-", "-p", "foo"}, "is not a grc.store coordinate"},
+		"malformed manifest": {malformed, []string{"-"}, "reading installed plugins"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := runInit(t, tc.pluginsDir, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("expected an error containing %q, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestPluralTargets(t *testing.T) {
+	if got := pluralTargets(1); got != "1 target" {
+		t.Errorf("got %q", got)
+	}
+	if got := pluralTargets(3); got != "3 targets" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestInitCmd_DefaultBinariesPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	binDir := filepath.Join(home, ".privateer", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writeManifest(t, binDir, `{"plugins":{"acme/home@v1":{"name":"acme/home","version":"v1","binaryPath":"home"}}}`)
+	t.Chdir(t.TempDir())
+	// A plugins.json in the working directory must not be read instead.
+	writeManifest(t, ".", `{"plugins":{"acme/cwd@v1":{"name":"acme/cwd","version":"v1","binaryPath":"cwd"}}}`)
+
+	stdout, _, err := runInit(t, "", "-")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	cfg := parseGenerated(t, []byte(stdout))
+	if len(cfg.Targets) != 1 || cfg.Targets["home"].Plugin != "acme/home" {
+		t.Errorf("expected the plugin from ~/.privateer/bin, got %+v", cfg.Targets)
+	}
+}
