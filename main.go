@@ -5,7 +5,6 @@ package main
 
 import (
 	"runtime/debug"
-	"strings"
 
 	"github.com/privateerproj/pvtr/cmd"
 )
@@ -47,9 +46,10 @@ func setVCSInfo(info *debug.BuildInfo) {
 		BuiltAt = builtAt
 	}
 	// Module builds (`go install pkg@version`) have no vcs.* settings, whereas local
-	// workspace builds (`go build .`) carry vcs.revision and synthesize a VCS
-	// pseudo-version in info.Main.Version on Go 1.24+.
-	if Version == "" && commit == "" && info.Main.Version != "" && info.Main.Version != "(devel)" && !strings.HasSuffix(info.Main.Version, "+dirty") {
+	// git builds stamp vcs.revision and should keep falling back to "edge". Checking
+	// for "(devel)" keeps builds without VCS metadata (e.g. -buildvcs=false or a
+	// source tarball) from setting Version to "(devel)".
+	if Version == "" && commit == "" && info.Main.Version != "(devel)" {
 		Version = info.Main.Version
 	}
 	if Version == "" && VersionPostfix == "" && postfix != "" {

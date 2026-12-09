@@ -322,15 +322,10 @@ func TestRunMain(t *testing.T) {
 		}
 	})
 
-	t.Run("devel module version falls back to edge", func(t *testing.T) {
+	t.Run("devel module version without VCS settings falls back to edge", func(t *testing.T) {
 		readBuildInfo = func() (*debug.BuildInfo, bool) {
 			return &debug.BuildInfo{
 				Main: debug.Module{Version: "(devel)"},
-				Settings: []debug.BuildSetting{
-					{Key: "vcs.revision", Value: "mock-hash"},
-					{Key: "vcs.time", Value: "mock-time"},
-					{Key: "vcs.modified", Value: "true"},
-				},
 			}, true
 		}
 
@@ -341,12 +336,12 @@ func TestRunMain(t *testing.T) {
 
 		runMain()
 
-		if calledVersion != "edge-dev" {
-			t.Errorf("expected calledVersion 'edge-dev' for (devel) module, got %q", calledVersion)
+		if calledVersion != "edge" {
+			t.Errorf("expected calledVersion 'edge' for (devel) module, got %q", calledVersion)
 		}
 	})
 
-	t.Run("local VCS pseudo-version falls back to edge", func(t *testing.T) {
+	t.Run("local VCS build falls back to edge", func(t *testing.T) {
 		readBuildInfo = func() (*debug.BuildInfo, bool) {
 			return &debug.BuildInfo{
 				Main: debug.Module{Version: "v0.0.0-20261206021353-f53dafe6cf3b+dirty"},
@@ -374,10 +369,6 @@ func TestRunMain(t *testing.T) {
 		readBuildInfo = func() (*debug.BuildInfo, bool) {
 			return &debug.BuildInfo{
 				Main: debug.Module{Version: "v0.24.3"},
-				Settings: []debug.BuildSetting{
-					{Key: "vcs.revision", Value: "mock-hash"},
-					{Key: "vcs.time", Value: "mock-time"},
-				},
 			}, true
 		}
 
@@ -390,9 +381,6 @@ func TestRunMain(t *testing.T) {
 
 		if calledVersion != "1.0.0" {
 			t.Errorf("expected explicit calledVersion '1.0.0', got %q", calledVersion)
-		}
-		if calledCommit != "mock-hash" {
-			t.Errorf("expected calledCommit 'mock-hash', got %q", calledCommit)
 		}
 	})
 }
