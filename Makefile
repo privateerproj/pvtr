@@ -3,26 +3,27 @@
 # Detect Windows cmd.exe vs a POSIX shell (Linux/macOS or Windows with sh.exe on PATH).
 # On Windows, GNU Make sets $(SHELL) to "sh.exe" by default even when sh.exe is
 # absent and Make falls back to cmd.exe, so probe %ComSpec% expansion directly.
+override IS_CMD :=
 ifeq ($(OS),Windows_NT)
 	BINARY_NAME=pvtr.exe
 ifneq ($(findstring cmd.exe,$(subst CMD.EXE,cmd.exe,$(shell echo %ComSpec%))),)
-	IS_CMD=1
+	override IS_CMD := 1
 endif
 else
 	BINARY_NAME=pvtr
 endif
 
 ifdef IS_CMD
-	HAVE_BASH := $(shell bash -c "command -v go >/dev/null 2>&1" >NUL 2>&1 && echo yes)
+	BASH_USABLE := $(shell bash -c "command -v go >/dev/null 2>&1" >NUL 2>&1 && echo yes)
 	GIT_COMMIT := $(shell git rev-parse --short HEAD 2>NUL)
 	BUILT_AT := $(shell powershell -NoProfile -Command "(Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')" 2>NUL)
-	BUILD_VERSION := $(shell git describe --tags 2>NUL)
+	BUILD_VERSION := $(shell powershell -NoProfile -Command "((git describe --tags --match 'v*.*.*' 2>$$null) -join '') -replace '[^A-Za-z0-9._+-]', ''" 2>NUL)
 	BUILD_TARGET = @set "GOOS=$(1)" && set "GOARCH=$(2)" && go build -o $(3)
 else
-	HAVE_BASH := $(shell bash -c "command -v go >/dev/null 2>&1" >/dev/null 2>&1 && echo yes)
+	BASH_USABLE := $(shell bash -c "command -v go >/dev/null 2>&1" >/dev/null 2>&1 && echo yes)
 	GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 	BUILT_AT := $(shell date +%FT%T%z 2>/dev/null)
-	BUILD_VERSION := $(shell git describe --tags 2>/dev/null)
+	BUILD_VERSION := $(shell git describe --tags --match 'v*.*.*' 2>/dev/null | LC_ALL=C tr -cd 'A-Za-z0-9._+-')
 	BUILD_TARGET = @GOOS=$(1) GOARCH=$(2) go build -o $(3)
 endif
 
@@ -46,8 +47,8 @@ binary:
 
 test:
 	@echo "  >  Validating code ..."
-ifeq ($(HAVE_BASH),)
-	@echo "  >  bash not found; skipping install_test.sh (Go tests still run)"
+ifeq ($(BASH_USABLE),)
+	@echo "  >  usable bash with go on PATH not found; skipping install_test.sh (Go tests still run)"
 else
 	@bash ./test/install_test.sh
 endif
@@ -61,13 +62,13 @@ tidy:
 test-cov:
 	@echo "Running tests and generating coverage output ..."
 	@go test ./... -coverprofile coverage.out -covermode count
-ifeq ($(HAVE_BASH),)
+ifeq ($(BASH_USABLE),)
 ifdef IS_CMD
 	@go tool cover -func=coverage.out | findstr "total:"
 else
 	@echo "Current test coverage : $$(go tool cover -func=coverage.out | grep total | grep -Eo '[0-9]+\.[0-9]+') %"
 endif
-	@echo "  >  bash not found; skipping coverage threshold gate"
+	@echo "  >  usable bash with go on PATH not found; skipping coverage threshold gate"
 else
 	@bash ./test/coverage.sh coverage.out $(or $(TESTCOVERAGE_THRESHOLD),80)
 endif
