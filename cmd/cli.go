@@ -69,6 +69,12 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	return c
 }
 
+// Root returns the root command with every subcommand registered, for tools
+// that read the command tree, such as the CLI reference generator.
+func (c *CLI) Root() *cobra.Command {
+	return c.rootCmd
+}
+
 // Execute runs the root command. This is called by main.main().
 func (c *CLI) Execute() {
 	if code := c.execute(); code != 0 {
