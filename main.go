@@ -38,13 +38,20 @@ func parseVCSInfo(settings []debug.BuildSetting) (commit, builtAt, postfix strin
 	return
 }
 
-func setVCSInfo(settings []debug.BuildSetting) {
-	commit, builtAt, postfix := parseVCSInfo(settings)
+func setVCSInfo(info *debug.BuildInfo) {
+	commit, builtAt, postfix := parseVCSInfo(info.Settings)
 	if GitCommitHash == "" && commit != "" {
 		GitCommitHash = commit
 	}
 	if BuiltAt == "" && builtAt != "" {
 		BuiltAt = builtAt
+	}
+	// Module builds (`go install pkg@version`) have no vcs.* settings, whereas local
+	// git builds stamp vcs.revision and should keep falling back to "edge". Checking
+	// for "(devel)" keeps builds without VCS metadata (e.g. -buildvcs=false or a
+	// source tarball) from setting Version to "(devel)".
+	if Version == "" && commit == "" && info.Main.Version != "(devel)" {
+		Version = info.Main.Version
 	}
 	if Version == "" && VersionPostfix == "" && postfix != "" {
 		VersionPostfix = postfix
@@ -76,8 +83,8 @@ var (
 func runMain() {
 	if Version == "" || GitCommitHash == "" || BuiltAt == "" {
 		info, ok := readBuildInfo()
-		if ok {
-			setVCSInfo(info.Settings)
+		if ok && info != nil {
+			setVCSInfo(info)
 		}
 	}
 	Version = formatVersion(Version, VersionPostfix)
