@@ -565,6 +565,38 @@ test_fish_gets_native_path_syntax() {
     assert_contains "$(cat "$work_dir/home/.config/fish/config.fish")" "fish_add_path \"$work_dir/install\""
 }
 
+test_zsh_uses_zshrc() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/bin/zsh
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not write .bashrc for zsh"
+}
+
+test_unsupported_shell_prints_manual_path_instruction() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/bin/sh
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" 2>&1)"
+    assert_contains "$output" "To use pvtr, add $work_dir/install to your PATH."
+    [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not write .bashrc for unsupported shell"
+    [[ ! -f "$work_dir/home/.zshrc" ]] || fail "must not write .zshrc for unsupported shell"
+}
+
+test_skips_path_update_when_already_on_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'PATH="$1:$PATH"; update_path "$1" true' "$work_dir/install" 2>&1)"
+    assert_equals "$output" ""
+    [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not edit shell config when already on PATH"
+}
+
 test_commented_out_path_line_is_not_treated_as_configured() {
     local work_dir; setup
     trap 'rm -rf "$work_dir"' RETURN
@@ -655,6 +687,9 @@ test_eof_at_prompt_declines_without_aborting
 test_bash_on_macos_uses_bash_profile
 test_bash_on_linux_uses_bashrc
 test_fish_gets_native_path_syntax
+test_zsh_uses_zshrc
+test_unsupported_shell_prints_manual_path_instruction
+test_skips_path_update_when_already_on_path
 test_commented_out_path_line_is_not_treated_as_configured
 test_rejects_unexpected_arguments
 test_rejects_unknown_flag
