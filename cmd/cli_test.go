@@ -23,6 +23,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 	expectedCommands := []string{
 		"run",
 		"env",
+		"init",
 		"version",
 		"list",
 		"config",
