@@ -213,12 +213,68 @@ The download is corrupt or has been altered in transit."
     echo "Installed $install_dir/pvtr"
 }
 
+# Checks whether a shell config file already adds install_dir to PATH.
+# Skips full-line `#` comments, strips trailing `#` comments preceded by
+# whitespace, splits compound lines on `;`, `&&`, and `||`, strips optional
+# leading shell keywords/braces/case patterns (`then`, `else`, `do`, `{`,
+# `and`, `or`, `pattern)`), and inspects only statements that modify PATH
+# (POSIX/bash/zsh `PATH=`/`PATH+=` and zsh `path=`/`path+=` with optional
+# `export`/`declare`/`typeset`, plus fish `fish_add_path` or
+# `set ... PATH|fish_user_paths`). Matches install_dir literally via ENVIRON
+# at path boundaries (allowing an optional trailing `/`), so subdirectories,
+# unrelated statements, and comments are not treated as configured.
+config_references_dir() {
+    local config_file="$1" install_dir="$2"
+    [[ -n "$install_dir" && -f "$config_file" ]] || return 1
+
+    PVTR_INSTALL_DIR="$install_dir" awk '
+        BEGIN {
+            dir = ENVIRON["PVTR_INSTALL_DIR"]
+            dir_len = length(dir)
+            found = 0
+        }
+        /^[ \t]*#/ { next }
+        {
+            line = $0
+            sub(/[ \t]#.*$/, "", line)
+            n = split(line, stmts, /;|&&|\|\|/)
+            for (i = 1; i <= n; i++) {
+                stmt = stmts[i]
+                sub(/^[ \t]+/, "", stmt)
+                while (sub(/^((then|else|do|and|or)[ \t]+|[{][ \t]*|[(]?[^ \t()=]+[)][ \t]*)/, "", stmt)) {}
+                if (stmt !~ /^((export|declare|typeset)([ \t]+-[A-Za-z0-9-]+)*[ \t]+)?(PATH|path)\+?=/ &&
+                    stmt !~ /^fish_add_path([ \t]|$)/ &&
+                    stmt !~ /^set([ \t]+-[A-Za-z0-9-]+)*[ \t]+(PATH|fish_user_paths)([ \t]|$)/) {
+                    continue
+                }
+                rest = stmt
+                while ((pos = index(rest, dir)) > 0) {
+                    prev = (pos > 1) ? substr(rest, pos - 1, 1) : ""
+                    if (prev == "" || prev ~ /^[=:"'\''( \t]$/) {
+                        after_idx = pos + dir_len
+                        nxt = substr(rest, after_idx, 1)
+                        if (nxt == "/" && dir != "/") {
+                            nxt = substr(rest, after_idx + 1, 1)
+                        }
+                        if (nxt == "" || nxt ~ /^[:;"'\'') \t]$/) {
+                            found = 1
+                            exit
+                        }
+                    }
+                    rest = substr(rest, pos + 1)
+                }
+            }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$config_file"
+}
+
 update_path() {
     local install_dir="$1" assume_yes="$2"
     local config_file path_line consent reply
 
     case ":$PATH:" in
-        *":$install_dir:"*) return ;;
+        *":$install_dir:"* | *":$install_dir/:"*) return ;;
     esac
 
     case "$(basename "${SHELL:-}")" in
@@ -246,8 +302,7 @@ update_path() {
             ;;
     esac
 
-    # Ignore commented-out lines so a leftover comment does not read as configured.
-    if grep -vE '^[[:space:]]*#' "$config_file" 2> /dev/null | grep -qF -- "$install_dir"; then
+    if config_references_dir "$config_file" "$install_dir"; then
         echo "$config_file already references $install_dir. Restart your shell to use pvtr."
         return
     fi

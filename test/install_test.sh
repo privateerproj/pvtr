@@ -680,6 +680,102 @@ test_commented_out_path_line_is_not_treated_as_configured() {
     assert_equals "$(grep -c "^export PATH" "$work_dir/home/.bashrc")" "1"
 }
 
+test_trailing_slash_in_path_is_recognized() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    run_in_sandbox "$work_dir" 'PATH="$1/:$PATH"; update_path "$1" true' "$work_dir/install" > /dev/null
+    [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not modify shell config when PATH already contains dir with trailing slash"
+}
+
+test_substring_path_in_config_still_adds_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'export PATH="%s/sub:%s-old:$PATH"\n' "$work_dir/install" "$work_dir/install" > "$work_dir/home/.bashrc"
+
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+}
+
+test_non_path_reference_in_config_still_adds_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'PVTR_BACKUP="%s"\n' "$work_dir/install" > "$work_dir/home/.bashrc"
+
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+}
+
+test_inline_comment_in_config_still_adds_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'export FOO=1 # installed in %s\n' "$work_dir/install" > "$work_dir/home/.bashrc"
+
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+}
+
+test_compound_line_unrelated_statement_still_adds_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'export PATH="/opt:$PATH"; alias x=%s\n' "$work_dir/install" > "$work_dir/home/.bashrc"
+    printf 'if [ -d "%s" ]; then alias y="%s"; fi\n' "$work_dir/install" "$work_dir/install" >> "$work_dir/home/.bashrc"
+    printf 'case ":$PATH:" in *:"%s":*) ;; *) alias z="%s" ;; esac\n' "$work_dir/install" "$work_dir/install" >> "$work_dir/home/.bashrc"
+
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+}
+
+test_handwritten_path_forms_are_recognized() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local dir="$work_dir/install"
+    local rc="$work_dir/rc"
+    local line
+    for line in \
+        "path=($dir \$path)" \
+        "PATH+=\":$dir\"" \
+        "set -U fish_user_paths $dir" \
+        "set PATH $dir \$PATH" \
+        "export PATH=\"$dir/:\$PATH\"" \
+        "if [ -d \"$dir\" ]; then export PATH=\"$dir:\$PATH\"; fi" \
+        "{ PATH=\"$dir:\$PATH\"; }" \
+        "declare -x PATH=\"$dir:\$PATH\"" \
+        "typeset -U path=($dir \$path)" \
+        "test -d \"$dir\"; and fish_add_path \"$dir\"" \
+        "*) export PATH=\"$dir:\$PATH\" ;;" \
+        "case \":\$PATH:\" in *:\"$dir\":*) ;; *) export PATH=\"$dir:\$PATH\" ;; esac"; do
+        printf '%s\n' "$line" > "$rc"
+        run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
+            || fail "expected config_references_dir to recognize: $line"
+    done
+
+    printf 'case ":$PATH:" in\n    *:%s:*) ;;\n    *) export PATH="%s:$PATH" ;;\nesac\n' "$dir" "$dir" > "$rc"
+    run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
+        || fail "expected config_references_dir to recognize multi-line case guard"
+}
+
+test_backslash_in_install_dir_matches_written_line() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local dir="$work_dir/dir\\with\\slash"
+    local rc="$work_dir/rc"
+    printf 'export PATH="%s:$PATH"\n' "$dir" > "$rc"
+
+    run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
+        || fail "expected config_references_dir to match literal backslash path via ENVIRON"
+}
+
 # --- argument handling -------------------------------------------------------
 
 test_rejects_unexpected_arguments() {
@@ -765,6 +861,13 @@ test_zsh_uses_zshrc
 test_unsupported_shell_prints_manual_path_instruction
 test_skips_path_update_when_already_on_path
 test_commented_out_path_line_is_not_treated_as_configured
+test_trailing_slash_in_path_is_recognized
+test_substring_path_in_config_still_adds_path
+test_non_path_reference_in_config_still_adds_path
+test_inline_comment_in_config_still_adds_path
+test_compound_line_unrelated_statement_still_adds_path
+test_handwritten_path_forms_are_recognized
+test_backslash_in_install_dir_matches_written_line
 test_rejects_unexpected_arguments
 test_rejects_unknown_flag
 test_runs_when_piped_to_bash
