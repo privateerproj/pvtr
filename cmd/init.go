@@ -59,6 +59,8 @@ by hand; see the plugin's README.`,
   pvtr init --plugin openssf/github-repo --catalog osps-baseline --applicability maturity-1
   pvtr init ci/config.yml --force
   pvtr init - > config.yml`,
+		// The error already says what to do; the usage text would bury it.
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path := defaultInitPath
 			if len(args) == 1 {

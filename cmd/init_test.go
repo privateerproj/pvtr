@@ -475,8 +475,12 @@ func TestInitCmd_ExistingFileNeedsForce(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	if _, _, err := runInit(t, t.TempDir(), path, "-p", "a/x"); err == nil {
+	_, stderr, err := runInit(t, t.TempDir(), path, "-p", "a/x")
+	if err == nil {
 		t.Fatal("expected init to refuse an existing file")
+	}
+	if strings.Contains(stderr, "Usage:") {
+		t.Errorf("expected no usage text under the error, got:\n%s", stderr)
 	}
 	if got := string(readFile(t, path)); got != "keep: me\n" {
 		t.Errorf("existing file was modified: %q", got)
