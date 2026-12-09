@@ -183,6 +183,31 @@ func TestPersistentPreRun_UsesCmdOutOrStdout(t *testing.T) {
 	}
 }
 
+func TestPersistentPreRun_NonRunSkipsTargetLogFileAndJSON(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	viper.Set("target", "mytarget")
+	viper.Set("write", true)
+	viper.Set("write-directory", tmpDir)
+	viper.Set("output", "json")
+
+	envCmd := &cobra.Command{Use: "env"}
+	c := &CLI{}
+	c.persistentPreRun(envCmd, []string{})
+
+	if c.logger == nil {
+		t.Fatal("expected logger to be initialized after persistentPreRun")
+	}
+
+	logFilePath := filepath.Join(tmpDir, "mytarget", "mytarget.log")
+	if _, err := os.Stat(logFilePath); !os.IsNotExist(err) {
+		t.Errorf("expected non-run command not to create target log file %s, but it exists", logFilePath)
+	}
+}
+
 func TestNewCLI_SubcommandHonorsSetOut(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
