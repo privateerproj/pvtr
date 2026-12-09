@@ -1,0 +1,23 @@
+# pvtr config
+
+Work with the pvtr config file.
+
+## Commands
+
+- [pvtr config validate](pvtr_config_validate.md): Check the config file for problems before running it.
+
+## Flags inherited from parent commands
+
+```text
+      --autoinstall[=true|false]   Before a run, install any config-requested plugins that are not yet installed
+  -b, --binaries-path string       Path to the directory where plugins are installed (default "~/.privateer/bin")
+  -c, --config string              Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+  -h, --help[=true|false]          Give me a heading! Help for the specified command
+      --hub-url string             grc.store hub base URL; the registry host is discovered from it (default "https://hub.grc.store")
+  -l, --loglevel string            Log level (trace, debug, info, warn, error, off) (default "error")
+```
+
+## See also
+
+- [pvtr](pvtr.md): pvtr root command
+- [Command reference](README.md)

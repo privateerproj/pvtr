@@ -1,0 +1,47 @@
+# pvtr config validate
+
+Check the config file for problems before running it.
+
+## Usage
+
+```text
+pvtr config validate [flags]
+```
+
+## Description
+
+Check the config file that pvtr run would use, and report every problem found instead of stopping at the first one. It does not run any plugin.
+
+Errors are problems that stop or break a run: a config file that is missing or cannot be parsed, no targets, a target without a plugin, a plugin that is not installed or whose binary is gone, an empty policy, an unknown output, a concurrency that is not a non-negative integer, or a value still left as a \<placeholder\>. Warnings are worth fixing but do not stop a run, such as the legacy services key, an unknown loglevel, or a missing plugin that autoinstall will install. With autoinstall on, a missing plugin is still an error when the installer would refuse it before reaching grc.store: a coordinate it does not accept (a bare name, or the reserved local/ and catalogs/ namespaces), or a plugins.json it cannot read.
+
+The config is read the same way as for pvtr run: --config, else ./config.yml, else ~/.privateer/config.yml, with PVTR_\* environment variables applied on top. A var left as a \<placeholder\> passes when PVTR_VARS_\<KEY\> or PVTR_TARGETS_\<TARGET\>_VARS_\<KEY\> sets it. Without --target, the target comes from PVTR_TARGET or the config's target key, as for pvtr run; when none is set, every target is checked. Exits with status 1 when there are errors.
+
+## Examples
+
+```text
+pvtr config validate
+pvtr config validate -c ci/config.yml
+pvtr config validate --target my-repo
+```
+
+## Flags
+
+```text
+      --target string   Only check this target (and the config as a whole)
+```
+
+## Flags inherited from parent commands
+
+```text
+      --autoinstall[=true|false]   Before a run, install any config-requested plugins that are not yet installed
+  -b, --binaries-path string       Path to the directory where plugins are installed (default "~/.privateer/bin")
+  -c, --config string              Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+  -h, --help[=true|false]          Give me a heading! Help for the specified command
+      --hub-url string             grc.store hub base URL; the registry host is discovered from it (default "https://hub.grc.store")
+  -l, --loglevel string            Log level (trace, debug, info, warn, error, off) (default "error")
+```
+
+## See also
+
+- [pvtr config](pvtr_config.md): Work with the pvtr config file.
+- [Command reference](README.md)
