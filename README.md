@@ -136,7 +136,7 @@ All contributions are covered by the [Apache 2 License](https://github.com/priva
 
 ### Local Development Prerequisites
 
-- **Go 1.25.1 or later** - Required for building pvtr and running tests
+- **Go 1.27.4 or later** - Required for building pvtr and running tests
 - **Make** - For using the Makefile build targets
 
 ### Testing
@@ -165,12 +165,20 @@ make testcov
 ### Project Structure
 
 ```bash
-privateer/
-├── cmd/              # CLI commands (run, list, generate-plugin, etc.)
-├── test/             # Test data and fixtures
-├── build/            # Build scripts and CI configurations
-├── main.go           # Application entry point
-└── go.mod            # Go module dependencies
+pvtr/
+├── .github/
+│   └── workflows/      # CI configurations
+├── cmd/                # CLI commands (run, list, generate-plugin, etc.)
+├── docs/               # Additional project documentation
+├── test/               # Test data, fixtures, and shell/integration tests
+├── main.go             # Application entry point
+├── main_test.go        # Top-level tests
+├── go.mod              # Go module definition
+├── go.sum              # Dependency checksums
+├── Makefile            # Build and development targets
+├── .goreleaser.yaml    # Multi-platform release configuration
+├── install.sh          # Installation script
+└── Dockerfile          # Container image definition
 ```
 
 ## Security
