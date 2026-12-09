@@ -89,8 +89,19 @@ func (c *CLI) setupCloseHandler() {
 
 // persistentPreRun initializes the logger and writer for use by all commands.
 func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
-	cfg := config.NewConfig(nil)
-	c.logger = cfg.Logger
+	if cmd != nil && cmd.Name() == "run" {
+		cfg := config.NewConfig(nil)
+		c.logger = cfg.Logger
+	} else {
+		loglevel := viper.GetString("loglevel")
+		if loglevel == "" {
+			loglevel = "Error"
+		}
+		c.logger = hclog.New(&hclog.LoggerOptions{
+			Level:  hclog.LevelFromString(loglevel),
+			Output: os.Stderr,
+		})
+	}
 
 	if cmd != nil {
 		c.writer = tabwriter.NewWriter(cmd.OutOrStdout(), 1, 1, 1, ' ', 0)
