@@ -214,9 +214,10 @@ func TestExecute(t *testing.T) {
 
 func TestDefaultBinariesPath_NoHome(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("HOME environment variable is not used on Windows")
+		t.Setenv("USERPROFILE", "")
+	} else {
+		t.Setenv("HOME", "")
 	}
-	t.Setenv("HOME", "")
 	path := defaultBinariesPath()
 	expected := filepath.Join(".", ".privateer", "bin")
 	if path != expected {
