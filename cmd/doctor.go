@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -67,8 +66,7 @@ func (c *CLI) addDoctorCmd() {
   pvtr             which pvtr binary is running, and whether another one comes first on PATH
   config           the checks of pvtr config validate, on the config pvtr run would use
   binaries-path    the plugins directory exists and is writable
-  manifest         plugins.json in the plugins directory parses
-  plugin binaries  every plugin recorded in plugins.json still has its binary
+  plugins          the installed plugins pvtr env lists, from plugins.json
   write-directory  the results directory can be created and written to
   hub              grc.store answers, for pvtr install, search and outdated
 
@@ -118,14 +116,13 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 		ctx = context.Background()
 	}
 	binDir := viper.GetString("binaries-path")
-	plugins, manifestErr := loadManifestPlugins(binDir)
+	manifest, manifestErr := loadManifestPlugins(binDir)
 
 	checks := []doctorCheck{
 		doctorCheckPvtrBinary(),
 		doctorCheckConfig(),
 		doctorCheckBinariesPath(binDir),
-		doctorCheckManifest(binDir, plugins, manifestErr),
-		doctorCheckPluginBinaries(binDir, plugins, manifestErr),
+		doctorCheckPlugins(binDir, manifest, manifestErr),
 		doctorCheckWriteDirectory(),
 	}
 	if offline {
@@ -258,61 +255,27 @@ func probeWritable(dir string) error {
 	return os.Remove(name)
 }
 
-// doctorCheckManifest reports whether plugins.json parses and how many plugins it
-// records.
-func doctorCheckManifest(binDir string, plugins []manifestPlugin, loadErr error) doctorCheck {
-	check := doctorCheck{Name: "manifest"}
+// doctorCheckPlugins lists the installed plugins the way pvtr env does, from
+// plugins.json in the plugins directory, and fails when that file does not
+// parse, since pvtr then finds no installed plugin at all.
+func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error) doctorCheck {
+	check := doctorCheck{Name: "plugins"}
 	path := filepath.Join(binDir, pluginManifestFile)
-	switch {
-	case loadErr != nil:
+	if loadErr != nil {
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("cannot read %s: %v", path, loadErr)
 		check.Fix = "pvtr cannot find any installed plugin until it parses; restore it from a backup, or move it aside and reinstall your plugins"
-	case len(plugins) == 0:
+		return check
+	}
+	plugins := installedPlugins(manifest)
+	if len(plugins) == 0 {
 		check.Status = doctorWarn
 		check.Detail = "no plugins installed"
 		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>"
-	default:
-		check.Status = doctorOK
-		check.Detail = fmt.Sprintf("%s (%s)", path, doctorCount(len(plugins), "plugin"))
-	}
-	return check
-}
-
-// doctorCheckPluginBinaries checks every plugin recorded in plugins.json still has
-// its binary, since pvtr run cannot start one that is gone.
-func doctorCheckPluginBinaries(binDir string, plugins []manifestPlugin, loadErr error) doctorCheck {
-	check := doctorCheck{Name: "plugin binaries"}
-	if loadErr != nil || len(plugins) == 0 {
-		check.Status = doctorSkip
-		check.Detail = "no plugins to check"
 		return check
 	}
-	var missing, fixes []string
-	for _, p := range plugins {
-		ref := p.Name + "@" + p.Version
-		path := filepath.Join(binDir, p.BinaryPath)
-		info, err := os.Stat(path)
-		if err == nil && !info.IsDir() && filepath.IsLocal(p.BinaryPath) {
-			continue
-		}
-		missing = append(missing, ref)
-		if p.Coordinate != "" {
-			fixes = append(fixes, "pvtr install "+p.Coordinate+"@"+p.Version)
-		} else {
-			fixes = append(fixes, "reinstall "+ref+" from its original binary")
-		}
-	}
-	if len(missing) == 0 {
-		check.Status = doctorOK
-		check.Detail = fmt.Sprintf("all %s present", doctorCount(len(plugins), "binary"))
-		return check
-	}
-	sort.Strings(missing)
-	sort.Strings(fixes)
-	check.Status = doctorFail
-	check.Detail = fmt.Sprintf("binary missing or not a file for %s", strings.Join(missing, ", "))
-	check.Fix = strings.Join(fixes, "; ")
+	check.Status = doctorOK
+	check.Detail = fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
 	return check
 }
 
@@ -427,21 +390,9 @@ func writeDoctorReport(w io.Writer, report doctorReport) {
 		}
 	}
 	_, _ = fmt.Fprintln(w)
-	summary := fmt.Sprintf("%d ok, %s, %d failed", counts[doctorOK], doctorCount(counts[doctorWarn], "warning"), counts[doctorFail])
+	summary := fmt.Sprintf("%d ok, %s, %d failed", counts[doctorOK], plural(counts[doctorWarn], "warning"), counts[doctorFail])
 	if n := counts[doctorSkip]; n > 0 {
 		summary += fmt.Sprintf(", %d skipped", n)
 	}
 	_, _ = fmt.Fprintln(w, summary+".")
-}
-
-// doctorCount formats n with noun, adding "s" unless n is 1 ("binary" takes
-// "binaries").
-func doctorCount(n int, noun string) string {
-	if n == 1 {
-		return "1 " + noun
-	}
-	if strings.HasSuffix(noun, "y") {
-		return fmt.Sprintf("%d %sies", n, strings.TrimSuffix(noun, "y"))
-	}
-	return fmt.Sprintf("%d %ss", n, noun)
 }

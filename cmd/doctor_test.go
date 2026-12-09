@@ -211,12 +211,11 @@ func TestDoctorCheckBinariesPath(t *testing.T) {
 	})
 }
 
-func TestDoctorCheckManifestAndBinaries(t *testing.T) {
+func TestDoctorCheckPlugins(t *testing.T) {
 	t.Run("nothing installed", func(t *testing.T) {
 		binDir := doctorEnv(t)
-		plugins, err := loadManifestPlugins(binDir)
-		expectDoctorCheck(t, doctorCheckManifest(binDir, plugins, err), doctorWarn, "no plugins installed")
-		expectDoctorCheck(t, doctorCheckPluginBinaries(binDir, plugins, err), doctorSkip, "no plugins")
+		manifest, err := loadManifestPlugins(binDir)
+		expectDoctorCheck(t, doctorCheckPlugins(binDir, manifest, err), doctorWarn, "no plugins installed")
 	})
 	t.Run("does not parse", func(t *testing.T) {
 		binDir := doctorEnv(t)
@@ -224,30 +223,23 @@ func TestDoctorCheckManifestAndBinaries(t *testing.T) {
 			t.Fatalf("mkdir: %v", err)
 		}
 		writeManifest(t, binDir, "not json")
-		plugins, err := loadManifestPlugins(binDir)
-		expectDoctorCheck(t, doctorCheckManifest(binDir, plugins, err), doctorFail, "cannot read")
-		expectDoctorCheck(t, doctorCheckPluginBinaries(binDir, plugins, err), doctorSkip, "no plugins")
+		manifest, err := loadManifestPlugins(binDir)
+		expectDoctorCheck(t, doctorCheckPlugins(binDir, manifest, err), doctorFail, "cannot read")
 	})
-	t.Run("all binaries present", func(t *testing.T) {
+	t.Run("lists what pvtr env lists", func(t *testing.T) {
 		binDir := doctorEnv(t)
-		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0"), doctorGrcPlugin("acme/b", "2.0.0")})
-		plugins, err := loadManifestPlugins(binDir)
-		expectDoctorCheck(t, doctorCheckManifest(binDir, plugins, err), doctorOK, "(2 plugins)")
-		expectDoctorCheck(t, doctorCheckPluginBinaries(binDir, plugins, err), doctorOK, "all 2 binaries present")
-	})
-	t.Run("missing binaries name the fix", func(t *testing.T) {
-		binDir := doctorEnv(t)
-		local := manifestPlugin{Name: "local/mine", Version: "local", BinaryPath: "local/mine"}
-		escaping := manifestPlugin{Name: "acme/esc", Version: "1.0.0", BinaryPath: "../outside", Coordinate: "acme/esc"}
-		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0"), doctorGrcPlugin("acme/gone", "1.0.0"), local, escaping},
-			filepath.Join("acme/gone", "1.0.0", "bin"), "local/mine", "../outside")
-		plugins, err := loadManifestPlugins(binDir)
-		check := doctorCheckPluginBinaries(binDir, plugins, err)
-		expectDoctorCheck(t, check, doctorFail, "acme/esc@1.0.0, acme/gone@1.0.0, local/mine@local")
-		for _, want := range []string{"pvtr install acme/gone@1.0.0", "reinstall local/mine@local from its original binary"} {
-			if !strings.Contains(check.Fix, want) {
-				t.Errorf("expected %q in fix %q", want, check.Fix)
-			}
+		doctorInstall(t, binDir, []manifestPlugin{
+			doctorGrcPlugin("acme/b", "2.0.0"),
+			doctorGrcPlugin("acme/a", "1.0.0"),
+			doctorGrcPlugin("acme/a-x", "1.0.0"),
+			{Version: "1.0.0", BinaryPath: "nameless"},
+		})
+		manifest, err := loadManifestPlugins(binDir)
+		check := doctorCheckPlugins(binDir, manifest, err)
+		want := formatPluginList(discoverPlugins(newTestCLI(&bytes.Buffer{}, "", "", "").logger, binDir))
+		expectDoctorCheck(t, check, doctorOK, "3 plugins: "+want)
+		if want != "acme/a@1.0.0, acme/a-x@1.0.0, acme/b@2.0.0" {
+			t.Errorf("unexpected env list %q", want)
 		}
 	})
 }
@@ -360,20 +352,6 @@ func TestDoctorCheckPvtrBinary(t *testing.T) {
 	})
 }
 
-func TestDoctorCount(t *testing.T) {
-	for want, got := range map[string]string{
-		"1 target":         doctorCount(1, "target"),
-		"0 warnings":       doctorCount(0, "warning"),
-		"3 binaries":       doctorCount(3, "binary"),
-		"1 binary":         doctorCount(1, "binary"),
-		"2 target plugins": doctorCount(2, "target plugin"),
-	} {
-		if got != want {
-			t.Errorf("got %q, want %q", got, want)
-		}
-	}
-}
-
 // runDoctorCmd runs `pvtr doctor` with args against the current viper state.
 func runDoctorCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -413,7 +391,10 @@ func TestDoctorCmd_Healthy(t *testing.T) {
 
 func TestDoctorCmd_FailureExitsNonZero(t *testing.T) {
 	binDir := doctorEnv(t)
-	doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")}, filepath.Join("acme/a", "1.0.0", "bin"))
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writeManifest(t, binDir, "not json")
 	doctorConfig(t, "policy:\n  catalogs: [c]\n  applicability: [x]\ntargets:\n  a:\n    plugin: acme/missing\n")
 
 	out, err := runDoctorCmd(t, "--offline")
@@ -421,11 +402,11 @@ func TestDoctorCmd_FailureExitsNonZero(t *testing.T) {
 		t.Fatalf("expected 2 failed checks, got %v\n%s", err, out)
 	}
 	for _, want := range []string{
-		"[fail] plugin binaries",
-		"fix: pvtr install acme/a@1.0.0",
 		"[fail] config",
-		"error: targets.a: plugin acme/missing is not installed",
+		"error: targets.a: loading plugin manifest: parsing ",
 		"fix: fix each finding above; pvtr config validate reports the same list",
+		"[fail] plugins",
+		"cannot read " + filepath.Join(binDir, pluginManifestFile),
 		"[skip] hub             skipped (--offline)",
 		", 2 failed, 1 skipped.",
 	} {
@@ -449,14 +430,14 @@ func TestDoctorCmd_JSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, out)
 	}
-	if !report.Healthy || report.Version != "1.2.3" || len(report.Checks) != 7 {
+	if !report.Healthy || report.Version != "1.2.3" || len(report.Checks) != 6 {
 		t.Errorf("unexpected report: %+v", report)
 	}
 	names := make([]string, len(report.Checks))
 	for i, c := range report.Checks {
 		names[i] = c.Name
 	}
-	if got := strings.Join(names, ","); got != "pvtr,config,binaries-path,manifest,plugin binaries,write-directory,hub" {
+	if got := strings.Join(names, ","); got != "pvtr,config,binaries-path,plugins,write-directory,hub" {
 		t.Errorf("checks = %s", got)
 	}
 }
