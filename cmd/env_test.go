@@ -117,6 +117,16 @@ func TestDiscoverPluginNames_NonexistentDir(t *testing.T) {
 	}
 }
 
+func TestDiscoverPluginNames_NilLoggerOnMalformedManifest(t *testing.T) {
+	tmpDir := t.TempDir()
+	writeManifest(t, tmpDir, "{not valid json")
+
+	result := discoverPluginNames(nil, tmpDir)
+	if result != "none" {
+		t.Errorf("expected 'none' when logger is nil on malformed manifest, got: %s", result)
+	}
+}
+
 func writeManifest(t *testing.T, dir, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, "plugins.json"), []byte(content), 0644); err != nil {
