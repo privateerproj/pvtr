@@ -16,6 +16,10 @@ project_name: pvtr
 before:
   hooks:
     - go mod tidy
+    # Man pages and shell completion scripts for every archive, made from the
+    # commands being released. The commit date keeps the man pages the same
+    # however often the release is rebuilt.
+    - go run ./internal/docgen/gendocs -out= -man manpages -completions completions -date {{ .CommitDate }}
 
 builds:
   - binary: pvtr
@@ -42,6 +46,13 @@ archives:
       {{- else if eq .Arch "386" }}i386
       {{- else }}{{ .Arch }}{{ end }}
       {{- if .Arm }}v{{ .Arm }}{{ end }}
+    # Listing files replaces GoReleaser's defaults, so the license and README
+    # are named here as well.
+    files:
+      - LICENSE*
+      - README*
+      - completions/*
+      - manpages/*
     # use zip for windows archives
     format_overrides:
       - goos: windows

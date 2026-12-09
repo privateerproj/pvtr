@@ -27,6 +27,9 @@ test_plugins/
 # OS
 .DS_Store
 dist/
+# Written into each release archive by the GoReleaser before hook
+/completions/
+/manpages/
 
 test_output
 
