@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command"
 )
 
 func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
@@ -224,3 +227,73 @@ func TestDefaultBinariesPath_NoHome(t *testing.T) {
 		t.Errorf("expected fallback %q, got %q", expected, path)
 	}
 }
+
+func TestCLI_ExecuteExitCodes(t *testing.T) {
+	t.Run("success returns TestPass", func(t *testing.T) {
+		var buf bytes.Buffer
+		c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.addVersionCmd()
+		c.rootCmd.SetArgs([]string{"version"})
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("expected exit code %d, got %d", int(command.TestPass), got)
+		}
+	})
+
+	t.Run("generic error returns TestFail", func(t *testing.T) {
+		var buf bytes.Buffer
+		c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetErr(&bytes.Buffer{})
+		c.rootCmd.AddCommand(&cobra.Command{
+			Use: "fail",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				return errors.New("boom")
+			},
+		})
+		c.rootCmd.SetArgs([]string{"fail"})
+		if got := c.execute(); got != int(command.TestFail) {
+			t.Errorf("expected exit code %d, got %d", int(command.TestFail), got)
+		}
+	})
+
+	t.Run("version output failure returns InternalError", func(t *testing.T) {
+		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetErr(&bytes.Buffer{})
+		c.addVersionCmd()
+		c.rootCmd.SetArgs([]string{"version"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+	})
+
+	t.Run("env output failure returns InternalError", func(t *testing.T) {
+		isolateEnvCmdConfig(t)
+		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetErr(&bytes.Buffer{})
+		c.addEnvCmd()
+		c.rootCmd.SetArgs([]string{"env"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+	})
+
+	t.Run("foreign ExitCode error returns TestFail", func(t *testing.T) {
+		var buf bytes.Buffer
+		c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetErr(&bytes.Buffer{})
+		c.rootCmd.AddCommand(&cobra.Command{
+			Use: "foreign",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				return foreignExitCodeError{code: 255}
+			},
+		})
+		c.rootCmd.SetArgs([]string{"foreign"})
+		if got := c.execute(); got != int(command.TestFail) {
+			t.Errorf("expected exit code %d, got %d", int(command.TestFail), got)
+		}
+	})
+}
+
+type foreignExitCodeError struct{ code int }
+
+func (e foreignExitCodeError) Error() string { return "child exited" }
+func (e foreignExitCodeError) ExitCode() int { return e.code }

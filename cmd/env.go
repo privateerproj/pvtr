@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,22 +24,25 @@ func (c *CLI) addEnvCmd() {
 		Long: `Display the binary path, config location, plugins directory, installed plugins, version, and build information.
 
 Use --json to print the same details as a JSON object for scripts and CI.`,
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			info := c.collectEnvInfo()
 
 			asJSON, err := cmd.Flags().GetBool("json")
 			if err != nil {
-				log.Printf("Error reading json flag: %v", err)
+				return fmt.Errorf("reading json flag: %w", err)
 			}
 			if asJSON {
-				if err := writeJSON(c.writer, info); err != nil {
-					log.Printf("Error writing JSON output: %v", err)
-				}
-				return
+				err = writeJSON(c.writer, info)
+			} else {
+				err = writeEnvText(c.writer, info)
 			}
-			if err := writeEnvText(c.writer, info); err != nil {
-				log.Printf("Error flushing writer: %v", err)
+			if err != nil {
+				// The command was invoked correctly; only the output destination
+				// failed, so report the error without printing usage help.
+				cmd.SilenceUsage = true
+				return newInternalError("writing env output: %w", err)
 			}
+			return nil
 		},
 	}
 	envCmd.Flags().Bool("json", false, "Print the environment details as JSON")
@@ -132,16 +134,17 @@ func writeEnvText(w *tabwriter.Writer, info envInfo) error {
 		configStatus = fmt.Sprintf("%s (%s)", info.Config.Path, info.Config.Status)
 	}
 
-	_, _ = fmt.Fprintf(w, "Binary:\t%s\n", info.Binary)
-	_, _ = fmt.Fprintf(w, "Config:\t%s\n", configStatus)
-	_, _ = fmt.Fprintf(w, "Plugins Dir:\t%s\n", info.PluginsDir)
-	_, _ = fmt.Fprintf(w, "Plugins:\t%s\n", formatPluginList(info.Plugins))
-	_, _ = fmt.Fprintf(w, "Version:\t%s\n", info.Version)
-	_, _ = fmt.Fprintf(w, "Commit:\t%s\n", info.Commit)
-	_, _ = fmt.Fprintf(w, "Build Time:\t%s\n", info.BuildTime)
-	_, _ = fmt.Fprintf(w, "Go Version:\t%s\n", info.GoVersion)
-	_, _ = fmt.Fprintf(w, "OS/Arch:\t%s/%s\n", info.OS, info.Arch)
-	return w.Flush()
+	return writeOutput(w,
+		fmt.Sprintf("Binary:\t%s\n", info.Binary),
+		fmt.Sprintf("Config:\t%s\n", configStatus),
+		fmt.Sprintf("Plugins Dir:\t%s\n", info.PluginsDir),
+		fmt.Sprintf("Plugins:\t%s\n", formatPluginList(info.Plugins)),
+		fmt.Sprintf("Version:\t%s\n", info.Version),
+		fmt.Sprintf("Commit:\t%s\n", info.Commit),
+		fmt.Sprintf("Build Time:\t%s\n", info.BuildTime),
+		fmt.Sprintf("Go Version:\t%s\n", info.GoVersion),
+		fmt.Sprintf("OS/Arch:\t%s/%s\n", info.OS, info.Arch),
+	)
 }
 
 // pluginManifestFile is the manifest the SDK writes to binaries-path to track

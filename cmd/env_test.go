@@ -3,6 +3,9 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,15 +16,23 @@ import (
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command"
 )
 
 func newTestCLI(buf *bytes.Buffer, version, commit, buildTime string) *CLI {
+	return newTestCLIWithWriter(buf, version, commit, buildTime)
+}
+
+// newTestCLIWithWriter builds a CLI whose output goes to w, so tests can
+// inject destinations that fail.
+func newTestCLIWithWriter(w io.Writer, version, commit, buildTime string) *CLI {
 	c := &CLI{
 		buildVersion:       version,
 		buildGitCommitHash: commit,
 		buildTime:          buildTime,
 		logger:             hclog.NewNullLogger(),
-		writer:             tabwriter.NewWriter(buf, 1, 1, 1, ' ', 0),
+		writer:             tabwriter.NewWriter(w, 1, 1, 1, ' ', 0),
 	}
 	c.rootCmd = &cobra.Command{Use: "pvtr"}
 	return c
@@ -33,7 +44,9 @@ func TestEnvCmd_ContainsExpectedFields(t *testing.T) {
 	c.addEnvCmd()
 
 	envCmd, _, _ := c.rootCmd.Find([]string{"env"})
-	envCmd.Run(envCmd, []string{})
+	if err := envCmd.RunE(envCmd, []string{}); err != nil {
+		t.Fatalf("unexpected error executing env command: %v", err)
+	}
 
 	output := buf.String()
 
@@ -61,7 +74,9 @@ func TestEnvCmd_DisplaysBuildInfo(t *testing.T) {
 	c.addEnvCmd()
 
 	envCmd, _, _ := c.rootCmd.Find([]string{"env"})
-	envCmd.Run(envCmd, []string{})
+	if err := envCmd.RunE(envCmd, []string{}); err != nil {
+		t.Fatalf("unexpected error executing env command: %v", err)
+	}
 
 	output := buf.String()
 
@@ -89,7 +104,9 @@ func TestEnvCmd_ShowsBinaryPath(t *testing.T) {
 	c.addEnvCmd()
 
 	envCmd, _, _ := c.rootCmd.Find([]string{"env"})
-	envCmd.Run(envCmd, []string{})
+	if err := envCmd.RunE(envCmd, []string{}); err != nil {
+		t.Fatalf("unexpected error executing env command: %v", err)
+	}
 
 	output := buf.String()
 
@@ -215,7 +232,9 @@ func TestEnvCmd_ConfigStatusFound(t *testing.T) {
 	c.addEnvCmd()
 
 	envCmd, _, _ := c.rootCmd.Find([]string{"env"})
-	envCmd.Run(envCmd, []string{})
+	if err := envCmd.RunE(envCmd, []string{}); err != nil {
+		t.Fatalf("unexpected error executing env command: %v", err)
+	}
 
 	output := buf.String()
 	if !strings.Contains(output, "(found)") {
@@ -236,7 +255,9 @@ func TestEnvCmd_ConfigStatusNotFound(t *testing.T) {
 	c.addEnvCmd()
 
 	envCmd, _, _ := c.rootCmd.Find([]string{"env"})
-	envCmd.Run(envCmd, []string{})
+	if err := envCmd.RunE(envCmd, []string{}); err != nil {
+		t.Fatalf("unexpected error executing env command: %v", err)
+	}
 
 	output := buf.String()
 	if !strings.Contains(output, "(not found)") {
@@ -341,6 +362,96 @@ func TestEnvCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 }
 
+// isolateEnvCmdConfig points env at an empty plugins directory and no config
+// file so its output does not depend on the developer's machine.
+func isolateEnvCmdConfig(t *testing.T) string {
+	t.Helper()
+	t.Cleanup(viper.Reset)
+	viper.Reset()
+	pluginsDir := t.TempDir()
+	viper.Set("binaries-path", pluginsDir)
+	return pluginsDir
+}
+
+func TestEnvCmd_ExactOutput(t *testing.T) {
+	pluginsDir := isolateEnvCmdConfig(t)
+
+	var buf bytes.Buffer
+	c := newTestCLI(&buf, "1.2.3", "a1b2c3d", "2026-01-01T00:00:00Z")
+	c.logger = hclog.NewNullLogger()
+	c.addEnvCmd()
+
+	c.rootCmd.SetArgs([]string{"env"})
+	if err := c.rootCmd.Execute(); err != nil {
+		t.Fatalf("unexpected error executing env command: %v", err)
+	}
+
+	binaryPath, err := os.Executable()
+	if err != nil {
+		binaryPath = "unknown"
+	}
+	// The longest label, "Plugins Dir:", is 12 characters; the tabwriter pads
+	// every label to that width plus one space.
+	var want strings.Builder
+	for _, row := range [][2]string{
+		{"Binary:", binaryPath},
+		{"Config:", "none"},
+		{"Plugins Dir:", pluginsDir},
+		{"Plugins:", "none"},
+		{"Version:", "1.2.3"},
+		{"Commit:", "a1b2c3d"},
+		{"Build Time:", "2026-01-01T00:00:00Z"},
+		{"Go Version:", runtime.Version()},
+		{"OS/Arch:", runtime.GOOS + "/" + runtime.GOARCH},
+	} {
+		fmt.Fprintf(&want, "%-13s%s\n", row[0], row[1])
+	}
+	if got := buf.String(); got != want.String() {
+		t.Errorf("unexpected output:\ngot:\n%s\nwant:\n%s", got, want.String())
+	}
+}
+
+func TestEnvCmd_OutputFailureReturnsError(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  []string
+		limit int
+	}{
+		{name: "no bytes accepted", args: []string{"env"}},
+		{name: "partial write", args: []string{"env"}, limit: 40},
+		{name: "json/no bytes accepted", args: []string{"env", "--json"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateEnvCmdConfig(t)
+
+			c := newTestCLIWithWriter(&failingWriter{limit: tt.limit}, "1.2.3", "a1b2c3d", "2026-01-01T00:00:00Z")
+			c.addEnvCmd()
+
+			var stderr bytes.Buffer
+			c.rootCmd.SetErr(&stderr)
+			c.rootCmd.SetArgs(tt.args)
+
+			err := c.rootCmd.Execute()
+			if !errors.Is(err, errWriteFailed) {
+				t.Fatalf("expected error wrapping %v, got %v", errWriteFailed, err)
+			}
+			if !strings.Contains(err.Error(), "writing env output") {
+				t.Errorf("expected error to name the failed output, got: %v", err)
+			}
+			if !strings.Contains(stderr.String(), errWriteFailed.Error()) {
+				t.Errorf("expected the failure to be reported on stderr, got:\n%s", stderr.String())
+			}
+			if strings.Contains(stderr.String(), "Usage:") {
+				t.Errorf("expected no usage help for an output failure, got:\n%s", stderr.String())
+			}
+			var ie *internalError
+			if !errors.As(err, &ie) || ie.ExitCode() != int(command.InternalError) {
+				t.Errorf("expected InternalError exit code (%d), got err: %v", int(command.InternalError), err)
+			}
+		})
+	}
+}
 
 // runEnvJSON runs `pvtr <args...>` against a fresh CLI, checks the output is
 // valid JSON, and returns both the raw text and the decoded value.
