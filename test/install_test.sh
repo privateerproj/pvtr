@@ -617,6 +617,48 @@ test_inline_comment_in_config_still_adds_path() {
     assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
 }
 
+test_compound_line_unrelated_statement_still_adds_path() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'export PATH="/opt:$PATH"; alias x=%s\n' "$work_dir/install" > "$work_dir/home/.bashrc"
+
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+}
+
+test_handwritten_path_forms_are_recognized() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local dir="$work_dir/install"
+    local rc="$work_dir/rc"
+    local line
+    for line in \
+        "path=($dir \$path)" \
+        "PATH+=\":$dir\"" \
+        "set -U fish_user_paths $dir" \
+        "set PATH $dir \$PATH" \
+        "export PATH=\"$dir/:\$PATH\""; do
+        printf '%s\n' "$line" > "$rc"
+        run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
+            || fail "expected config_references_dir to recognize: $line"
+    done
+}
+
+test_backslash_in_install_dir_matches_written_line() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local dir="$work_dir/dir\\with\\slash"
+    local rc="$work_dir/rc"
+    printf 'export PATH="%s:$PATH"\n' "$dir" > "$rc"
+
+    run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
+        || fail "expected config_references_dir to match literal backslash path via ENVIRON"
+}
+
 # --- argument handling -------------------------------------------------------
 
 test_rejects_unexpected_arguments() {
@@ -701,6 +743,9 @@ test_trailing_slash_in_path_is_recognized
 test_substring_path_in_config_still_adds_path
 test_non_path_reference_in_config_still_adds_path
 test_inline_comment_in_config_still_adds_path
+test_compound_line_unrelated_statement_still_adds_path
+test_handwritten_path_forms_are_recognized
+test_backslash_in_install_dir_matches_written_line
 test_rejects_unexpected_arguments
 test_rejects_unknown_flag
 test_runs_when_piped_to_bash
