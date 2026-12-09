@@ -623,6 +623,7 @@ test_compound_line_unrelated_statement_still_adds_path() {
 
     mkdir -p "$work_dir/home"
     printf 'export PATH="/opt:$PATH"; alias x=%s\n' "$work_dir/install" > "$work_dir/home/.bashrc"
+    printf 'if [ -d "%s" ]; then alias y="%s"; fi\n' "$work_dir/install" "$work_dir/install" >> "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
     assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
@@ -640,7 +641,12 @@ test_handwritten_path_forms_are_recognized() {
         "PATH+=\":$dir\"" \
         "set -U fish_user_paths $dir" \
         "set PATH $dir \$PATH" \
-        "export PATH=\"$dir/:\$PATH\""; do
+        "export PATH=\"$dir/:\$PATH\"" \
+        "if [ -d \"$dir\" ]; then export PATH=\"$dir:\$PATH\"; fi" \
+        "{ PATH=\"$dir:\$PATH\"; }" \
+        "declare -x PATH=\"$dir:\$PATH\"" \
+        "typeset -U path=($dir \$path)" \
+        "test -d \"$dir\"; and fish_add_path \"$dir\""; do
         printf '%s\n' "$line" > "$rc"
         run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
             || fail "expected config_references_dir to recognize: $line"

@@ -215,12 +215,14 @@ The download is corrupt or has been altered in transit."
 
 # Checks whether a shell config file already adds install_dir to PATH.
 # Skips full-line `#` comments, strips trailing `#` comments preceded by
-# whitespace, splits compound lines on `;`, `&&`, and `||`, and inspects only
-# statements that modify PATH (POSIX/bash/zsh `PATH=`/`PATH+=`, zsh
-# `path=`/`path+=`, and fish `fish_add_path` or `set ... PATH|fish_user_paths`).
-# Matches install_dir literally via ENVIRON at path boundaries (allowing an
-# optional trailing `/`), so subdirectories, unrelated statements, and comments
-# are not treated as configured.
+# whitespace, splits compound lines on `;`, `&&`, and `||`, strips optional
+# leading shell keywords/braces (`then`, `else`, `do`, `{`, `and`, `or`), and
+# inspects only statements that modify PATH (POSIX/bash/zsh `PATH=`/`PATH+=`
+# and zsh `path=`/`path+=` with optional `export`/`declare`/`typeset`, plus
+# fish `fish_add_path` or `set ... PATH|fish_user_paths`). Matches install_dir
+# literally via ENVIRON at path boundaries (allowing an optional trailing `/`),
+# so subdirectories, unrelated statements, and comments are not treated as
+# configured.
 config_references_dir() {
     local config_file="$1" install_dir="$2"
     [[ -n "$install_dir" && -f "$config_file" ]] || return 1
@@ -238,9 +240,11 @@ config_references_dir() {
             n = split(line, stmts, /;|&&|\|\|/)
             for (i = 1; i <= n; i++) {
                 stmt = stmts[i]
-                if (stmt !~ /^[ \t]*(export[ \t]+)?(PATH|path)\+?=/ &&
-                    stmt !~ /^[ \t]*fish_add_path([ \t]|$)/ &&
-                    stmt !~ /^[ \t]*set([ \t]+-[A-Za-z0-9-]+)*[ \t]+(PATH|fish_user_paths)([ \t]|$)/) {
+                sub(/^[ \t]+/, "", stmt)
+                while (sub(/^((then|else|do|and|or)[ \t]+|[{][ \t]*)/, "", stmt)) {}
+                if (stmt !~ /^((export|declare|typeset)([ \t]+-[A-Za-z0-9-]+)*[ \t]+)?(PATH|path)\+?=/ &&
+                    stmt !~ /^fish_add_path([ \t]|$)/ &&
+                    stmt !~ /^set([ \t]+-[A-Za-z0-9-]+)*[ \t]+(PATH|fish_user_paths)([ \t]|$)/) {
                     continue
                 }
                 rest = stmt
