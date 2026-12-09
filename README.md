@@ -81,7 +81,7 @@ Plugins are published to grc.store and named by a coordinate, `<namespace>/<plug
 pvtr list --installable
 ```
 
-To scan a GitHub repo against the _Open Source Project Security Baseline_, use `openssf/github-repo` ([source](https://github.com/ossf/pvtr-github-repo-scanner)). The steps below use it as the example.
+To scan a GitHub repo against the _Open Source Project Security Baseline_, use `openssf/github-repo` ([source](https://github.com/ossf/pvtr-github-repo-scanner)). Install it with `pvtr install openssf/github-repo`, not from the plugin's releases page. The releases download skips the signature and identity checks that `pvtr install` runs. The steps below use it as the example.
 
 ### Step 4: Install & Verify Your Plugins
 
@@ -98,6 +98,8 @@ Every plugin installed this way is checked before it is written to disk: its Sig
 The default location for plugin binaries is `$HOME/.privateer/bin`. You may specify a different location at runtime via `--binaries-path` if you install your plugins elsewhere.
 
 To review the plugins you have installed, run `pvtr list`.
+
+To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` or `pvtr version` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
 
 ### Step 5: Write a Config
 
@@ -136,7 +138,7 @@ All contributions are covered by the [Apache 2 License](https://github.com/priva
 
 ### Local Development Prerequisites
 
-- **Go 1.25.1 or later** - Required for building pvtr and running tests
+- **Go 1.27.4 or later** - Required for building pvtr and running tests
 - **Make** - For using the Makefile build targets
 
 ### Testing
@@ -165,12 +167,20 @@ make testcov
 ### Project Structure
 
 ```bash
-privateer/
-├── cmd/              # CLI commands (run, list, generate-plugin, etc.)
-├── test/             # Test data and fixtures
-├── build/            # Build scripts and CI configurations
-├── main.go           # Application entry point
-└── go.mod            # Go module dependencies
+pvtr/
+├── .github/
+│   └── workflows/      # CI configurations
+├── cmd/                # CLI commands (run, list, generate-plugin, etc.)
+├── docs/               # Additional project documentation
+├── test/               # Test data, fixtures, and shell/integration tests
+├── main.go             # Application entry point
+├── main_test.go        # Top-level tests
+├── go.mod              # Go module definition
+├── go.sum              # Dependency checksums
+├── Makefile            # Build and development targets
+├── .goreleaser.yaml    # Multi-platform release configuration
+├── install.sh          # Installation script
+└── Dockerfile          # Container image definition
 ```
 
 ## Security
@@ -183,4 +193,4 @@ See the [Security Policy](https://github.com/privateerproj/.github/blob/main/.gi
 
 - **[Privateer SDK](https://github.com/privateerproj/privateer-sdk)** - SDK for developing pvtr plugins
 - **[Privateer Documentation](https://privateerproj.com)** - Complete documentation site
-- **[Example Plugin](https://github.com/privateerproj/raid-wireframe)** - Reference implementation
+- **[Example Plugin](https://github.com/privateerproj/plugin-example)** - Reference implementation

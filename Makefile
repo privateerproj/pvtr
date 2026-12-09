@@ -48,9 +48,10 @@ binary:
 test:
 	@echo "  >  Validating code ..."
 ifeq ($(BASH_USABLE),)
-	@echo "  >  usable bash with go on PATH not found; skipping install_test.sh (Go tests still run)"
+	@echo "  >  usable bash with go on PATH not found; skipping script tests (Go tests still run)"
 else
 	@bash ./test/install_test.sh
+	@bash ./test/update_formula_test.sh
 endif
 	@go vet ./...
 	@go test ./...

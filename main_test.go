@@ -67,6 +67,24 @@ func TestFormatVersion(t *testing.T) {
 			postfix:  "-rc1",
 			expected: "2.0.0-rc1",
 		},
+		{
+			name:     "custom version with unhyphenated platform postfix",
+			version:  "0.22.0",
+			postfix:  "linux",
+			expected: "0.22.0-linux",
+		},
+		{
+			name:     "custom version with unhyphenated rc postfix",
+			version:  "0.22.0",
+			postfix:  "nix-rc",
+			expected: "0.22.0-nix-rc",
+		},
+		{
+			name:     "empty version with unhyphenated postfix",
+			version:  "",
+			postfix:  "darwin",
+			expected: "edge-darwin",
+		},
 	}
 
 	for _, tc := range tests {
@@ -102,7 +120,7 @@ func TestSetVCSInfo(t *testing.T) {
 		{Key: "vcs.time", Value: "new-time"},
 		{Key: "vcs.modified", Value: "true"},
 	}
-	setVCSInfo(settings)
+	setVCSInfo(&debug.BuildInfo{Settings: settings})
 
 	if GitCommitHash != "new-hash" {
 		t.Errorf("expected GitCommitHash 'new-hash', got %q", GitCommitHash)
@@ -120,7 +138,7 @@ func TestSetVCSInfo(t *testing.T) {
 	BuiltAt = "explicit-time"
 	VersionPostfix = "-custom"
 
-	setVCSInfo(settings)
+	setVCSInfo(&debug.BuildInfo{Settings: settings})
 
 	if GitCommitHash != "explicit-hash" {
 		t.Errorf("expected GitCommitHash 'explicit-hash' to be preserved, got %q", GitCommitHash)
@@ -135,7 +153,7 @@ func TestSetVCSInfo(t *testing.T) {
 	// 3. Explicit Version does not get -dev appended on dirty tree
 	Version = "1.0.0"
 	VersionPostfix = ""
-	setVCSInfo(settings)
+	setVCSInfo(&debug.BuildInfo{Settings: settings})
 	if VersionPostfix != "" {
 		t.Errorf("expected VersionPostfix to remain empty for explicit Version, got %q", VersionPostfix)
 	}
@@ -294,6 +312,93 @@ func TestRunMain(t *testing.T) {
 		}
 		if calledBuiltAt != "mock-time" {
 			t.Errorf("expected calledBuiltAt 'mock-time', got %q", calledBuiltAt)
+		}
+	})
+
+	t.Run("module version from go install", func(t *testing.T) {
+		readBuildInfo = func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{
+				Main: debug.Module{Version: "v0.24.3"},
+			}, true
+		}
+
+		Version = ""
+		VersionPostfix = ""
+		GitCommitHash = ""
+		BuiltAt = ""
+
+		runMain()
+
+		if calledVersion != "v0.24.3" {
+			t.Errorf("expected calledVersion 'v0.24.3', got %q", calledVersion)
+		}
+		if calledCommit != "" {
+			t.Errorf("expected empty calledCommit, got %q", calledCommit)
+		}
+		if calledBuiltAt != "" {
+			t.Errorf("expected empty calledBuiltAt, got %q", calledBuiltAt)
+		}
+	})
+
+	t.Run("devel module version without VCS settings falls back to edge", func(t *testing.T) {
+		readBuildInfo = func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+			}, true
+		}
+
+		Version = ""
+		VersionPostfix = ""
+		GitCommitHash = ""
+		BuiltAt = ""
+
+		runMain()
+
+		if calledVersion != "edge" {
+			t.Errorf("expected calledVersion 'edge' for (devel) module, got %q", calledVersion)
+		}
+	})
+
+	t.Run("local VCS build falls back to edge", func(t *testing.T) {
+		readBuildInfo = func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{
+				Main: debug.Module{Version: "v0.0.0-20261206021353-f53dafe6cf3b+dirty"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "mock-hash"},
+					{Key: "vcs.time", Value: "mock-time"},
+					{Key: "vcs.modified", Value: "true"},
+				},
+			}, true
+		}
+
+		Version = ""
+		VersionPostfix = ""
+		GitCommitHash = ""
+		BuiltAt = ""
+
+		runMain()
+
+		if calledVersion != "edge-dev" {
+			t.Errorf("expected calledVersion 'edge-dev' for local VCS build, got %q", calledVersion)
+		}
+	})
+
+	t.Run("explicit version takes precedence over module version", func(t *testing.T) {
+		readBuildInfo = func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{
+				Main: debug.Module{Version: "v0.24.3"},
+			}, true
+		}
+
+		Version = "1.0.0"
+		VersionPostfix = ""
+		GitCommitHash = ""
+		BuiltAt = ""
+
+		runMain()
+
+		if calledVersion != "1.0.0" {
+			t.Errorf("expected explicit calledVersion '1.0.0', got %q", calledVersion)
 		}
 	})
 }
