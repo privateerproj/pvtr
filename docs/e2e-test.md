@@ -1,6 +1,12 @@
-# Local Plugin End To End Test
+# End To End Tests
 
-`test/e2e` checks the path a plugin author takes with pvtr, from a catalog to
+`test/e2e` holds two sets of tests that run the pvtr binary. The local plugin
+test below needs a templates checkout. The [hub tests](#hub-tests) run on
+every `go test ./...`.
+
+## Local plugin test
+
+`TestLocalPlugin` checks the path a plugin author takes with pvtr, from a catalog to
 a results file:
 
 1. Build pvtr from this checkout.
@@ -18,7 +24,7 @@ temporary HOME, no `XDG_` or `PVTR_` variables, a temporary plugin directory
 and `--hub-url http://127.0.0.1:9`, where nothing listens. It does use the network to download
 Go modules for the generated plugin.
 
-## Running it
+### Running it
 
 The test needs a checkout of the templates. Without one it is skipped, so
 `go test ./...` and `make test` are unchanged.
@@ -34,7 +40,7 @@ Go module and build caches, and changes nothing else in your home directory.
 To try a template change against pvtr, point `PVTR_E2E_TEMPLATES` at your
 templates branch.
 
-## What it checks
+### What it checks
 
 `install --local` and `list --installed`:
 
@@ -88,7 +94,7 @@ results file that reports the failed requirement. Its exit code is not
 checked, because `debug` exits 0 when controls fail
 ([privateer-sdk#328](https://github.com/privateerproj/privateer-sdk/issues/328)).
 
-## How the plugin is made
+### How the plugin is made
 
 The fixtures are in `test/e2e/testdata`:
 
@@ -114,7 +120,7 @@ When the templates stop generating a file the test replaces, the test fails
 and names the file. That is
 a template change the fixtures need to follow.
 
-## In CI
+### In CI
 
 The `Local Plugin End To End Test` job in
 `.github/workflows/integration.yaml` checks out the templates' default branch
@@ -123,3 +129,55 @@ builds from the unpinned templates are not saved to the cache other jobs on
 `main` restore. It is not pinned to a templates commit, so a
 template change that breaks pvtr shows up here, as the scanner integration test
 does for the published scanner plugin. The job fails if the test was skipped.
+
+## Hub tests
+
+`test/e2e/hub_test.go` runs the pvtr binary against a fake grc.store: a local
+server that is both the hub and the OCI registry its discovery document
+advertises (`test/e2e/fakehub_test.go`). They need no templates checkout and no
+network, so they run with `go test ./...` and `make test`, and take a few
+seconds.
+
+The fake registry never serves a signed index, so no install from it can
+succeed. That is what the tests use: every install they make must be refused,
+and the plugin directory and its `plugins.json` must be byte for byte as they
+were before. A successful install needs a real Sigstore signature, which a
+local test cannot make, so it is not covered here.
+
+`list --installable`:
+
+* Lists the plugins the hub publishes, and skips a listing entry with no
+  coordinate.
+* Says the hub has published nothing, naming the hub, when its listing is
+  empty.
+* Fails, with the hub's status or address in the error, when the hub returns
+  an error or cannot be reached.
+
+The hub URL comes from `--hub-url`, then `PVTR_HUB_URL`, then `hub-url` in the
+config file. The tests run three fake hubs at once and check only the one that
+should win is contacted.
+
+`install <coordinate>` is refused when:
+
+| Case | Error includes |
+| --- | --- |
+| The hub does not have the plugin | `plugin not found on grc.store` |
+| The hub does not have the version | `has no version` |
+| The discovery document has no `registry_url` | `did not advertise registry_url` |
+| The registry's index digest is not the one the hub recorded | `registry diverged from hub` |
+| The index is not signed | `plugin index is not signed` |
+| The hub's record answers with a reserved namespace such as `local` | `is reserved` |
+| The coordinate is not valid; the hub gets no request at all | `invalid namespace` |
+
+For the unsigned index, the test also checks pvtr asked the hub for the
+plugin, fetched the discovery document, and pulled the index and its
+referrers from the advertised registry, so the refusal comes from signature
+verification and not an earlier step.
+
+`install --from-config` names a configured plugin the hub does not have and
+writes nothing. `run --autoinstall` stops in its preflight, before any plugin
+runs and without writing results, when a configured plugin is missing from the
+hub or is not signed.
+
+The tests check that pvtr fails, not which exit code it uses, and match the
+part of each error that names the cause.
