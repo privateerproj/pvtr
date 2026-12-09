@@ -20,6 +20,7 @@ func newTestCLI(buf *bytes.Buffer, version, commit, buildTime string) *CLI {
 		buildVersion:       version,
 		buildGitCommitHash: commit,
 		buildTime:          buildTime,
+		logger:             hclog.NewNullLogger(),
 		writer:             tabwriter.NewWriter(buf, 1, 1, 1, ' ', 0),
 	}
 	c.rootCmd = &cobra.Command{Use: "pvtr"}
@@ -115,6 +116,14 @@ func TestDiscoverPluginNames_NonexistentDir(t *testing.T) {
 	result := discoverPluginNames(hclog.NewNullLogger(), "/nonexistent/path")
 	if result != "none" {
 		t.Errorf("expected 'none' for nonexistent dir, got: %s", result)
+	}
+}
+
+func TestNewTestCLI_LoggerIsNonNil(t *testing.T) {
+	var buf bytes.Buffer
+	c := newTestCLI(&buf, "1.0.0", "hash", "date")
+	if c.logger == nil {
+		t.Fatal("expected newTestCLI to initialize logger, got nil")
 	}
 }
 
