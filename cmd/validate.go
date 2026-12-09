@@ -34,9 +34,11 @@ const (
 //   - validLogLevels: the levels hclog.LevelFromString recognizes
 //   - checkConcurrency: command.concurrencyLimit, checked in command.Run
 //   - varSetByEnv, envVarKey: config.overlayEnvVars and config.normalizeVarKey
-//   - autoinstallBlocker, installCoordinateSegment: the offline checks of the
-//     autoinstall preflight (install.FromConfig): manifest.Load and
-//     install.parseCoordinate with install.checkReservedNamespace
+//   - autoinstallBlocker, installCoordinateError, installCoordinateSegment:
+//     the offline checks of the autoinstall preflight (install.FromConfig):
+//     manifest.Load and install.parseCoordinate with
+//     install.checkReservedNamespace. harness.ValidateCoordinate can replace
+//     the coordinate check once a privateer-sdk release ships it.
 //
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
@@ -429,6 +431,13 @@ func autoinstallBlocker(plugin string) error {
 	if _, err := loadManifestPlugins(config.GetBinariesPath()); err != nil {
 		return fmt.Errorf("cannot read %s in %s: %w", pluginManifestFile, config.GetBinariesPath(), err)
 	}
+	return installCoordinateError(plugin)
+}
+
+// installCoordinateError returns why the installer would refuse plugin as a
+// grc.store coordinate (install.parseCoordinate), or nil when it accepts it.
+// It makes no network call and reads no file.
+func installCoordinateError(plugin string) error {
 	namespace, id, ok := strings.Cut(strings.TrimSpace(plugin), "/")
 	switch {
 	case !ok:
