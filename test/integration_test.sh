@@ -25,31 +25,41 @@ if [ -z "$GITHUB_TOKEN" ]; then
   exit 1
 fi
 
+# Resolve script paths and isolate all test state inside a single temp dir.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+CATALOG_PATH="$SCRIPT_DIR/data/OSPS_Baseline_2026_02.yaml"
+if [ -z "${PVTR_BIN:-}" ]; then
+  PVTR_BIN="$REPO_ROOT/pvtr"
+  if [ ! -x "$PVTR_BIN" ] && [ -x "$REPO_ROOT/pvtr.exe" ]; then
+    PVTR_BIN="$REPO_ROOT/pvtr.exe"
+  fi
+fi
+
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
 # Run basic pvtr commands to verify installation
-./pvtr completion || STATUS=1
-./pvtr env || STATUS=1
-./pvtr help || STATUS=1
-./pvtr list || STATUS=1
-./pvtr version || STATUS=1
+"$PVTR_BIN" completion || STATUS=1
+"$PVTR_BIN" env || STATUS=1
+"$PVTR_BIN" help || STATUS=1
+"$PVTR_BIN" list || STATUS=1
+"$PVTR_BIN" version || STATUS=1
 
 # generate-plugin: exit-code contract checks.
 # Codes are defined in privateer-sdk/command/run.go:
 #   TestPass=0  TestFail=1  Aborted=2  InternalError=3  BadUsage=4
 
 # BadUsage (4): no required flags supplied
-./pvtr generate-plugin
+"$PVTR_BIN" generate-plugin
 expect_exit 4 $? "generate-plugin with no flags"
 
 # BadUsage (4): some but not all required flags supplied
-./pvtr generate-plugin --source-path=test/data/OSPS_Baseline_2026_02.yaml --service-name=testsvc
+"$PVTR_BIN" generate-plugin --source-path="$CATALOG_PATH" --service-name=testsvc
 expect_exit 4 $? "generate-plugin missing --organization"
 
 # Set up a temp workspace for the remaining generate-plugin cases.
-# Use an absolute catalog path derived from the script location so the test is
-# robust to whatever cwd the caller invokes us from.
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CATALOG_PATH="$SCRIPT_DIR/data/OSPS_Baseline_2026_02.yaml"
-GP_WORK="$(mktemp -d)"
+GP_WORK="$WORK_DIR/generate-plugin"
 GP_TEMPLATES_OK="$GP_WORK/templates-ok"
 GP_TEMPLATES_PARTIAL="$GP_WORK/templates-partial"
 GP_OUT_HAPPY="$GP_WORK/out-happy"
@@ -66,7 +76,7 @@ cp "$GP_TEMPLATES_OK/info.yaml.tmpl" "$GP_TEMPLATES_PARTIAL/info.yaml.tmpl"
 printf '{{ thisFunctionDoesNotExist "x" }}\n' > "$GP_TEMPLATES_PARTIAL/broken.tmpl"
 
 # InternalError (3): catalog source path that does not exist
-./pvtr generate-plugin \
+"$PVTR_BIN" generate-plugin \
   --source-path="$GP_WORK/does-not-exist.yaml" \
   --service-name=testsvc \
   --organization=testorg \
@@ -75,7 +85,7 @@ printf '{{ thisFunctionDoesNotExist "x" }}\n' > "$GP_TEMPLATES_PARTIAL/broken.tm
 expect_exit 3 $? "generate-plugin with bogus source-path"
 
 # TestPass (0): real catalog, fully renderable templates
-./pvtr generate-plugin \
+"$PVTR_BIN" generate-plugin \
   --source-path="$CATALOG_PATH" \
   --service-name=testsvc \
   --organization=testorg \
@@ -84,7 +94,7 @@ expect_exit 3 $? "generate-plugin with bogus source-path"
 expect_exit 0 $? "generate-plugin happy path"
 
 # TestFail (1): one template renders, the other fails to parse
-./pvtr generate-plugin \
+"$PVTR_BIN" generate-plugin \
   --source-path="$CATALOG_PATH" \
   --service-name=testsvc \
   --organization=testorg \
@@ -99,27 +109,25 @@ if ! ls "$GP_OUT_PARTIAL"/data/catalogs/catalog_*.yaml >/dev/null 2>&1; then
   STATUS=1
 fi
 
-PLUGIN_DIR="./plugins"
-CONFIG_FILE="./test_config.yml"
-
-# Ensure cleanup happens even on unexpected exits or signals
-trap 'rm -rf "$PLUGIN_DIR" "$CONFIG_FILE" "$GP_WORK" evaluation_results' EXIT
+PLUGIN_DIR="$WORK_DIR/plugins"
+CONFIG_FILE="$WORK_DIR/test_config.yml"
+RESULTS_DIR="$WORK_DIR/evaluation_results"
 
 # Install the pvtr-github-repo-scanner plugin from grc.store, where it is
 # published as openssf/github-repo. Unpinned on purpose: the test should break
 # when the latest plugin stops working with pvtr, because users get the latest.
-./pvtr install openssf/github-repo -b "$PLUGIN_DIR" || { echo "ERROR: Failed to install plugin"; exit 1; }
+"$PVTR_BIN" install openssf/github-repo -b "$PLUGIN_DIR" || { echo "ERROR: Failed to install plugin"; exit 1; }
 
 # Generate config for testing against the repo
 # Tracing is disabled here to prevent GITHUB_TOKEN from appearing in logs
 set +x
 cat > "$CONFIG_FILE" <<EOF
 loglevel: trace
-write-directory: evaluation_results
+write-directory: '${RESULTS_DIR}'
 write: true
 output: yaml
-services:
-  privateer:
+targets:
+  pvtr:
     plugin: openssf/github-repo
     policy:
       catalogs:
@@ -128,8 +136,8 @@ services:
         - Maturity Level 1
     vars:
       owner: privateerproj
-      repo: privateer
-      token: ${GITHUB_TOKEN}
+      repo: pvtr
+      token: "${GITHUB_TOKEN}"
 EOF
 set -x
 
@@ -137,7 +145,7 @@ set -x
 # Test results themselves may pass or fail (exit 0 or 1) -- both are acceptable
 # here. Anything higher (Aborted=2, InternalError=3, BadUsage=4) means the
 # plugin itself tipped over and should fail the integration check.
-./pvtr run -b "$PLUGIN_DIR" -c "$CONFIG_FILE"
+"$PVTR_BIN" run -b "$PLUGIN_DIR" -c "$CONFIG_FILE"
 RUN_EXIT=$?
 if [ "$RUN_EXIT" -gt 1 ]; then
   echo "ERROR: pvtr run exited $RUN_EXIT (expected 0 or 1)"
