@@ -46,6 +46,7 @@ installing. Pass flags after `--`:
 | `-p <dir>` | Install to `<dir>` instead of `~/.privateer/bin` |
 | `-v <version>` | Install a specific release, e.g. `v0.22.0`, instead of the latest |
 | `-y` | Add the install directory to `PATH` without prompting |
+| `-c` | Install tab completion for your shell (bash, zsh or fish); see [Tab completion and man pages](docs/shell-completion.md) |
 | `-h` | Print usage and exit |
 
 `PVTR_VERSION` is equivalent to `-v`; the flag wins if both are set. Pin a
@@ -63,6 +64,8 @@ Installing to a directory you do not own (such as `/usr/local/bin`) requires
 #### Option 3: Download from Releases
 
 Download the latest release from [GitHub Releases](https://github.com/privateerproj/pvtr/releases).
+Each archive also holds shell completion scripts and man pages; see
+[Tab completion and man pages](docs/shell-completion.md).
 
 #### Option 4: Build from Source
 
