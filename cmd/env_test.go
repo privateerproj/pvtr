@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -331,3 +332,282 @@ func TestEnvCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 }
 
+
+// runEnvJSON runs `pvtr <args...>` against a fresh CLI, checks the output is
+// valid JSON, and returns both the raw text and the decoded value.
+func runEnvJSON(t *testing.T, args ...string) (string, envInfo) {
+	t.Helper()
+	var buf bytes.Buffer
+	c := newTestCLI(&buf, "1.2.3", "a1b2c3d", "2026-01-01T00:00:00Z")
+	c.logger = hclog.NewNullLogger()
+	c.addEnvCmd()
+
+	c.rootCmd.SetArgs(args)
+	if err := c.rootCmd.Execute(); err != nil {
+		t.Fatalf("unexpected error executing %v: %v", args, err)
+	}
+
+	var info envInfo
+	if err := json.Unmarshal(buf.Bytes(), &info); err != nil {
+		t.Fatalf("%v did not print valid JSON: %v\n%s", args, err, buf.String())
+	}
+	return buf.String(), info
+}
+
+func TestEnvCmd_JSON(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+	if err := os.WriteFile(cfgPath, []byte("key: value\n"), 0644); err != nil {
+		t.Fatalf("failed to create temp config file: %v", err)
+	}
+	viper.SetConfigFile(cfgPath)
+	pluginsDir := t.TempDir()
+	writeManifest(t, pluginsDir, `{"plugins":{
+		"b/two@v2":{"name":"b/two","version":"v2","binaryPath":"b/two"},
+		"a/one@v1":{"name":"a/one","version":"v1","binaryPath":"a/one"}
+	}}`)
+	viper.Set("binaries-path", pluginsDir)
+
+	_, got := runEnvJSON(t, "env", "--json")
+
+	binary, err := os.Executable()
+	if err != nil {
+		binary = "unknown"
+	}
+	want := envInfo{
+		Binary:     binary,
+		Config:     envConfig{Path: cfgPath, Status: configStatusFound},
+		PluginsDir: pluginsDir,
+		Plugins:    []pluginInfo{{Name: "a/one", Version: "v1"}, {Name: "b/two", Version: "v2"}},
+		Version:    "1.2.3",
+		Commit:     "a1b2c3d",
+		BuildTime:  "2026-01-01T00:00:00Z",
+		GoVersion:  runtime.Version(),
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+	}
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if string(gotJSON) != string(wantJSON) {
+		t.Errorf("unexpected env JSON:\ngot:  %s\nwant: %s", gotJSON, wantJSON)
+	}
+}
+
+func TestEnvCmd_JSONKeys(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	raw, _ := runEnvJSON(t, "env", "--json")
+
+	var got map[string]any
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	// These names are the output contract scripts depend on.
+	want := []string{"binary", "config", "pluginsDir", "plugins", "version", "commit", "buildTime", "goVersion", "os", "arch"}
+	for _, key := range want {
+		if _, ok := got[key]; !ok {
+			t.Errorf("expected key %q in env JSON, got: %s", key, raw)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("expected exactly %d keys, got %d: %s", len(want), len(got), raw)
+	}
+}
+
+func TestEnvCmd_JSONNoConfigNoPlugins(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Set("binaries-path", t.TempDir())
+
+	raw, got := runEnvJSON(t, "env", "--json")
+
+	if got.Config != (envConfig{Status: configStatusNone}) {
+		t.Errorf("expected config status none with an empty path, got %+v", got.Config)
+	}
+	// An empty list must encode as [] rather than null, so `jq '.plugins[]'`
+	// and similar work without a null check.
+	if !strings.Contains(raw, `"plugins": []`) {
+		t.Errorf("expected an empty plugins array, got:\n%s", raw)
+	}
+}
+
+func TestEnvCmd_JSONConfigNotFound(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	missing := filepath.Join(t.TempDir(), "nonexistent.yml")
+	viper.SetConfigFile(missing)
+
+	_, got := runEnvJSON(t, "env", "--json")
+
+	want := envConfig{Path: missing, Status: configStatusNotFound}
+	if got.Config != want {
+		t.Errorf("got config %+v, want %+v", got.Config, want)
+	}
+}
+
+func TestEnvCmd_JSONMalformedManifestIsStillValidJSON(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	pluginsDir := t.TempDir()
+	writeManifest(t, pluginsDir, `not json`)
+	viper.Set("binaries-path", pluginsDir)
+
+	raw, got := runEnvJSON(t, "env", "--json")
+
+	if len(got.Plugins) != 0 || !strings.Contains(raw, `"plugins": []`) {
+		t.Errorf("expected an empty plugins array for a malformed manifest, got:\n%s", raw)
+	}
+}
+
+func TestEnvCmd_JSONViaInfoAlias(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	_, got := runEnvJSON(t, "info", "--json")
+
+	if got.Version != "1.2.3" {
+		t.Errorf("expected version 1.2.3 from `info --json`, got %q", got.Version)
+	}
+}
+
+func TestEnvCmd_RunOutputSettingDoesNotSwitchToJSON(t *testing.T) {
+	// `output` (PVTR_OUTPUT, config.yml, run -o) picks the format of run
+	// results; it must not change how env prints.
+	t.Cleanup(viper.Reset)
+	viper.Set("output", "json")
+
+	var buf bytes.Buffer
+	c := newTestCLI(&buf, "1.2.3", "a1b2c3d", "t")
+	c.addEnvCmd()
+	c.rootCmd.SetArgs([]string{"env"})
+	if err := c.rootCmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !strings.HasPrefix(buf.String(), "Binary:") {
+		t.Errorf("expected the text table, got:\n%s", buf.String())
+	}
+}
+
+func TestWriteEnvText(t *testing.T) {
+	info := envInfo{
+		Binary:     "/usr/local/bin/pvtr",
+		Config:     envConfig{Path: "/home/me/config.yml", Status: configStatusFound},
+		PluginsDir: "/home/me/.privateer/bin",
+		Plugins:    []pluginInfo{{Name: "a/one", Version: "v1"}, {Name: "b/two"}},
+		Version:    "1.2.3",
+		Commit:     "a1b2c3d",
+		BuildTime:  "2026-01-01T00:00:00Z",
+		GoVersion:  "go1.27.4",
+		OS:         "linux",
+		Arch:       "amd64",
+	}
+	want := `Binary:      /usr/local/bin/pvtr
+Config:      /home/me/config.yml (found)
+Plugins Dir: /home/me/.privateer/bin
+Plugins:     a/one@v1, b/two
+Version:     1.2.3
+Commit:      a1b2c3d
+Build Time:  2026-01-01T00:00:00Z
+Go Version:  go1.27.4
+OS/Arch:     linux/amd64
+`
+	var buf bytes.Buffer
+	if err := writeEnvText(newTestCLI(&buf, "", "", "").writer, info); err != nil {
+		t.Fatalf("writeEnvText returned error: %v", err)
+	}
+	if got := buf.String(); got != want {
+		t.Errorf("text output changed:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestWriteEnvText_NoConfigNoPlugins(t *testing.T) {
+	var buf bytes.Buffer
+	info := envInfo{Config: envConfig{Status: configStatusNone}, Plugins: []pluginInfo{}}
+	if err := writeEnvText(newTestCLI(&buf, "", "", "").writer, info); err != nil {
+		t.Fatalf("writeEnvText returned error: %v", err)
+	}
+	for _, line := range []string{"Config:      none\n", "Plugins:     none\n"} {
+		if !strings.Contains(buf.String(), line) {
+			t.Errorf("expected line %q, got:\n%s", line, buf.String())
+		}
+	}
+}
+
+func TestDiscoverPlugins_SortsAndDeDuplicates(t *testing.T) {
+	tmpDir := t.TempDir()
+	writeManifest(t, tmpDir, `{"plugins":[
+		{"name":"b/two","version":"v2"},
+		{"name":"a/one","version":"v2"},
+		{"name":"","version":"v9"},
+		{"name":"a/one","version":"v1"},
+		{"name":"a/one","version":"v1"}
+	]}`)
+
+	got := discoverPlugins(hclog.NewNullLogger(), tmpDir)
+	want := []pluginInfo{
+		{Name: "a/one", Version: "v1"},
+		{Name: "a/one", Version: "v2"},
+		{Name: "b/two", Version: "v2"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("plugin %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestDiscoverPlugins_SortsByNameThenVersion(t *testing.T) {
+	tmpDir := t.TempDir()
+	// '-' and '.' sort before '@', so comparing joined "name@version" strings
+	// would put foo-bar and foo.baz ahead of foo.
+	writeManifest(t, tmpDir, `{"plugins":[
+		{"name":"foo-bar","version":"v1"},
+		{"name":"foo","version":"v2"},
+		{"name":"foo.baz","version":"v1"},
+		{"name":"foo","version":"v1"}
+	]}`)
+
+	got := discoverPlugins(hclog.NewNullLogger(), tmpDir)
+	want := []pluginInfo{
+		{Name: "foo", Version: "v1"},
+		{Name: "foo", Version: "v2"},
+		{Name: "foo-bar", Version: "v1"},
+		{Name: "foo.baz", Version: "v1"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("plugin %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if text := discoverPluginNames(hclog.NewNullLogger(), tmpDir); text != "foo@v1, foo@v2, foo-bar@v1, foo.baz@v1" {
+		t.Errorf("text output follows the same order, got %q", text)
+	}
+}
+
+func TestDiscoverPlugins_NeverNil(t *testing.T) {
+	tmpDir := t.TempDir()
+	writeManifest(t, tmpDir, `not json`)
+
+	cases := map[string]string{
+		"missing manifest":   t.TempDir(),
+		"malformed manifest": tmpDir,
+	}
+	for name, dir := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := discoverPlugins(hclog.NewNullLogger(), dir); got == nil {
+				t.Error("expected an empty, non-nil slice")
+			}
+		})
+	}
+}
+
+func TestPluginInfo_String(t *testing.T) {
+	if got := (pluginInfo{Name: "a/one", Version: "v1"}).String(); got != "a/one@v1" {
+		t.Errorf("got %q, want %q", got, "a/one@v1")
+	}
+	if got := (pluginInfo{Name: "a/one"}).String(); got != "a/one" {
+		t.Errorf("got %q, want %q", got, "a/one")
+	}
+}

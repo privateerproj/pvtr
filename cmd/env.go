@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -21,41 +22,126 @@ func (c *CLI) addEnvCmd() {
 		Aliases: []string{"info"},
 		Args:    cobra.NoArgs,
 		Short:   "Display runtime environment details.",
-		Long:    `Display the binary path, config location, plugins directory, installed plugins, version, and build information.`,
+		Long: `Display the binary path, config location, plugins directory, installed plugins, version, and build information.
+
+Use --json to print the same details as a JSON object for scripts and CI.`,
 		Run: func(cmd *cobra.Command, args []string) {
-			binaryPath, err := os.Executable()
+			info := c.collectEnvInfo()
+
+			asJSON, err := cmd.Flags().GetBool("json")
 			if err != nil {
-				binaryPath = "unknown"
+				log.Printf("Error reading json flag: %v", err)
 			}
-
-			configFile := viper.ConfigFileUsed()
-			var configStatus string
-			if configFile == "" {
-				configStatus = "none"
-			} else if _, err := os.Stat(configFile); err == nil {
-				configStatus = fmt.Sprintf("%s (found)", configFile)
-			} else {
-				configStatus = fmt.Sprintf("%s (not found)", configFile)
+			if asJSON {
+				if err := writeJSON(c.writer, info); err != nil {
+					log.Printf("Error writing JSON output: %v", err)
+				}
+				return
 			}
-
-			pluginsDir := viper.GetString("binaries-path")
-			pluginNames := discoverPluginNames(c.logger, pluginsDir)
-
-			_, _ = fmt.Fprintf(c.writer, "Binary:\t%s\n", binaryPath)
-			_, _ = fmt.Fprintf(c.writer, "Config:\t%s\n", configStatus)
-			_, _ = fmt.Fprintf(c.writer, "Plugins Dir:\t%s\n", pluginsDir)
-			_, _ = fmt.Fprintf(c.writer, "Plugins:\t%s\n", pluginNames)
-			_, _ = fmt.Fprintf(c.writer, "Version:\t%s\n", c.buildVersion)
-			_, _ = fmt.Fprintf(c.writer, "Commit:\t%s\n", c.buildGitCommitHash)
-			_, _ = fmt.Fprintf(c.writer, "Build Time:\t%s\n", c.buildTime)
-			_, _ = fmt.Fprintf(c.writer, "Go Version:\t%s\n", runtime.Version())
-			_, _ = fmt.Fprintf(c.writer, "OS/Arch:\t%s/%s\n", runtime.GOOS, runtime.GOARCH)
-			if err := c.writer.Flush(); err != nil {
+			if err := writeEnvText(c.writer, info); err != nil {
 				log.Printf("Error flushing writer: %v", err)
 			}
 		},
 	}
+	envCmd.Flags().Bool("json", false, "Print the environment details as JSON")
 	c.rootCmd.AddCommand(envCmd)
+}
+
+// Config file states reported by `pvtr env`.
+const (
+	configStatusNone     = "none"
+	configStatusFound    = "found"
+	configStatusNotFound = "not found"
+)
+
+// envInfo is everything `pvtr env` reports. The JSON field names are part of
+// the command's output contract: rename them only with a breaking change.
+type envInfo struct {
+	Binary     string       `json:"binary"`
+	Config     envConfig    `json:"config"`
+	PluginsDir string       `json:"pluginsDir"`
+	Plugins    []pluginInfo `json:"plugins"`
+	Version    string       `json:"version"`
+	Commit     string       `json:"commit"`
+	BuildTime  string       `json:"buildTime"`
+	GoVersion  string       `json:"goVersion"`
+	OS         string       `json:"os"`
+	Arch       string       `json:"arch"`
+}
+
+// envConfig describes the config file viper resolved, if any. Path is empty
+// when Status is "none".
+type envConfig struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+}
+
+// pluginInfo is one installed plugin as recorded in the manifest.
+type pluginInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// String formats the plugin as "name@version", or just "name" when the
+// manifest entry has no version.
+func (p pluginInfo) String() string {
+	if p.Version == "" {
+		return p.Name
+	}
+	return p.Name + "@" + p.Version
+}
+
+// collectEnvInfo gathers the details `pvtr env` reports, independent of how
+// they are rendered.
+func (c *CLI) collectEnvInfo() envInfo {
+	binaryPath, err := os.Executable()
+	if err != nil {
+		binaryPath = "unknown"
+	}
+
+	cfg := envConfig{Status: configStatusNone}
+	if configFile := viper.ConfigFileUsed(); configFile != "" {
+		cfg.Path = configFile
+		if _, err := os.Stat(configFile); err == nil {
+			cfg.Status = configStatusFound
+		} else {
+			cfg.Status = configStatusNotFound
+		}
+	}
+
+	pluginsDir := viper.GetString("binaries-path")
+
+	return envInfo{
+		Binary:     binaryPath,
+		Config:     cfg,
+		PluginsDir: pluginsDir,
+		Plugins:    discoverPlugins(c.logger, pluginsDir),
+		Version:    c.buildVersion,
+		Commit:     c.buildGitCommitHash,
+		BuildTime:  c.buildTime,
+		GoVersion:  runtime.Version(),
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+	}
+}
+
+// writeEnvText renders info as the aligned, human-readable table and flushes w.
+func writeEnvText(w *tabwriter.Writer, info envInfo) error {
+	configStatus := info.Config.Status
+	if info.Config.Path != "" {
+		configStatus = fmt.Sprintf("%s (%s)", info.Config.Path, info.Config.Status)
+	}
+
+	_, _ = fmt.Fprintf(w, "Binary:\t%s\n", info.Binary)
+	_, _ = fmt.Fprintf(w, "Config:\t%s\n", configStatus)
+	_, _ = fmt.Fprintf(w, "Plugins Dir:\t%s\n", info.PluginsDir)
+	_, _ = fmt.Fprintf(w, "Plugins:\t%s\n", formatPluginList(info.Plugins))
+	_, _ = fmt.Fprintf(w, "Version:\t%s\n", info.Version)
+	_, _ = fmt.Fprintf(w, "Commit:\t%s\n", info.Commit)
+	_, _ = fmt.Fprintf(w, "Build Time:\t%s\n", info.BuildTime)
+	_, _ = fmt.Fprintf(w, "Go Version:\t%s\n", info.GoVersion)
+	_, _ = fmt.Fprintf(w, "OS/Arch:\t%s/%s\n", info.OS, info.Arch)
+	return w.Flush()
 }
 
 // pluginManifestFile is the manifest the SDK writes to binaries-path to track
@@ -79,32 +165,57 @@ type manifestPlugin struct {
 // paths, so the manifest — not a directory scan — is the source of truth.
 // Returns "none" when the manifest is missing, empty, or unreadable.
 func discoverPluginNames(logger interface{ Error(string, ...interface{}) }, pluginsDir string) string {
+	return formatPluginList(discoverPlugins(logger, pluginsDir))
+}
+
+// formatPluginList joins plugins as "name@version" for the text output, or
+// returns "none" when there are none.
+func formatPluginList(plugins []pluginInfo) string {
+	if len(plugins) == 0 {
+		return "none"
+	}
+	names := make([]string, len(plugins))
+	for i, p := range plugins {
+		names[i] = p.String()
+	}
+	return strings.Join(names, ", ")
+}
+
+// discoverPlugins returns the installed plugins recorded in
+// {pluginsDir}/plugins.json, de-duplicated and sorted by name then version.
+// Entries without a name are skipped. It returns an empty, non-nil slice when
+// the manifest is missing, empty, or unreadable, so JSON output always holds
+// an array; a read or parse error is logged.
+func discoverPlugins(logger interface{ Error(string, ...interface{}) }, pluginsDir string) []pluginInfo {
 	plugins, err := loadManifestPlugins(pluginsDir)
 	if err != nil {
 		logger.Error("error reading plugin manifest", "dir", pluginsDir, "error", err)
-		return "none"
+		return []pluginInfo{}
 	}
-	seen := make(map[string]bool)
-	var names []string
+	seen := make(map[pluginInfo]bool)
+	out := []pluginInfo{}
 	for _, p := range plugins {
 		if p.Name == "" {
 			continue
 		}
-		entry := p.Name
-		if p.Version != "" {
-			entry += "@" + p.Version
-		}
-		if seen[entry] {
+		info := pluginInfo{Name: p.Name, Version: p.Version}
+		if seen[info] {
 			continue
 		}
-		seen[entry] = true
-		names = append(names, entry)
+		seen[info] = true
+		out = append(out, info)
 	}
-	if len(names) == 0 {
-		return "none"
-	}
-	sort.Strings(names)
-	return strings.Join(names, ", ")
+	// Sort on the (name, version) pair, not the joined "name@version": '-' and
+	// other characters sort before '@', so the joined form would put
+	// "foo-bar" ahead of "foo". The JSON plugins order is part of the
+	// output contract, so it must be the documented one.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Version < out[j].Version
+	})
+	return out
 }
 
 // loadManifestPlugins reads the manifest, accepting both the current map
