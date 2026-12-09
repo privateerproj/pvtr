@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/privateerproj/privateer-sdk/config"
 	"github.com/privateerproj/privateer-sdk/utils"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -317,18 +319,55 @@ func writeInitConfig(path string, data []byte, force bool) error {
 	return nil
 }
 
-// printInitNextSteps tells the user what to fill in before running.
+// printInitNextSteps tells the user what to fill in before running, and how
+// to check and run the config.
 func printInitNextSteps(w io.Writer, path string, placeholders bool) {
-	runCmd := "pvtr run"
-	if path != defaultInitPath && path != initStdoutPath {
-		runCmd += " -c " + path
+	configFlag := ""
+	if path != initStdoutPath {
+		shadow := shadowingConfig()
+		if filepath.Clean(path) != defaultInitPath || shadow != "" {
+			configFlag = " -c " + shellQuote(path)
+		}
+		if filepath.Clean(path) == defaultInitPath && shadow != "" {
+			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", shadow, defaultInitPath)
+		}
 	}
 	_, _ = fmt.Fprintln(w, "Next steps:")
 	if placeholders {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
 	}
 	_, _ = fmt.Fprintln(w, "  - Add the vars each plugin needs; see its README.")
-	_, _ = fmt.Fprintf(w, "  - Run: %s\n", runCmd)
+	_, _ = fmt.Fprintf(w, "  - Check it: pvtr config validate%s\n", configFlag)
+	_, _ = fmt.Fprintf(w, "  - Run: pvtr run%s\n", configFlag)
+}
+
+// shadowingConfig returns the config file in the current directory that pvtr
+// run would read instead of ./config.yml, or "". Without --config, viper
+// looks for config.<ext> in its SupportedExts order, which puts json, toml
+// and yaml ahead of yml.
+func shadowingConfig() string {
+	for _, ext := range viper.SupportedExts {
+		if ext == "yml" {
+			return ""
+		}
+		name := "config." + ext
+		if info, err := os.Stat(name); err == nil && !info.IsDir() {
+			return name
+		}
+	}
+	return ""
+}
+
+// shellSafe matches a path that needs no quoting in a POSIX shell.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
+
+// shellQuote quotes s for a POSIX shell when it holds anything outside
+// shellSafe, so a printed command can be pasted as is.
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func pluralTargets(n int) string {

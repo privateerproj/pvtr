@@ -458,6 +458,7 @@ func TestInitCmd_DefaultPathUsesExample(t *testing.T) {
 		"Wrote config.yml with 1 target: github-repo",
 		"pvtr install " + initExamplePlugin,
 		"Replace the policy placeholders",
+		"Check it: pvtr config validate\n",
 		"Run: pvtr run\n",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -489,8 +490,60 @@ func TestInitCmd_InstalledPluginsAndPolicyFlags(t *testing.T) {
 	if strings.Contains(stdout, "placeholders") || strings.Contains(stdout, "example plugin") {
 		t.Errorf("expected no placeholder or example notes, got:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "Run: pvtr run -c "+path) {
-		t.Errorf("expected the run hint to pass the custom path, got:\n%s", stdout)
+	for _, want := range []string{"Check it: pvtr config validate -c " + shellQuote(path), "Run: pvtr run -c " + shellQuote(path)} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected %q, got:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestInitCmd_SiblingConfigGetsDashC(t *testing.T) {
+	for _, sibling := range []string{"config.json", "config.toml", "config.yaml"} {
+		t.Run(sibling, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile(sibling, []byte("{}"), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			stdout, _, err := runInit(t, t.TempDir(), "-p", "a/x")
+			if err != nil {
+				t.Fatalf("init failed: %v", err)
+			}
+			for _, want := range []string{
+				"pvtr run reads " + sibling + " before config.yml",
+				"Check it: pvtr config validate -c config.yml\n",
+				"Run: pvtr run -c config.yml\n",
+			} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("expected %q, got:\n%s", want, stdout)
+				}
+			}
+		})
+	}
+}
+
+func TestInitCmd_PathIsShellQuoted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "my config's.yml")
+	stdout, _, err := runInit(t, t.TempDir(), path, "-p", "a/x")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	want := "Run: pvtr run -c '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("expected %q, got:\n%s", want, stdout)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"config.yml":         "config.yml",
+		"/tmp/ci/config.yml": "/tmp/ci/config.yml",
+		"my config.yml":      "'my config.yml'",
+		"it's.yml":           `'it'\''s.yml'`,
+		"$(rm -rf).yml":      "'$(rm -rf).yml'",
+	} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
