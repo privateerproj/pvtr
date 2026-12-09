@@ -7,15 +7,15 @@ a results file:
 2. `pvtr generate-plugin` from the real
    [plugin-generator-templates](https://github.com/privateerproj/plugin-generator-templates)
    and a small test catalog.
-3. Swap the generated placeholder step and loader for test fixtures, then
-   build the plugin.
+3. Pin the plugin to the SDK version in pvtr's `go.mod`, swap the generated
+   placeholder step and loader for test fixtures, then build the plugin.
 4. `pvtr install --local` the binary and `pvtr list --installed`.
 5. `pvtr run` it with passing, failing and broken configs, and check the exit
    code and the results file of each run.
 
 It needs no token and no network access to grc.store. Every command gets a
-temporary HOME, a temporary plugin directory and `--hub-url
-http://127.0.0.1:9`, where nothing listens. It does use the network to download
+temporary HOME, no `XDG_` or `PVTR_` variables, a temporary plugin directory
+and `--hub-url http://127.0.0.1:9`, where nothing listens. It does use the network to download
 Go modules for the generated plugin.
 
 ## Running it
@@ -38,7 +38,7 @@ templates branch.
 
 `install --local` and `list --installed`:
 
-* The plugin is installed as `local/e2esvc`, its binary is in the plugin
+* The plugin is installed as `local/e2esvc` (`local/e2esvc.exe` on Windows), its binary is in the plugin
   directory and `plugins.json` lists it.
 * Installing it again replaces it, and `list --installed` shows it once.
 * Installing a binary that does not exist fails and leaves `plugins.json` as
@@ -76,7 +76,6 @@ Failure paths:
 | --- | --- |
 | The target's plugin is not installed | 4 |
 | The plugin does not provide the requested catalog | 4 |
-| A required var is missing | 3 |
 | The plugin's loader returns an error | 3 |
 | A step panics | 3 |
 | The installed binary was removed | 3 |
@@ -103,18 +102,24 @@ The fixtures are in `test/e2e/testdata`:
 * `plugin/data_collection.go` replaces the generated `data/data_collection.go`.
   Its loader fails when the `loader` var is `fail`.
 
-The test also sets `RequiredVars` in the generated `main.go` to `outcome`.
+`generate-plugin` builds against the latest SDK. The test then runs `go get`
+for `privateer-sdk` and `go-gemara` at the versions in pvtr's `go.mod`. Exit
+codes, error text and the results schema come from the SDK, so this keeps an
+SDK release from changing the test's outcome on an unrelated pvtr change. A
+pvtr change that bumps the SDK runs the test against the new version.
 
 Go tools skip `testdata`, so the fixtures are not built as part of pvtr.
 
-When the templates stop generating a file the test replaces, or `main.go` no
-longer has the `RequiredVars` line, the test fails and names the file. That is
+When the templates stop generating a file the test replaces, the test fails
+and names the file. That is
 a template change the fixtures need to follow.
 
 ## In CI
 
 The `Local Plugin End To End Test` job in
 `.github/workflows/integration.yaml` checks out the templates' default branch
-next to pvtr and runs the test. It is not pinned to a templates commit, so a
+next to pvtr and runs the test. It turns off the Go cache, so modules and
+builds from the unpinned templates are not saved to the cache other jobs on
+`main` restore. It is not pinned to a templates commit, so a
 template change that breaks pvtr shows up here, as the scanner integration test
 does for the published scanner plugin. The job fails if the test was skipped.

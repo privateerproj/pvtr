@@ -112,6 +112,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # Builds unpinned templates; keep them out of the shared Go cache.
+          cache: false
 
       # No token and no hub: the test installs the plugin it generates with
       # install --local and points pvtr at an unreachable hub URL.

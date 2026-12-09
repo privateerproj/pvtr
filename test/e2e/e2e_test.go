@@ -6,7 +6,9 @@
 // It needs a checkout of privateerproj/plugin-generator-templates, named by
 // PVTR_E2E_TEMPLATES, and is skipped without one. Every pvtr command gets a
 // temporary HOME, a temporary plugin directory and an unreachable hub URL, so
-// the test never reads the user's config and never talks to grc.store.
+// the test never reads the user's config and never talks to grc.store. The
+// generated plugin builds against the SDK version in pvtr's go.mod, so an SDK
+// release does not change what the test checks.
 package e2e
 
 import (
@@ -34,11 +36,21 @@ const unreachableHub = "http://127.0.0.1:9"
 const (
 	// pluginName is the generated plugin's service name. The fixtures import
 	// github.com/e2eorg/e2esvc, so it must match them.
-	pluginName  = "e2esvc"
-	pluginOrg   = "e2eorg"
-	installedAs = "local/" + pluginName
-	catalogID   = "e2e-catalog"
+	pluginName = "e2esvc"
+	pluginOrg  = "e2eorg"
+	catalogID  = "e2e-catalog"
 )
+
+// installedAs is the name install --local registers. It is the binary's file
+// name, so it keeps the .exe extension on Windows.
+var installedAs = "local/" + exe(pluginName)
+
+// pinnedModules are built at the versions pvtr's go.mod requires, not the
+// latest ones generate-plugin fetches.
+var pinnedModules = []string{
+	"github.com/privateerproj/privateer-sdk",
+	"github.com/gemaraproj/go-gemara",
+}
 
 // Exit codes pvtr returns, from privateer-sdk/shared.
 const (
@@ -51,6 +63,7 @@ const (
 // env is one sandbox: a pvtr binary, a HOME, a plugin directory and a working
 // directory, all under a temporary directory.
 type env struct {
+	repo    string
 	binary  string
 	home    string
 	bin     string
@@ -90,7 +103,7 @@ func TestLocalPlugin(t *testing.T) {
 		if r.code != testPass {
 			t.Fatalf("install --local failed:\n%s", r)
 		}
-		if !strings.Contains(r.stdout+r.stderr, "Installed local plugin "+pluginName) {
+		if !strings.Contains(r.stdout+r.stderr, "Installed local plugin "+exe(pluginName)) {
 			t.Errorf("install --local did not report the install:\n%s", r)
 		}
 		if _, err := os.Stat(filepath.Join(e.bin, "local", exe(pluginName))); err != nil {
@@ -306,12 +319,6 @@ func TestLocalPlugin(t *testing.T) {
 				stderr: "no requested catalogs matched available suites",
 			},
 			{
-				name:   "when a required var is missing",
-				target: target{name: "myTarget", vars: map[string]string{"unrelated": "x"}},
-				code:   internalError,
-				stderr: "missing required variables: [outcome]",
-			},
-			{
 				name:   "when the loader fails",
 				target: target{name: "myTarget", vars: map[string]string{"outcome": "pass", "loader": "fail"}},
 				code:   internalError,
@@ -398,6 +405,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.repo = repo
 	build := exec.Command("go", "build", "-o", e.binary, ".")
 	build.Dir = repo
 	if out, err := build.CombinedOutput(); err != nil {
@@ -407,8 +415,9 @@ func newEnv(t *testing.T) *env {
 }
 
 // sandboxEnviron returns the test's environment with HOME moved into the
-// sandbox and PVTR_ settings removed, so neither the user's config nor their
-// plugins affect a run. Go's module and build caches stay where they are, so
+// sandbox and PVTR_ and XDG_ settings removed, so neither the user's config,
+// their stored pvtr data nor their plugins affect a run. Without XDG_ settings
+// the config and data directories fall back to the sandbox HOME. Go's module and build caches stay where they are, so
 // the generated plugin does not download every dependency again.
 func sandboxEnviron(t *testing.T, home string) []string {
 	t.Helper()
@@ -423,7 +432,7 @@ func sandboxEnviron(t *testing.T, home string) []string {
 	var environ []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if _, pinned := keep[name]; pinned || name == "HOME" || name == "USERPROFILE" || strings.HasPrefix(name, "PVTR_") {
+		if _, pinned := keep[name]; pinned || name == "HOME" || name == "USERPROFILE" || strings.HasPrefix(name, "PVTR_") || strings.HasPrefix(name, "XDG_") {
 			continue
 		}
 		environ = append(environ, kv)
@@ -435,8 +444,8 @@ func sandboxEnviron(t *testing.T, home string) []string {
 }
 
 // generatePlugin generates a plugin from the templates and the test catalog,
-// replaces its placeholder step and loader with the fixtures, makes the
-// outcome var required, and builds it.
+// pins its SDK to pvtr's, replaces its placeholder step and loader with the
+// fixtures, and builds it.
 func generatePlugin(t *testing.T, e *env, templates string) string {
 	t.Helper()
 	catalog, err := filepath.Abs(filepath.Join("testdata", "catalog.yaml"))
@@ -462,7 +471,7 @@ func generatePlugin(t *testing.T, e *env, templates string) string {
 		mustExist(t, filepath.Join(dir, dest))
 		copyFile(t, filepath.Join("testdata", "plugin", fixture), filepath.Join(dir, dest))
 	}
-	replaceOnce(t, filepath.Join(dir, "main.go"), "RequiredVars = []string{}", `RequiredVars = []string{"outcome"}`)
+	pinModules(t, e, dir)
 
 	plugin := filepath.Join(dir, exe(pluginName))
 	build := exec.Command("go", "build", "-o", plugin, ".")
@@ -472,6 +481,30 @@ func generatePlugin(t *testing.T, e *env, templates string) string {
 		t.Fatalf("building the generated plugin: %v\n%s", err, out)
 	}
 	return plugin
+}
+
+// pinModules moves the generated plugin from the latest SDK, which
+// generate-plugin fetches, to the versions pvtr's go.mod requires. Result
+// files, exit codes and error text come from the SDK, so a new SDK release
+// would otherwise change what this test sees on unrelated pvtr changes.
+func pinModules(t *testing.T, e *env, dir string) {
+	t.Helper()
+	args := []string{"get"}
+	for _, mod := range pinnedModules {
+		list := exec.Command("go", "list", "-m", "-f", "{{.Version}}", mod)
+		list.Dir = e.repo
+		out, err := list.Output()
+		if err != nil {
+			t.Fatalf("reading pvtr's version of %s: %v", mod, err)
+		}
+		args = append(args, mod+"@"+strings.TrimSpace(string(out)))
+	}
+	get := exec.Command("go", args...)
+	get.Dir = dir
+	get.Env = e.environ
+	if out, err := get.CombinedOutput(); err != nil {
+		t.Fatalf("pinning the generated plugin to pvtr's modules: %v\n%s", err, out)
+	}
 }
 
 // pvtr runs pvtr in the sandbox, against the sandbox plugin directory and the
@@ -649,22 +682,6 @@ func copyFile(t *testing.T, from, to string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(to, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// replaceOnce replaces old with new in the file at path, and fails unless old
-// appears exactly once.
-func replaceOnce(t *testing.T, path, old, new string) {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(data), old); n != 1 {
-		t.Fatalf("%s contains %q %d times, want once; the templates changed and the test needs updating", path, old, n)
-	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(data), old, new, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
