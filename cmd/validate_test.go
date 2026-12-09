@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command"
 )
 
 // validPolicy is a policy block that satisfies the SDK.
@@ -42,8 +44,9 @@ func pluginsDirWith(t *testing.T, entries map[string]string, missing ...string) 
 	return dir
 }
 
-// loadConfig writes content to a config file and loads it into viper the way
-// command.ReadConfig does, with pluginsDir as binaries-path.
+// loadConfig writes content to a config file and loads it through
+// command.ReadConfig, as pvtr does, so PVTR_* environment variables apply.
+// pluginsDir is used as binaries-path. Set env vars before calling it.
 func loadConfig(t *testing.T, content, pluginsDir string) string {
 	t.Helper()
 	t.Cleanup(viper.Reset)
@@ -51,8 +54,8 @@ func loadConfig(t *testing.T, content, pluginsDir string) string {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	viper.SetConfigFile(path)
-	_ = viper.ReadInConfig() // a parse error is what some tests check for
+	viper.Set("config", path)
+	command.ReadConfig() // only logs a parse error, which some tests check for
 	viper.Set("binaries-path", pluginsDir)
 	return path
 }
@@ -149,10 +152,62 @@ func TestValidateConfig_TopLevelSettings(t *testing.T) {
 
 	report := validateConfig("")
 	expectFinding(t, report, severityError, "output", `"xml" is not an output type`)
-	expectFinding(t, report, severityError, "loglevel", `"loud" is not a log level`)
+	expectFinding(t, report, severityWarning, "loglevel", `"loud" is not a log level, so pvtr run logs at the default level (info)`)
 	if len(report.Findings) != 2 {
-		t.Errorf("expected only the two top-level errors, got:\n%s", messages(report))
+		t.Errorf("expected only the two top-level findings, got:\n%s", messages(report))
 	}
+	if n := report.count(severityError); n != 1 {
+		t.Errorf("expected only output to be an error, got %d errors:\n%s", n, messages(report))
+	}
+}
+
+func TestValidateConfig_TargetLogLevel(t *testing.T) {
+	loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n    loglevel: chatty\n"+validPolicy+"  b:\n    plugin: acme/a\n    loglevel: Debug\n"+validPolicy,
+		pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+	report := validateConfig("")
+	expectFinding(t, report, severityWarning, "targets.a.loglevel", `"chatty" is not a log level`)
+	if len(report.Findings) != 1 {
+		t.Errorf("expected only target a's loglevel warning, got:\n%s", messages(report))
+	}
+}
+
+func TestValidateConfig_Concurrency(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	target := "targets:\n  a:\n    plugin: acme/a\n" + validPolicy
+
+	for _, tc := range []struct {
+		value string
+		bad   bool
+	}{
+		{"2", false},
+		{"0", false},
+		{"-1", true},
+		{"two", true},
+		{"1.5", true},
+		{`""`, true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			loadConfig(t, "concurrency: "+tc.value+"\n"+target, plugins)
+			report := validateConfig("")
+			if tc.bad {
+				expectFinding(t, report, severityError, "concurrency", "is not a non-negative integer")
+			} else {
+				expectNoFindings(t, report)
+			}
+		})
+	}
+
+	t.Run("unset", func(t *testing.T) {
+		loadConfig(t, target, plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+
+	t.Run("from PVTR_CONCURRENCY", func(t *testing.T) {
+		t.Setenv("PVTR_CONCURRENCY", "-3")
+		loadConfig(t, "concurrency: 2\n"+target, plugins)
+		expectFinding(t, validateConfig(""), severityError, "concurrency", `"-3" is not a non-negative integer`)
+	})
 }
 
 func TestValidateConfig_LegacyServices(t *testing.T) {
@@ -244,6 +299,39 @@ func TestValidateConfig_PluginInstallState(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_AutoInstall(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/gone@1.0.0": "gone"}, "gone")
+	targets := "targets:\n  absent:\n    plugin: acme/absent\n" + validPolicy + "  gone:\n    plugin: acme/gone\n" + validPolicy
+
+	check := func(t *testing.T) {
+		t.Helper()
+		report := validateConfig("")
+		expectFinding(t, report, severityWarning, "targets.absent", "pvtr run will install it first because autoinstall is on")
+		// autoinstall only installs plugins missing from plugins.json; a
+		// listed plugin whose binary is gone still fails the run.
+		expectFinding(t, report, severityError, "targets.gone", "is missing")
+		if len(report.Findings) != 2 {
+			t.Errorf("expected one warning and one error, got:\n%s", messages(report))
+		}
+	}
+
+	t.Run("from the config", func(t *testing.T) {
+		loadConfig(t, "autoinstall: true\n"+targets, plugins)
+		check(t)
+	})
+
+	t.Run("from PVTR_AUTOINSTALL", func(t *testing.T) {
+		t.Setenv("PVTR_AUTOINSTALL", "true")
+		loadConfig(t, targets, plugins)
+		check(t)
+	})
+
+	t.Run("off", func(t *testing.T) {
+		loadConfig(t, "autoinstall: false\n"+targets, plugins)
+		expectFinding(t, validateConfig(""), severityError, "targets.absent", "pvtr install acme/absent")
+	})
+}
+
 func TestValidateConfig_Policy(t *testing.T) {
 	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
 
@@ -289,6 +377,108 @@ func TestValidateConfig_Placeholders(t *testing.T) {
 			t.Errorf("a real value was reported as a placeholder: %+v", f)
 		}
 	}
+}
+
+func TestValidateConfig_VarEnvOverrides(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+
+	t.Run("PVTR_VARS replaces a top-level placeholder", func(t *testing.T) {
+		t.Setenv("PVTR_VARS_TOKEN", "real")
+		loadConfig(t, "vars:\n  token: <GitHub token>\ntargets:\n  a:\n    plugin: acme/a\n"+validPolicy, plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+
+	t.Run("PVTR_VARS replaces a target placeholder", func(t *testing.T) {
+		t.Setenv("PVTR_VARS_TOKEN", "real")
+		loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n"+validPolicy+"    vars:\n      token: <GitHub token>\n", plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+
+	t.Run("names are normalized like the SDK's", func(t *testing.T) {
+		t.Setenv("PVTR_TARGETS_MY_REPO_VARS_API_KEY", "real")
+		loadConfig(t, "targets:\n  my-repo:\n    plugin: acme/a\n"+validPolicy+"    vars:\n      api-key: <key>\n", plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+
+	t.Run("a target override covers only that target", func(t *testing.T) {
+		t.Setenv("PVTR_TARGETS_A_VARS_TOKEN", "real")
+		loadConfig(t, "vars:\n  token: <GitHub token>\ntargets:\n"+
+			"  a:\n    plugin: acme/a\n"+validPolicy+
+			"  b:\n    plugin: acme/a\n"+validPolicy+
+			"  c:\n    plugin: acme/a\n"+validPolicy, plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "vars.token", "<GitHub token>")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected the shared placeholder once, for b and c, got:\n%s", messages(report))
+		}
+		if targetHasFindings(report, "a") {
+			t.Errorf("target a has an override and should pass, got:\n%s", messages(report))
+		}
+		if !strings.Contains(validateConfigOutput(t, "a"), "ok: a") {
+			t.Error("expected --target a to pass")
+		}
+	})
+
+	t.Run("a target value wins over a top-level override's absence", func(t *testing.T) {
+		loadConfig(t, "vars:\n  token: real\ntargets:\n  a:\n    plugin: acme/a\n"+validPolicy+"    vars:\n      token: <GitHub token>\n", plugins)
+		expectFinding(t, validateConfig(""), severityError, "targets.a.vars.token", "<GitHub token>")
+	})
+
+	t.Run("legacy services prefix applies only under services", func(t *testing.T) {
+		t.Setenv("PVTR_SERVICES_A_VARS_TOKEN", "real")
+		loadConfig(t, "services:\n  a:\n    plugin: acme/a\n"+validPolicy+"    vars:\n      token: <t>\n", plugins)
+		report := validateConfig("")
+		if report.count(severityError) != 0 {
+			t.Errorf("expected the services override to apply, got:\n%s", messages(report))
+		}
+
+		loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n"+validPolicy+"    vars:\n      token: <t>\n", plugins)
+		expectFinding(t, validateConfig(""), severityError, "targets.a.vars.token", "<t>")
+	})
+
+	t.Run("an override for another var does not count", func(t *testing.T) {
+		t.Setenv("PVTR_VARS_TOKEN_OLD", "real")
+		loadConfig(t, "vars:\n  token: <t>\ntargets:\n  a:\n    plugin: acme/a\n"+validPolicy, plugins)
+		expectFinding(t, validateConfig(""), severityError, "vars.token", "<t>")
+	})
+}
+
+// validateConfigOutput runs validateConfig scoped to target and returns the
+// printed report.
+func validateConfigOutput(t *testing.T, target string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	writeValidationReport(&buf, validateConfig(target))
+	return buf.String()
+}
+
+func TestValidationTarget(t *testing.T) {
+	t.Run("flag wins", func(t *testing.T) {
+		t.Setenv("PVTR_TARGET", "env")
+		loadConfig(t, "target: file\n", t.TempDir())
+		if got := validationTarget("flag"); got != "flag" {
+			t.Errorf("got %q, want flag", got)
+		}
+	})
+	t.Run("PVTR_TARGET over the config", func(t *testing.T) {
+		t.Setenv("PVTR_TARGET", "env")
+		loadConfig(t, "target: file\n", t.TempDir())
+		if got := validationTarget(""); got != "env" {
+			t.Errorf("got %q, want env", got)
+		}
+	})
+	t.Run("the config's target key", func(t *testing.T) {
+		loadConfig(t, "target: file\n", t.TempDir())
+		if got := validationTarget(""); got != "file" {
+			t.Errorf("got %q, want file", got)
+		}
+	})
+	t.Run("none set", func(t *testing.T) {
+		loadConfig(t, "targets: {}\n", t.TempDir())
+		if got := validationTarget(""); got != "" {
+			t.Errorf("got %q, want empty", got)
+		}
+	})
 }
 
 func TestPlaceholderPattern(t *testing.T) {
@@ -426,6 +616,47 @@ func TestConfigValidateCmd_TargetFlag(t *testing.T) {
 	if _, err := runConfigValidate(t, "--target", "bad"); err == nil {
 		t.Error("expected --target bad to fail")
 	}
+}
+
+func TestConfigValidateCmd_TargetFromEnvAndConfig(t *testing.T) {
+	content := "targets:\n  good:\n    plugin: acme/a\n" + validPolicy + "  bad:\n    plugin: acme/missing\n" + validPolicy
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+
+	t.Run("PVTR_TARGET skips a broken unrelated target", func(t *testing.T) {
+		t.Setenv("PVTR_TARGET", "good")
+		loadConfig(t, content, plugins)
+		out, err := runConfigValidate(t)
+		if err != nil {
+			t.Fatalf("expected success, got %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "Target: good\n") || strings.Contains(out, "bad") {
+			t.Errorf("expected only target good to be checked, got:\n%s", out)
+		}
+	})
+
+	t.Run("the config's target key", func(t *testing.T) {
+		loadConfig(t, "target: good\n"+content, plugins)
+		if out, err := runConfigValidate(t); err != nil {
+			t.Errorf("expected success, got %v\n%s", err, out)
+		}
+	})
+
+	t.Run("the flag overrides PVTR_TARGET", func(t *testing.T) {
+		t.Setenv("PVTR_TARGET", "good")
+		loadConfig(t, content, plugins)
+		if _, err := runConfigValidate(t, "--target", "bad"); err == nil {
+			t.Error("expected --target bad to fail")
+		}
+	})
+
+	t.Run("an unknown PVTR_TARGET fails like run", func(t *testing.T) {
+		t.Setenv("PVTR_TARGET", "nope")
+		loadConfig(t, content, plugins)
+		out, err := runConfigValidate(t)
+		if err == nil || !strings.Contains(out, `target "nope" is not in the config`) {
+			t.Errorf("expected the unknown target to fail, got %v\n%s", err, out)
+		}
+	})
 }
 
 func TestConfigValidateCmd_RejectsArgs(t *testing.T) {

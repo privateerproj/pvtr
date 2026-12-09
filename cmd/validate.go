@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -23,8 +24,9 @@ const (
 	severityWarning = "warning"
 )
 
-// validOutputTypes and validLogLevels mirror the values the SDK accepts for
-// the top-level output and loglevel keys (config.NewConfig and SetBase).
+// validOutputTypes mirrors the output types the SDK accepts (config.NewConfig).
+// validLogLevels mirrors the levels hclog recognizes; any other loglevel does
+// not stop a run, hclog just falls back to its default level.
 var (
 	validOutputTypes = []string{"yaml", "json", "sarif", "gemara"}
 	validLogLevels   = []string{"trace", "debug", "info", "warn", "error", "off"}
@@ -47,6 +49,8 @@ type finding struct {
 // validationReport is the result of validating the loaded config.
 type validationReport struct {
 	ConfigFile string
+	// Target is the target the check was scoped to, or empty for all of them.
+	Target string
 	// Targets holds the names of the targets that were checked, sorted.
 	Targets  []string
 	Findings []finding
@@ -83,12 +87,18 @@ instead of stopping at the first one. It does not run any plugin.
 
 Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, a target without a plugin, a plugin that is not
-installed or whose binary is gone, an empty policy, an unknown output or
-loglevel, or a value still left as a <placeholder>. Warnings are worth fixing
-but do not stop a run, such as the legacy services key.
+installed or whose binary is gone, an empty policy, an unknown output, a
+concurrency that is not a non-negative integer, or a value still left as a
+<placeholder>. Warnings are worth fixing but do not stop a run, such as the
+legacy services key, an unknown loglevel, or a missing plugin that autoinstall
+will install.
 
-The config is found the same way as for pvtr run: --config, else ./config.yml,
-else ~/.privateer/config.yml. Exits with status 1 when there are errors.`,
+The config is read the same way as for pvtr run: --config, else ./config.yml,
+else ~/.privateer/config.yml, with PVTR_* environment variables applied on
+top. A var left as a <placeholder> passes when PVTR_VARS_<KEY> or
+PVTR_TARGETS_<TARGET>_VARS_<KEY> sets it. Without --target, the target comes
+from PVTR_TARGET or the config's target key, as for pvtr run; when none is
+set, every target is checked. Exits with status 1 when there are errors.`,
 		Example: `  pvtr config validate
   pvtr config validate -c ci/config.yml
   pvtr config validate --target my-repo`,
@@ -96,7 +106,7 @@ else ~/.privateer/config.yml. Exits with status 1 when there are errors.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, _ := cmd.Flags().GetString("target")
-			report := validateConfig(target)
+			report := validateConfig(validationTarget(target))
 			writeValidationReport(cmd.OutOrStdout(), report)
 			if n := report.count(severityError); n > 0 {
 				return fmt.Errorf("config is not valid: %s", plural(n, "error"))
@@ -108,6 +118,16 @@ else ~/.privateer/config.yml. Exits with status 1 when there are errors.`,
 
 	configCmd.AddCommand(validateCmd)
 	c.rootCmd.AddCommand(configCmd)
+}
+
+// validationTarget returns the target to scope the check to: the --target
+// flag when it is set, otherwise the target pvtr run would use, which
+// config.TargetName reads from PVTR_TARGET or the config's target key.
+func validationTarget(flag string) string {
+	if flag != "" {
+		return flag
+	}
+	return config.TargetName()
 }
 
 // validateConfig checks the config loaded into viper by command.ReadConfig.
@@ -147,10 +167,15 @@ func validateConfig(target string) validationReport {
 			return report
 		}
 		names = []string{match}
+		report.Target = match
 	}
 
+	// A top-level var is shared by every target, so it is reported once even
+	// when several targets see it.
+	reportedVars := map[string]bool{}
 	for _, name := range names {
 		checkTarget(&report, key, name)
+		checkVars(&report, key, name, reportedVars)
 	}
 	report.Targets = names
 	return report
@@ -187,16 +212,36 @@ func checkConfigFile(report *validationReport) bool {
 	return true
 }
 
-// checkTopLevel checks the settings that apply to every target.
+// checkTopLevel checks the settings that apply to every target. Top-level
+// vars are checked per target by checkVars, since env overrides apply there.
 func checkTopLevel(report *validationReport) {
 	if output := strings.ToLower(strings.TrimSpace(viper.GetString("output"))); output != "" && !slices.Contains(validOutputTypes, output) {
 		report.add(severityError, "output", "%q is not an output type; use one of: %s", output, strings.Join(validOutputTypes, ", "))
 	}
-	if level := strings.ToLower(strings.TrimSpace(viper.GetString("loglevel"))); level != "" && !slices.Contains(validLogLevels, level) {
-		report.add(severityError, "loglevel", "%q is not a log level; use one of: %s", level, strings.Join(validLogLevels, ", "))
+	checkLogLevel(report, "loglevel")
+	checkConcurrency(report)
+	checkPlaceholders(report, "policy", viper.Get("policy"))
+}
+
+// checkLogLevel warns about a loglevel hclog does not recognize. pvtr run
+// carries on with such a value at hclog's default level, so it is not an error.
+func checkLogLevel(report *validationReport, scope string) {
+	level := strings.ToLower(strings.TrimSpace(viper.GetString(scope)))
+	if level != "" && !slices.Contains(validLogLevels, level) {
+		report.add(severityWarning, scope, "%q is not a log level, so pvtr run logs at the default level (info); use one of: %s", level, strings.Join(validLogLevels, ", "))
 	}
-	for _, scope := range []string{"policy", "vars"} {
-		checkPlaceholders(report, scope, viper.Get(scope))
+}
+
+// checkConcurrency applies the rule pvtr run applies before starting any
+// plugin: concurrency must be a non-negative integer, or the run exits with
+// a usage error. Unset means the default of 1.
+func checkConcurrency(report *validationReport) {
+	if !viper.IsSet("concurrency") {
+		return
+	}
+	raw := viper.GetString("concurrency")
+	if n, err := strconv.Atoi(raw); err != nil || n < 0 {
+		report.add(severityError, "concurrency", "%q is not a non-negative integer; pvtr run stops on it (0 means one plugin per CPU)", raw)
 	}
 }
 
@@ -241,15 +286,85 @@ func checkTarget(report *validationReport, key, name string) {
 	}
 
 	checkPolicy(report, scope, key, name)
-	for _, field := range []string{"version", "policy", "vars"} {
+	checkLogLevel(report, scope+".loglevel")
+	for _, field := range []string{"version", "policy"} {
 		checkPlaceholders(report, scope+"."+field, viper.Get(scope+"."+field))
 	}
+}
+
+// checkVars reports the vars a target would run with that are still a
+// <placeholder>. It resolves each var the way pvtr run does: the target's own
+// value over the top-level one, and an environment variable over both, so a
+// placeholder that PVTR_VARS_<KEY> or PVTR_TARGETS_<TARGET>_VARS_<KEY> replaces
+// is not reported. reported holds the scopes already checked, so a top-level
+// var shared by several targets is reported once.
+func checkVars(report *validationReport, key, name string, reported map[string]bool) {
+	global := viper.GetStringMap("vars")
+	own := viper.GetStringMap(key + "." + name + ".vars")
+
+	keys := make([]string, 0, len(global)+len(own))
+	for k := range global {
+		keys = append(keys, k)
+	}
+	for k := range own {
+		if _, ok := global[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		if varSetByEnv(key, name, k) {
+			continue
+		}
+		scope, value := "vars."+k, global[k]
+		if v, ok := own[k]; ok {
+			scope, value = key+"."+name+".vars."+k, v
+		}
+		if reported[scope] {
+			continue
+		}
+		reported[scope] = true
+		checkPlaceholders(report, scope, value)
+	}
+}
+
+// varSetByEnv reports whether an environment variable sets the named var for
+// the target, using the names and normalization the SDK's env overlay uses:
+// PVTR_VARS_<KEY>, PVTR_TARGETS_<TARGET>_VARS_<KEY>, and with the legacy
+// services key also PVTR_SERVICES_<TARGET>_VARS_<KEY>. An empty value still
+// counts, since the SDK applies it.
+func varSetByEnv(key, target, varName string) bool {
+	norm, targetNorm := envVarKey(varName), envVarKey(target)
+	names := []string{"PVTR_VARS_" + norm, "PVTR_TARGETS_" + targetNorm + "_VARS_" + norm}
+	if key == "services" {
+		names = append(names, "PVTR_SERVICES_"+targetNorm+"_VARS_"+norm)
+	}
+	for _, env := range os.Environ() {
+		envName, _, _ := strings.Cut(env, "=")
+		if slices.Contains(names, strings.ToUpper(envName)) {
+			return true
+		}
+	}
+	return false
+}
+
+// envVarKey normalizes a var or target name the way the SDK does when it
+// matches environment variables: upper case, with '-' and '.' as '_'.
+func envVarKey(s string) string {
+	return strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(s))
 }
 
 // checkPluginInstalled resolves the plugin through the same manifest lookup
 // pvtr run uses, then checks the binary it points at is still there.
 func checkPluginInstalled(report *validationReport, scope, plugin, version, target string) {
 	pkg := harness.NewPluginPkg(plugin, version, target)
+	if !pkg.Installed && config.AutoInstall() {
+		// pvtr run installs missing plugins before it starts, so this only
+		// fails later if the install itself does.
+		report.add(severityWarning, scope, "%v; pvtr run will install it first because autoinstall is on", pkg.Error)
+		return
+	}
 	if !pkg.Installed {
 		ref := plugin
 		if version != "" {
@@ -311,6 +426,9 @@ func checkPlaceholders(report *validationReport, scope string, value any) {
 func writeValidationReport(w io.Writer, report validationReport) {
 	if report.ConfigFile != "" {
 		_, _ = fmt.Fprintf(w, "Config: %s\n", report.ConfigFile)
+	}
+	if report.Target != "" {
+		_, _ = fmt.Fprintf(w, "Target: %s\n", report.Target)
 	}
 	for _, f := range report.Findings {
 		if f.Scope == "" {
