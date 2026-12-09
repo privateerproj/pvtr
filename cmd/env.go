@@ -81,9 +81,7 @@ type manifestPlugin struct {
 func discoverPluginNames(logger interface{ Error(string, ...interface{}) }, pluginsDir string) string {
 	plugins, err := loadManifestPlugins(pluginsDir)
 	if err != nil {
-		if logger != nil {
-			logger.Error("error reading plugin manifest", "dir", pluginsDir, "error", err)
-		}
+		logger.Error("error reading plugin manifest", "dir", pluginsDir, "error", err)
 		return "none"
 	}
 	seen := make(map[string]bool)
