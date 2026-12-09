@@ -1,0 +1,27 @@
+title: End To End Test Catalog
+metadata:
+  id: e2e-catalog
+  type: ControlCatalog
+  gemara-version: v1.0.0
+  description: Two controls that pvtr's end to end test evaluates with a generated plugin.
+  author:
+    id: privateerproj
+    name: Privateer Project
+    type: Human
+controls:
+  - id: E2E.C01
+    family: e2e
+    title: First Control
+    objective: Give the fixture step a requirement to evaluate.
+    assessment-requirements:
+      - id: E2E.C01.TR01
+        text: The fixture step MUST report the outcome the config asks for.
+        applicability: [default]
+  - id: E2E.C02
+    family: e2e
+    title: Second Control
+    objective: Give the run a second control, which applies only to the extended group.
+    assessment-requirements:
+      - id: E2E.C02.TR01
+        text: The fixture step MUST report the outcome the config asks for.
+        applicability: [extended]
