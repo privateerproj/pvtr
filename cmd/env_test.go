@@ -555,6 +555,37 @@ func TestDiscoverPlugins_SortsAndDeDuplicates(t *testing.T) {
 	}
 }
 
+func TestDiscoverPlugins_SortsByNameThenVersion(t *testing.T) {
+	tmpDir := t.TempDir()
+	// '-' and '.' sort before '@', so comparing joined "name@version" strings
+	// would put foo-bar and foo.baz ahead of foo.
+	writeManifest(t, tmpDir, `{"plugins":[
+		{"name":"foo-bar","version":"v1"},
+		{"name":"foo","version":"v2"},
+		{"name":"foo.baz","version":"v1"},
+		{"name":"foo","version":"v1"}
+	]}`)
+
+	got := discoverPlugins(hclog.NewNullLogger(), tmpDir)
+	want := []pluginInfo{
+		{Name: "foo", Version: "v1"},
+		{Name: "foo", Version: "v2"},
+		{Name: "foo-bar", Version: "v1"},
+		{Name: "foo.baz", Version: "v1"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("plugin %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if text := discoverPluginNames(hclog.NewNullLogger(), tmpDir); text != "foo@v1, foo@v2, foo-bar@v1, foo.baz@v1" {
+		t.Errorf("text output follows the same order, got %q", text)
+	}
+}
+
 func TestDiscoverPlugins_NeverNil(t *testing.T) {
 	tmpDir := t.TempDir()
 	writeManifest(t, tmpDir, `not json`)

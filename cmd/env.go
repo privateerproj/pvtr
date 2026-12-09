@@ -205,8 +205,15 @@ func discoverPlugins(logger interface{ Error(string, ...interface{}) }, pluginsD
 		seen[info] = true
 		out = append(out, info)
 	}
+	// Sort on the (name, version) pair, not the joined "name@version": '-' and
+	// other characters sort before '@', so the joined form would put
+	// "foo-bar" ahead of "foo". The JSON plugins order is part of the
+	// output contract, so it must be the documented one.
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].String() < out[j].String()
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Version < out[j].Version
 	})
 	return out
 }
