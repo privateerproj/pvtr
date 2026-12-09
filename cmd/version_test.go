@@ -3,9 +3,11 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/spf13/viper"
 )
 
@@ -68,7 +70,6 @@ func TestVersionCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 		t.Errorf("expected error message to indicate unknown command violation, got: %v", err)
 	}
 }
-
 
 // runVersionCmd builds a CLI with the given build metadata, runs
 // `pvtr version` with args, and returns what it printed.
@@ -155,6 +156,84 @@ func TestWriteVersionText(t *testing.T) {
 			}
 			if got := buf.String(); got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestVersionCmd_ExactOutput(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "default",
+			args: []string{"version"},
+			want: "2.0.0\n",
+		},
+		{
+			name: "verbose",
+			args: []string{"version", "--verbose"},
+			want: "Version:    2.0.0\n" +
+				"Commit:     f1e2d3c\n" +
+				"Build Time: 2026-06-15T12:00:00Z\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			c := newTestCLI(&buf, "2.0.0", "f1e2d3c", "2026-06-15T12:00:00Z")
+			c.addVersionCmd()
+
+			c.rootCmd.SetArgs(tt.args)
+			if err := c.rootCmd.Execute(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := buf.String(); got != tt.want {
+				t.Errorf("unexpected output:\ngot:  %q\nwant: %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestVersionCmd_OutputFailureReturnsError(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  []string
+		limit int
+	}{
+		{name: "default/no bytes accepted", args: []string{"version"}},
+		{name: "default/partial write", args: []string{"version"}, limit: 2},
+		{name: "verbose/no bytes accepted", args: []string{"version", "--verbose"}},
+		{name: "verbose/partial write", args: []string{"version", "--verbose"}, limit: 20},
+		{name: "json/no bytes accepted", args: []string{"version", "--json"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestCLIWithWriter(&failingWriter{limit: tt.limit}, "2.0.0", "f1e2d3c", "2026-06-15T12:00:00Z")
+			c.addVersionCmd()
+
+			var stderr bytes.Buffer
+			c.rootCmd.SetErr(&stderr)
+			c.rootCmd.SetArgs(tt.args)
+
+			err := c.rootCmd.Execute()
+			if !errors.Is(err, errWriteFailed) {
+				t.Fatalf("expected error wrapping %v, got %v", errWriteFailed, err)
+			}
+			if !strings.Contains(err.Error(), "writing version output") {
+				t.Errorf("expected error to name the failed output, got: %v", err)
+			}
+			if !strings.Contains(stderr.String(), errWriteFailed.Error()) {
+				t.Errorf("expected the failure to be reported on stderr, got:\n%s", stderr.String())
+			}
+			if strings.Contains(stderr.String(), "Usage:") {
+				t.Errorf("expected no usage help for an output failure, got:\n%s", stderr.String())
+			}
+			var ie *internalError
+			if !errors.As(err, &ie) || ie.ExitCode() != int(command.InternalError) {
+				t.Errorf("expected InternalError exit code (%d), got err: %v", int(command.InternalError), err)
 			}
 		})
 	}

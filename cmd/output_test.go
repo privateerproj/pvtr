@@ -9,6 +9,91 @@ import (
 	"text/tabwriter"
 )
 
+// errWriteFailed is the sentinel returned by failingWriter and failOnceWriter.
+var errWriteFailed = errors.New("simulated write failure")
+
+// failingWriter accepts up to limit bytes and then rejects further writes with
+// errWriteFailed. A limit of 0 rejects every write, like a full device; a
+// positive limit models output that is cut off part-way through.
+type failingWriter struct {
+	limit   int
+	written int
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	remaining := w.limit - w.written
+	if len(p) <= remaining {
+		w.written += len(p)
+		return len(p), nil
+	}
+	if remaining < 0 {
+		remaining = 0
+	}
+	w.written += remaining
+	return remaining, errWriteFailed
+}
+
+// failOnceWriter fails on its first Write and succeeds on subsequent writes.
+// This ensures TestWriteOutput_ReturnsWriteError proves writeOutput returns
+// the Write error immediately rather than letting Flush retry and succeed.
+type failOnceWriter struct {
+	calls int
+}
+
+func (w *failOnceWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls == 1 {
+		return 0, errWriteFailed
+	}
+	return len(p), nil
+}
+
+func TestWriteOutput_Success(t *testing.T) {
+	var buf bytes.Buffer
+	w := tabwriter.NewWriter(&buf, 1, 1, 1, ' ', 0)
+
+	if err := writeOutput(w, "a:\t1\n", "long key:\t2\n"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := "a:        1\nlong key: 2\n"
+	if got := buf.String(); got != want {
+		t.Errorf("unexpected output:\ngot:  %q\nwant: %q", got, want)
+	}
+}
+
+func TestWriteOutput_ReturnsWriteError(t *testing.T) {
+	// A line without tab-separated cells is passed straight through by the
+	// tabwriter, so the destination's error surfaces from Write.
+	fw := &failOnceWriter{}
+	w := tabwriter.NewWriter(fw, 1, 1, 1, ' ', 0)
+
+	if err := writeOutput(w, "plain line\n"); !errors.Is(err, errWriteFailed) {
+		t.Fatalf("expected %v, got %v", errWriteFailed, err)
+	}
+	if fw.calls != 1 {
+		t.Errorf("expected writeOutput to return on first Write without Flush retry, got %d Write calls", fw.calls)
+	}
+}
+
+func TestWriteOutput_ReturnsFlushError(t *testing.T) {
+	// Aligned cells are buffered until Flush, so the destination's error
+	// surfaces from Flush rather than Write.
+	w := tabwriter.NewWriter(&failingWriter{}, 1, 1, 1, ' ', 0)
+
+	if err := writeOutput(w, "key:\tvalue\n"); !errors.Is(err, errWriteFailed) {
+		t.Fatalf("expected %v, got %v", errWriteFailed, err)
+	}
+}
+
+func TestWriteOutput_ReturnsPartialWriteError(t *testing.T) {
+	w := tabwriter.NewWriter(&failingWriter{limit: 4}, 1, 1, 1, ' ', 0)
+
+	if err := writeOutput(w, "key:\tvalue\n", "other:\tvalue\n"); !errors.Is(err, errWriteFailed) {
+		t.Fatalf("expected %v, got %v", errWriteFailed, err)
+	}
+}
+
 func TestWriteJSON_IndentsAndEndsWithNewline(t *testing.T) {
 	var buf bytes.Buffer
 	w := tabwriter.NewWriter(&buf, 1, 1, 1, ' ', 0)

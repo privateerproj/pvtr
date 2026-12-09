@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"log"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -24,7 +23,7 @@ func (c *CLI) addVersionCmd() {
 		Long: `Display the version, git commit hash, and build timestamp of this pvtr build. Use the --verbose flag to see all details.
 
 Use --json to print all details as a JSON object for scripts and CI; --json always includes every field, so --verbose has no effect with it.`,
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			info := versionInfo{
 				Version:   c.buildVersion,
 				Commit:    c.buildGitCommitHash,
@@ -33,22 +32,26 @@ Use --json to print all details as a JSON object for scripts and CI; --json alwa
 
 			asJSON, err := cmd.Flags().GetBool("json")
 			if err != nil {
-				log.Printf("Error reading json flag: %v", err)
-			}
-			if asJSON {
-				if err := writeJSON(c.writer, info); err != nil {
-					log.Printf("Error writing JSON output: %v", err)
-				}
-				return
+				return fmt.Errorf("reading json flag: %w", err)
 			}
 
-			verbose, err := cmd.Flags().GetBool("verbose")
+			if asJSON {
+				err = writeJSON(c.writer, info)
+			} else {
+				var verbose bool
+				verbose, err = cmd.Flags().GetBool("verbose")
+				if err != nil {
+					return fmt.Errorf("reading verbose flag: %w", err)
+				}
+				err = writeVersionText(c.writer, info, verbose)
+			}
 			if err != nil {
-				log.Printf("Error reading verbose flag: %v", err)
+				// The command was invoked correctly; only the output destination
+				// failed, so report the error without printing usage help.
+				cmd.SilenceUsage = true
+				return newInternalError("writing version output: %w", err)
 			}
-			if err := writeVersionText(c.writer, info, verbose); err != nil {
-				log.Printf("Error flushing writer: %v", err)
-			}
+			return nil
 		},
 	}
 
@@ -59,14 +62,14 @@ Use --json to print all details as a JSON object for scripts and CI; --json alwa
 }
 
 // writeVersionText renders info for humans: the bare version, or with verbose
-// an aligned table of every field. It flushes w.
+// an aligned table of every field. It flushes w and returns any write or flush error.
 func writeVersionText(w *tabwriter.Writer, info versionInfo, verbose bool) error {
 	if verbose {
-		_, _ = fmt.Fprintf(w, "Version:\t%s\n", info.Version)
-		_, _ = fmt.Fprintf(w, "Commit:\t%s\n", info.Commit)
-		_, _ = fmt.Fprintf(w, "Build Time:\t%s\n", info.BuildTime)
-	} else {
-		_, _ = fmt.Fprintf(w, "%s\n", info.Version)
+		return writeOutput(w,
+			fmt.Sprintf("Version:\t%s\n", info.Version),
+			fmt.Sprintf("Commit:\t%s\n", info.Commit),
+			fmt.Sprintf("Build Time:\t%s\n", info.BuildTime),
+		)
 	}
-	return w.Flush()
+	return writeOutput(w, fmt.Sprintf("%s\n", info.Version))
 }

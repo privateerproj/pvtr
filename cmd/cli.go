@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"errors"
 	"log"
 	"os"
 	"os/signal"
@@ -68,10 +69,22 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 
 // Execute runs the root command. This is called by main.main().
 func (c *CLI) Execute() {
-	err := c.rootCmd.Execute()
-	if err != nil {
-		os.Exit(1)
+	if code := c.execute(); code != 0 {
+		os.Exit(code)
 	}
+}
+
+func (c *CLI) execute() int {
+	if err := c.rootCmd.Execute(); err != nil {
+		// Match only pvtr's own internalError, not wrapped foreign errors
+		// such as *exec.ExitError that also implement ExitCode() int.
+		var ie *internalError
+		if errors.As(err, &ie) {
+			return ie.ExitCode()
+		}
+		return int(command.TestFail)
+	}
+	return int(command.TestPass)
 }
 
 // setupCloseHandler creates a signal listener on a new goroutine which will notify
