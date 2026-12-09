@@ -87,3 +87,42 @@ jobs:
             echo "ERROR: Expected summary line not found in integration test output"
             exit 1
           }
+
+  local-plugin:
+    name: Local Plugin End To End Test
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # Clone the repository and the plugin templates
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Unpinned on purpose, like the scanner test above: pvtr should keep
+      # working with the templates that generate-plugin downloads today.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: privateerproj/plugin-generator-templates
+          path: plugin-generator-templates
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # No token and no hub: the test installs the plugin it generates with
+      # install --local and points pvtr at an unreachable hub URL.
+      - name: Generate, install and run a local plugin
+        env:
+          PVTR_E2E_TEMPLATES: ${{ github.workspace }}/plugin-generator-templates
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./test/e2e/ 2>&1 | tee e2e_output.txt
+          # The test skips without templates; make sure it really ran.
+          grep -q -- '--- PASS: TestLocalPlugin ' e2e_output.txt || {
+            echo "ERROR: TestLocalPlugin did not run and pass"
+            exit 1
+          }
