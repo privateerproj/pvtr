@@ -16,9 +16,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-
-	"github.com/privateerproj/privateer-sdk/command/harness"
-	"github.com/privateerproj/privateer-sdk/config"
 )
 
 // Doctor check statuses. The values are part of `pvtr doctor --json` output.
@@ -44,6 +41,9 @@ type doctorCheck struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	Detail string `json:"detail"`
+	// Findings lists the problems behind a warn or fail when a check finds
+	// several, such as the config check's findings from pvtr config validate.
+	Findings []string `json:"findings,omitempty"`
 	// Fix says how to resolve a warn or fail.
 	Fix string `json:"fix,omitempty"`
 }
@@ -65,11 +65,10 @@ func (c *CLI) addDoctorCmd() {
 		Long: `Run a series of checks on the pvtr setup and print a fix for each problem:
 
   pvtr             which pvtr binary is running, and whether another one comes first on PATH
-  config           the config file pvtr run would use is found, parses, and defines targets
+  config           the checks of pvtr config validate, on the config pvtr run would use
   binaries-path    the plugins directory exists and is writable
   manifest         plugins.json in the plugins directory parses
   plugin binaries  every plugin recorded in plugins.json still has its binary
-  config plugins   every target's plugin is installed, at its pinned version if it has one
   write-directory  the results directory can be created and written to
   hub              grc.store answers, for pvtr install, search and outdated
 
@@ -123,11 +122,10 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 
 	checks := []doctorCheck{
 		doctorCheckPvtrBinary(),
-		doctorCheckConfigFile(),
+		doctorCheckConfig(),
 		doctorCheckBinariesPath(binDir),
 		doctorCheckManifest(binDir, plugins, manifestErr),
 		doctorCheckPluginBinaries(binDir, plugins, manifestErr),
-		doctorCheckConfigPlugins(),
 		doctorCheckWriteDirectory(),
 	}
 	if offline {
@@ -181,51 +179,39 @@ func sameFile(a, b string) bool {
 	return os.SameFile(ai, bi)
 }
 
-// doctorCheckConfigFile checks the config pvtr run would use. ReadConfig only logs
-// a missing or unparsable file, so it is read again here to report it.
-func doctorCheckConfigFile() doctorCheck {
+// doctorCheckConfig runs the checks of pvtr config validate on the config pvtr
+// run would use, on the same targets, and reports their findings. Errors
+// fail the check and warnings warn. Having no config file yet is only a
+// warning: pvtr install and the other commands work without one.
+func doctorCheckConfig() doctorCheck {
 	check := doctorCheck{Name: "config"}
-	path := viper.ConfigFileUsed()
-	if path == "" {
+	if viper.ConfigFileUsed() == "" {
 		check.Status = doctorWarn
 		check.Detail = "no config file found"
 		check.Fix = "pvtr run needs one: pass --config, or create ./config.yml or ~/.privateer/config.yml"
 		return check
 	}
-	info, err := os.Stat(path)
+	report := validateConfig(validationTarget(""))
+	for _, f := range report.Findings {
+		line := f.Severity + ": "
+		if f.Scope != "" {
+			line += f.Scope + ": "
+		}
+		check.Findings = append(check.Findings, line+f.Message)
+	}
+	errs, warns := report.count(severityError), report.count(severityWarning)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case errs > 0:
 		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("%s does not exist", path)
-		check.Fix = "check the --config path"
-		return check
-	case err != nil:
-		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("cannot read %s: %v", path, err)
-		return check
-	case info.IsDir():
-		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("%s is a directory", path)
-		check.Fix = "point --config at the config file itself"
-		return check
-	}
-	v := viper.New()
-	v.SetConfigFile(path)
-	if err := v.ReadInConfig(); err != nil {
-		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("cannot parse %s: %v", path, err)
-		check.Fix = "fix the YAML syntax"
-		return check
-	}
-	targets := len(config.GetServices())
-	if targets == 0 {
+	case warns > 0:
 		check.Status = doctorWarn
-		check.Detail = fmt.Sprintf("%s defines no targets", path)
-		check.Fix = "add at least one target under 'targets' for pvtr run to evaluate"
+	default:
+		check.Status = doctorOK
+		check.Detail = fmt.Sprintf("%s (%s checked)", report.ConfigFile, plural(len(report.Targets), "target"))
 		return check
 	}
-	check.Status = doctorOK
-	check.Detail = fmt.Sprintf("%s (%s)", path, doctorCount(targets, "target"))
+	check.Detail = fmt.Sprintf("%s: %s, %s", report.ConfigFile, plural(errs, "error"), plural(warns, "warning"))
+	check.Fix = "fix each finding above; pvtr config validate reports the same list"
 	return check
 }
 
@@ -327,61 +313,6 @@ func doctorCheckPluginBinaries(binDir string, plugins []manifestPlugin, loadErr 
 	check.Status = doctorFail
 	check.Detail = fmt.Sprintf("binary missing or not a file for %s", strings.Join(missing, ", "))
 	check.Fix = strings.Join(fixes, "; ")
-	return check
-}
-
-// doctorCheckConfigPlugins checks each target's plugin resolves the way pvtr run
-// resolves it. With autoinstall on, a missing plugin is installed by run, so
-// it is a warning.
-func doctorCheckConfigPlugins() doctorCheck {
-	check := doctorCheck{Name: "config plugins"}
-	targets := config.GetServices()
-	if viper.ConfigFileUsed() == "" || len(targets) == 0 {
-		check.Status = doctorSkip
-		check.Detail = "no targets to check"
-		return check
-	}
-	names := make([]string, 0, len(targets))
-	for name := range targets {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	var missing, installs []string
-	for _, name := range names {
-		plugin := config.GetServicePlugin(name)
-		if plugin == "" {
-			missing = append(missing, name+" (no plugin set)")
-			continue
-		}
-		version := config.GetServiceVersion(name)
-		if harness.NewPluginPkg(plugin, version, name).Installed {
-			continue
-		}
-		ref := plugin
-		if version != "" {
-			ref += "@" + version
-		}
-		missing = append(missing, fmt.Sprintf("%s (%s)", name, ref))
-		installs = append(installs, ref)
-	}
-	if len(missing) == 0 {
-		check.Status = doctorOK
-		check.Detail = fmt.Sprintf("%s installed", doctorCount(len(names), "target plugin"))
-		return check
-	}
-	check.Detail = "not installed for " + strings.Join(missing, ", ")
-	if config.AutoInstall() {
-		check.Status = doctorWarn
-		check.Fix = "autoinstall is on, so pvtr run installs them first"
-		return check
-	}
-	check.Status = doctorFail
-	if len(installs) > 0 {
-		check.Fix = "pvtr install --from-config, or: pvtr install " + strings.Join(installs, " ")
-	} else {
-		check.Fix = "set 'plugin: <namespace>/<plugin_id>' on each target"
-	}
 	return check
 }
 
@@ -488,6 +419,9 @@ func writeDoctorReport(w io.Writer, report doctorReport) {
 	for _, check := range report.Checks {
 		counts[check.Status]++
 		_, _ = fmt.Fprintf(w, "[%s]\t%s\t%s\n", check.Status, check.Name, check.Detail)
+		for _, f := range check.Findings {
+			_, _ = fmt.Fprintf(w, "\t\t%s\n", f)
+		}
 		if check.Fix != "" {
 			_, _ = fmt.Fprintf(w, "\t\tfix: %s\n", check.Fix)
 		}

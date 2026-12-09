@@ -84,10 +84,21 @@ func expectDoctorCheck(t *testing.T, check doctorCheck, status, detail string) {
 	}
 }
 
-func TestDoctorCheckConfigFile(t *testing.T) {
+// expectDoctorFinding checks one of check's findings contains want.
+func expectDoctorFinding(t *testing.T, check doctorCheck, want string) {
+	t.Helper()
+	for _, f := range check.Findings {
+		if strings.Contains(f, want) {
+			return
+		}
+	}
+	t.Errorf("%s: no finding contains %q in %q", check.Name, want, check.Findings)
+}
+
+func TestDoctorCheckConfig(t *testing.T) {
 	t.Run("none found", func(t *testing.T) {
 		doctorEnv(t)
-		check := doctorCheckConfigFile()
+		check := doctorCheckConfig()
 		expectDoctorCheck(t, check, doctorWarn, "no config file found")
 		if !strings.Contains(check.Fix, "--config") {
 			t.Errorf("unexpected fix %q", check.Fix)
@@ -96,32 +107,68 @@ func TestDoctorCheckConfigFile(t *testing.T) {
 	t.Run("explicit path missing", func(t *testing.T) {
 		doctorEnv(t)
 		viper.SetConfigFile(filepath.Join(t.TempDir(), "missing.yml"))
-		expectDoctorCheck(t, doctorCheckConfigFile(), doctorFail, "does not exist")
+		check := doctorCheckConfig()
+		expectDoctorCheck(t, check, doctorFail, "1 error, 0 warnings")
+		expectDoctorFinding(t, check, "does not exist")
 	})
 	t.Run("directory", func(t *testing.T) {
 		doctorEnv(t)
 		viper.SetConfigFile(t.TempDir())
-		expectDoctorCheck(t, doctorCheckConfigFile(), doctorFail, "is a directory")
+		expectDoctorFinding(t, doctorCheckConfig(), "is a directory")
 	})
 	t.Run("does not parse", func(t *testing.T) {
 		doctorEnv(t)
 		doctorConfig(t, "targets: [\n")
-		expectDoctorCheck(t, doctorCheckConfigFile(), doctorFail, "cannot parse")
+		check := doctorCheckConfig()
+		expectDoctorCheck(t, check, doctorFail, "1 error")
+		expectDoctorFinding(t, check, "cannot parse")
 	})
 	t.Run("no targets", func(t *testing.T) {
 		doctorEnv(t)
 		doctorConfig(t, "loglevel: info\n")
-		expectDoctorCheck(t, doctorCheckConfigFile(), doctorWarn, "defines no targets")
+		check := doctorCheckConfig()
+		expectDoctorCheck(t, check, doctorFail, "1 error")
+		expectDoctorFinding(t, check, "no targets are defined")
 	})
 	t.Run("ok", func(t *testing.T) {
-		doctorEnv(t)
-		path := doctorConfig(t, "targets:\n  a:\n    plugin: acme/a\n  b:\n    plugin: acme/b\n")
-		expectDoctorCheck(t, doctorCheckConfigFile(), doctorOK, path+" (2 targets)")
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0"), doctorGrcPlugin("acme/b", "1.0.0")})
+		path := doctorConfig(t, "targets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n  b:\n    plugin: acme/b\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+		check := doctorCheckConfig()
+		expectDoctorCheck(t, check, doctorOK, path+" (2 targets checked)")
+		if len(check.Findings) != 0 || check.Fix != "" {
+			t.Errorf("unexpected findings %q, fix %q", check.Findings, check.Fix)
+		}
 	})
-	t.Run("legacy services", func(t *testing.T) {
+	t.Run("plugin not installed", func(t *testing.T) {
 		doctorEnv(t)
-		doctorConfig(t, "services:\n  a:\n    plugin: acme/a\n")
-		expectDoctorCheck(t, doctorCheckConfigFile(), doctorOK, "(1 target)")
+		doctorConfig(t, "targets:\n  absent:\n    plugin: acme/absent\n")
+		check := doctorCheckConfig()
+		expectDoctorCheck(t, check, doctorFail, "error")
+		expectDoctorFinding(t, check, "error: targets.absent: ")
+		expectDoctorFinding(t, check, "pvtr install acme/absent")
+	})
+	t.Run("autoinstall makes a missing plugin a warning", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, nil)
+		doctorConfig(t, "autoinstall: true\ntargets:\n  absent:\n    plugin: acme/absent\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+		check := doctorCheckConfig()
+		expectDoctorCheck(t, check, doctorWarn, "0 errors, 1 warning")
+		expectDoctorFinding(t, check, "autoinstall is on")
+	})
+	t.Run("reports what config validate reports", func(t *testing.T) {
+		doctorEnv(t)
+		doctorConfig(t, "output: xml\nconcurrency: -1\nservices:\n  a: {}\n")
+		check := doctorCheckConfig()
+		report := validateConfig(validationTarget(""))
+		if len(report.Findings) < 3 || len(check.Findings) != len(report.Findings) {
+			t.Fatalf("doctor has %d findings, config validate %d: %q", len(check.Findings), len(report.Findings), check.Findings)
+		}
+		for i, f := range report.Findings {
+			if !strings.HasSuffix(check.Findings[i], f.Message) || !strings.HasPrefix(check.Findings[i], f.Severity+": ") {
+				t.Errorf("finding %d = %q, config validate has %+v", i, check.Findings[i], f)
+			}
+		}
 	})
 }
 
@@ -201,41 +248,6 @@ func TestDoctorCheckManifestAndBinaries(t *testing.T) {
 			if !strings.Contains(check.Fix, want) {
 				t.Errorf("expected %q in fix %q", want, check.Fix)
 			}
-		}
-	})
-}
-
-func TestDoctorCheckConfigPlugins(t *testing.T) {
-	content := "targets:\n  good:\n    plugin: acme/a\n  pinned:\n    plugin: acme/a\n    version: 9.9.9\n  absent:\n    plugin: acme/absent\n  empty: {}\n"
-
-	t.Run("no config", func(t *testing.T) {
-		doctorEnv(t)
-		expectDoctorCheck(t, doctorCheckConfigPlugins(), doctorSkip, "no targets")
-	})
-	t.Run("all installed", func(t *testing.T) {
-		binDir := doctorEnv(t)
-		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
-		doctorConfig(t, "targets:\n  one:\n    plugin: acme/a\n  two:\n    plugin: acme/a\n    version: 1.0.0\n")
-		expectDoctorCheck(t, doctorCheckConfigPlugins(), doctorOK, "2 target plugins installed")
-	})
-	t.Run("missing", func(t *testing.T) {
-		binDir := doctorEnv(t)
-		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
-		doctorConfig(t, content)
-		check := doctorCheckConfigPlugins()
-		expectDoctorCheck(t, check, doctorFail, "absent (acme/absent), empty (no plugin set), pinned (acme/a@9.9.9)")
-		if check.Fix != "pvtr install --from-config, or: pvtr install acme/absent acme/a@9.9.9" {
-			t.Errorf("unexpected fix %q", check.Fix)
-		}
-	})
-	t.Run("autoinstall makes it a warning", func(t *testing.T) {
-		binDir := doctorEnv(t)
-		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
-		doctorConfig(t, "autoinstall: true\ntargets:\n  absent:\n    plugin: acme/absent\n")
-		check := doctorCheckConfigPlugins()
-		expectDoctorCheck(t, check, doctorWarn, "absent (acme/absent)")
-		if !strings.Contains(check.Fix, "autoinstall is on") {
-			t.Errorf("unexpected fix %q", check.Fix)
 		}
 	})
 }
@@ -378,7 +390,7 @@ func runDoctorCmd(t *testing.T, args ...string) (string, error) {
 func TestDoctorCmd_Healthy(t *testing.T) {
 	binDir := doctorEnv(t)
 	doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
-	doctorConfig(t, "targets:\n  a:\n    plugin: acme/a\n")
+	doctorConfig(t, "policy:\n  catalogs: [c]\n  applicability: [x]\ntargets:\n  a:\n    plugin: acme/a\n")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
@@ -389,7 +401,7 @@ func TestDoctorCmd_Healthy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected a healthy setup to pass, got %v\n%s", err, out)
 	}
-	for _, want := range []string{"pvtr 1.2.3", "[ok]   config", "[ok]   hub", "[ok]   config plugins  1 target plugin installed", " 0 failed"} {
+	for _, want := range []string{"pvtr 1.2.3", "(1 target checked)", "[ok]   hub", " 0 failed"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in:\n%s", want, out)
 		}
@@ -402,7 +414,7 @@ func TestDoctorCmd_Healthy(t *testing.T) {
 func TestDoctorCmd_FailureExitsNonZero(t *testing.T) {
 	binDir := doctorEnv(t)
 	doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")}, filepath.Join("acme/a", "1.0.0", "bin"))
-	doctorConfig(t, "targets:\n  a:\n    plugin: acme/missing\n")
+	doctorConfig(t, "policy:\n  catalogs: [c]\n  applicability: [x]\ntargets:\n  a:\n    plugin: acme/missing\n")
 
 	out, err := runDoctorCmd(t, "--offline")
 	if err == nil || err.Error() != "2 checks failed" {
@@ -411,7 +423,9 @@ func TestDoctorCmd_FailureExitsNonZero(t *testing.T) {
 	for _, want := range []string{
 		"[fail] plugin binaries",
 		"fix: pvtr install acme/a@1.0.0",
-		"[fail] config plugins",
+		"[fail] config",
+		"error: targets.a: plugin acme/missing is not installed",
+		"fix: fix each finding above; pvtr config validate reports the same list",
 		"[skip] hub             skipped (--offline)",
 		", 2 failed, 1 skipped.",
 	} {
@@ -435,14 +449,14 @@ func TestDoctorCmd_JSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, out)
 	}
-	if !report.Healthy || report.Version != "1.2.3" || len(report.Checks) != 8 {
+	if !report.Healthy || report.Version != "1.2.3" || len(report.Checks) != 7 {
 		t.Errorf("unexpected report: %+v", report)
 	}
 	names := make([]string, len(report.Checks))
 	for i, c := range report.Checks {
 		names[i] = c.Name
 	}
-	if got := strings.Join(names, ","); got != "pvtr,config,binaries-path,manifest,plugin binaries,config plugins,write-directory,hub" {
+	if got := strings.Join(names, ","); got != "pvtr,config,binaries-path,manifest,plugin binaries,write-directory,hub" {
 		t.Errorf("checks = %s", got)
 	}
 }
