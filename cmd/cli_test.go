@@ -25,6 +25,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 		"env",
 		"version",
 		"list",
+		"config",
 		"generate-plugin",
 		"install",
 		"publish",

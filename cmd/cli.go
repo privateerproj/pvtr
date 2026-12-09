@@ -58,6 +58,7 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	c.addEnvCmd()
 	c.addVersionCmd()
 	c.addListCmd()
+	c.addConfigCmd()
 	c.addGenPluginCmd()
 	c.addInstallCmd()
 	c.addPublishCmd()
