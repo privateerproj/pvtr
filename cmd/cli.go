@@ -93,6 +93,10 @@ func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
 	c.logger = cfg.Logger
 
 	if cmd != nil {
+		// Silence usage only after flag and argument validation succeed so
+		// runtime/network errors don't dump the full CLI help, while CLI syntax
+		// errors still show usage.
+		cmd.SilenceUsage = true
 		c.writer = tabwriter.NewWriter(cmd.OutOrStdout(), 1, 1, 1, ' ', 0)
 	} else if c.writer == nil {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
