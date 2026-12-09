@@ -66,6 +66,7 @@ This runs `tidy → test → binary` in sequence and produces a `pvtr` binary in
 | `make testcov`  | Run tests and vet, report coverage, and enforce the >80% gate.                                 |
 | `make test-e2e` | Generate, install and run a local plugin end to end. See [docs/e2e-test.md](docs/e2e-test.md). |
 | `make tidy`     | Run `go mod tidy` to clean up module dependencies.                                             |
+| `make docs`     | Regenerate the command reference in `docs/cli`. Run it after changing a command.               |
 
 ### Release Builds
 
