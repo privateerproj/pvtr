@@ -132,6 +132,8 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
+To summarize them, run `pvtr results`. It prints each target's result and control counts, then the failed controls with their messages and recommendations. Add `--status all` to list every control, or `--json` for scripts. It exits with status 1 when a control failed, so it can gate CI; `--fail-on needs-review` makes it stricter and `--fail-on none` turns that off.
+
 ## Contributing
 
 We welcome contributions! See our [Contributing Guidelines](https://github.com/privateerproj/pvtr?tab=contributing-ov-file) for details.
