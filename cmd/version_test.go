@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 func TestVersionCmd_Default(t *testing.T) {
@@ -66,3 +69,93 @@ func TestVersionCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 }
 
+
+// runVersionCmd builds a CLI with the given build metadata, runs
+// `pvtr version` with args, and returns what it printed.
+func runVersionCmd(t *testing.T, version, commit, buildTime string, args ...string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	c := newTestCLI(&buf, version, commit, buildTime)
+	c.addVersionCmd()
+	c.rootCmd.SetArgs(append([]string{"version"}, args...))
+	if err := c.rootCmd.Execute(); err != nil {
+		t.Fatalf("unexpected error executing version %v: %v", args, err)
+	}
+	return buf.String()
+}
+
+func TestVersionCmd_JSON(t *testing.T) {
+	output := runVersionCmd(t, "2.0.0", "f1e2d3c", "2026-06-15T12:00:00Z", "--json")
+
+	var got versionInfo
+	if err := json.Unmarshal([]byte(output), &got); err != nil {
+		t.Fatalf("version --json did not print valid JSON: %v\n%s", err, output)
+	}
+	want := versionInfo{Version: "2.0.0", Commit: "f1e2d3c", BuildTime: "2026-06-15T12:00:00Z"}
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestVersionCmd_JSONIgnoresVerbose(t *testing.T) {
+	plain := runVersionCmd(t, "2.0.0", "f1e2d3c", "t", "--json")
+	verbose := runVersionCmd(t, "2.0.0", "f1e2d3c", "t", "--json", "--verbose")
+
+	if plain != verbose {
+		t.Errorf("expected --verbose to have no effect with --json:\n--json:\n%s\n--json --verbose:\n%s", plain, verbose)
+	}
+}
+
+func TestVersionCmd_JSONKeepsEmptyFields(t *testing.T) {
+	output := runVersionCmd(t, "edge", "", "", "--json")
+
+	var got map[string]any
+	if err := json.Unmarshal([]byte(output), &got); err != nil {
+		t.Fatalf("version --json did not print valid JSON: %v\n%s", err, output)
+	}
+	// Scripts should be able to rely on every key being present, even when
+	// the build did not record a commit or build time.
+	for _, key := range []string{"version", "commit", "buildTime"} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("expected key %q in JSON output, got: %s", key, output)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("expected exactly 3 keys, got %d: %s", len(got), output)
+	}
+}
+
+func TestVersionCmd_RunOutputSettingDoesNotSwitchToJSON(t *testing.T) {
+	// `output` (PVTR_OUTPUT, config.yml, run -o) picks the format of run
+	// results; it must not change how version prints.
+	t.Cleanup(viper.Reset)
+	viper.Set("output", "json")
+
+	if got := runVersionCmd(t, "1.2.3", "a1b2c3d", "t"); got != "1.2.3\n" {
+		t.Errorf("expected plain version output, got: %q", got)
+	}
+}
+
+func TestWriteVersionText(t *testing.T) {
+	info := versionInfo{Version: "1.2.3", Commit: "abc", BuildTime: "now"}
+	tests := []struct {
+		name    string
+		verbose bool
+		want    string
+	}{
+		{"plain", false, "1.2.3\n"},
+		{"verbose", true, "Version:    1.2.3\nCommit:     abc\nBuild Time: now\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w := newTestCLI(&buf, "", "", "").writer
+			if err := writeVersionText(w, info, tt.verbose); err != nil {
+				t.Fatalf("writeVersionText returned error: %v", err)
+			}
+			if got := buf.String(); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

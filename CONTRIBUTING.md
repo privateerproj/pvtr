@@ -122,7 +122,7 @@ TESTCOVERAGE_THRESHOLD=85 make testcov
 pvtr/
 ├── .github/
 │   └── workflows/      # CI configurations
-├── cmd/                # CLI commands (run, list, generate-plugin, env, version)
+├── cmd/                # CLI commands (run, list, generate-plugin, install, publish, login/logout, benchmark, env, version)
 ├── test/               # Test data and fixtures
 ├── main.go             # Application entry point
 ├── main_test.go        # Top-level tests
@@ -212,7 +212,7 @@ git push origin my-feature-branch
 
 Go to your fork on GitHub. You will see a prompt to open a pull request for your recently pushed branch, click it, fill in a clear title and description, and submit.
 
-> **Note:** PR titles are validated by CI. Keep them short and descriptive (the same style as your commit message). Merges require approval from a maintainer per. Refer here for [PR naming convensions](https://www.conventionalcommits.org/en/v1.0.0/).
+> **Note:** PR titles are validated by CI. Keep them short and descriptive (the same style as your commit message). Merges require approval from a maintainer. Refer here for [PR naming conventions](https://www.conventionalcommits.org/en/v1.0.0/).
 
 ---
 
