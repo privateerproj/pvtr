@@ -244,6 +244,28 @@ func TestDoctorCheckPlugins(t *testing.T) {
 	})
 }
 
+func TestDoctor_DefaultBinariesPath(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Set("write-directory", filepath.Join(t.TempDir(), "results"))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	binDir := filepath.Join(home, ".privateer", "bin")
+	doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/home", "1.0.0")})
+	t.Chdir(t.TempDir())
+
+	c := newTestCLI(&bytes.Buffer{}, "1.2.3", "abc", "now")
+	report := c.runDoctor(context.Background(), true)
+	for _, check := range report.Checks {
+		switch check.Name {
+		case "binaries-path":
+			expectDoctorCheck(t, check, doctorOK, binDir)
+		case "plugins":
+			expectDoctorCheck(t, check, doctorOK, "1 plugin: acme/home@1.0.0")
+		}
+	}
+}
+
 func TestDoctorCheckWriteDirectory(t *testing.T) {
 	t.Run("created on first run", func(t *testing.T) {
 		doctorEnv(t)

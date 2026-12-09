@@ -15,6 +15,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/config"
 )
 
 // Doctor check statuses. The values are part of `pvtr doctor --json` output.
@@ -115,7 +117,7 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	binDir := viper.GetString("binaries-path")
+	binDir := config.GetBinariesPath()
 	manifest, manifestErr := loadManifestPlugins(binDir)
 
 	checks := []doctorCheck{
