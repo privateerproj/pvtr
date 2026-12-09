@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/privateerproj/privateer-sdk/config"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -71,7 +71,7 @@ by hand; see the plugin's README.`,
 			applicability, _ := cmd.Flags().GetStringSlice("applicability")
 			force, _ := cmd.Flags().GetBool("force")
 
-			refs, fromExample, err := initPluginRefs(plugins, viper.GetString("binaries-path"))
+			refs, fromExample, err := initPluginRefs(plugins, config.GetBinariesPath())
 			if err != nil {
 				return err
 			}

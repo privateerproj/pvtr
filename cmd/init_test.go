@@ -14,11 +14,14 @@ import (
 )
 
 // runInit runs `pvtr init` with args in a fresh CLI whose binaries-path is
-// pluginsDir, and returns stdout, stderr and the command's error.
+// pluginsDir, or left unset when it is empty, and returns stdout, stderr and
+// the command's error.
 func runInit(t *testing.T, pluginsDir string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	t.Cleanup(viper.Reset)
-	viper.Set("binaries-path", pluginsDir)
+	if pluginsDir != "" {
+		viper.Set("binaries-path", pluginsDir)
+	}
 
 	var outBuf, errBuf bytes.Buffer
 	c := newTestCLI(&outBuf, "1.0.0", "hash", "date")
@@ -523,5 +526,28 @@ func TestPluralTargets(t *testing.T) {
 	}
 	if got := pluralTargets(3); got != "3 targets" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestInitCmd_DefaultBinariesPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	binDir := filepath.Join(home, ".privateer", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writeManifest(t, binDir, `{"plugins":{"acme/home@v1":{"name":"acme/home","version":"v1","binaryPath":"home"}}}`)
+	t.Chdir(t.TempDir())
+	// A plugins.json in the working directory must not be read instead.
+	writeManifest(t, ".", `{"plugins":{"acme/cwd@v1":{"name":"acme/cwd","version":"v1","binaryPath":"cwd"}}}`)
+
+	stdout, _, err := runInit(t, "", "-")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	cfg := parseGenerated(t, []byte(stdout))
+	if len(cfg.Targets) != 1 || cfg.Targets["home"].Plugin != "acme/home" {
+		t.Errorf("expected the plugin from ~/.privateer/bin, got %+v", cfg.Targets)
 	}
 }
