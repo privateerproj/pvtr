@@ -29,8 +29,8 @@ const (
 	doctorSkip = "skip"
 )
 
-// defaultHubURL is the hub pvtr talks to when neither --hub-url nor
-// PVTR_HUB_URL is set, as in the SDK.
+// defaultHubURL is the hub pvtr talks to when none of --hub-url, hub-url in
+// the config file, or PVTR_HUB_URL is set, as in the SDK.
 const defaultHubURL = "https://hub.grc.store"
 
 // doctorHubTimeout bounds the hub reachability check.
@@ -72,7 +72,7 @@ func (c *CLI) addDoctorCmd() {
   binaries-path    the plugins directory exists and is writable
   plugins          the installed plugins pvtr env lists, from plugins.json
   write-directory  the results directory can be created and written to
-  hub              grc.store answers, for pvtr install, search and outdated
+  hub              grc.store answers, for pvtr install and list --installable
 
 Nothing is installed or changed. A warning is worth fixing but does not stop
 pvtr from working, such as having no config yet. Exits with status 1 when any
@@ -322,8 +322,8 @@ func doctorCheckWriteDirectory() doctorCheck {
 	return check
 }
 
-// doctorHubURL resolves the hub the way the SDK does: --hub-url, then
-// PVTR_HUB_URL, then grc.store.
+// doctorHubURL resolves the hub the way the SDK does: --hub-url or hub-url in
+// the config file, then PVTR_HUB_URL, then grc.store.
 func doctorHubURL() string {
 	base := viper.GetString("hub-url")
 	if base == "" {
@@ -347,7 +347,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	if err != nil {
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%s is not a valid hub URL", shown)
-		check.Fix = "check --hub-url or PVTR_HUB_URL"
+		check.Fix = "check --hub-url, hub-url in your config file, or PVTR_HUB_URL"
 		return check
 	}
 	resp, err := doctorHTTPClient.Do(req)
@@ -355,7 +355,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 		check.Status = doctorWarn
 		// The client's error names the URL with any password already stripped.
 		check.Detail = fmt.Sprintf("cannot reach %s: %v", shown, err)
-		check.Fix = "pvtr install needs the hub; check your network or proxy, or --hub-url. Installed plugins still run"
+		check.Fix = "pvtr install needs the hub; check your network or proxy, or the hub URL (--hub-url, config hub-url, PVTR_HUB_URL). Installed plugins still run"
 		return check
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -366,7 +366,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 		// can come from a config.yml in the current directory, so print only
 		// the code and Go's text for it.
 		check.Detail = strings.TrimSpace(fmt.Sprintf("%s answered %d %s", shown, resp.StatusCode, http.StatusText(resp.StatusCode)))
-		check.Fix = "pvtr install needs the hub; check --hub-url, or try again later"
+		check.Fix = "pvtr install needs the hub; check the hub URL (--hub-url, config hub-url, PVTR_HUB_URL), or try again later"
 		return check
 	}
 	check.Status = doctorOK
