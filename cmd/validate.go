@@ -24,13 +24,30 @@ const (
 	severityWarning = "warning"
 )
 
-// validOutputTypes mirrors the output types the SDK accepts (config.NewConfig).
-// validLogLevels mirrors the levels hclog recognizes; any other loglevel does
-// not stop a run, hclog just falls back to its default level.
+// Rules mirrored from privateer-sdk. validate repeats checks that pvtr run
+// makes inside the SDK, where they are not exported. Each copy names its
+// source here, and validate_sdk_test.go (TestSDKMirror_*) runs the SDK's own
+// code through its public API on the same inputs, so an SDK change fails those
+// tests instead of letting validate drift:
+//
+//   - validOutputTypes: config.allowedOutputTypes, checked in config.NewConfig
+//   - validLogLevels: the levels hclog.LevelFromString recognizes
+//   - checkConcurrency: command.concurrencyLimit, checked in command.Run
+//   - varSetByEnv, envVarKey: config.overlayEnvVars and config.normalizeVarKey
+//   - autoinstallBlocker, installCoordinateSegment: the offline checks of the
+//     autoinstall preflight (install.FromConfig): manifest.Load and
+//     install.parseCoordinate with install.checkReservedNamespace
+//
+// A loglevel outside validLogLevels does not stop a run: hclog just falls back
+// to its default level.
 var (
 	validOutputTypes = []string{"yaml", "json", "sarif", "gemara"}
 	validLogLevels   = []string{"trace", "debug", "info", "warn", "error", "off"}
 )
+
+// installCoordinateSegment is the shape the installer accepts for a
+// coordinate's namespace and plugin id (install.validNameSegmentRegex).
+var installCoordinateSegment = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 
 // placeholderPattern matches a value left as a template placeholder: one or
 // more <tokens>, optionally joined by a separator, such as
@@ -91,7 +108,10 @@ installed or whose binary is gone, an empty policy, an unknown output, a
 concurrency that is not a non-negative integer, or a value still left as a
 <placeholder>. Warnings are worth fixing but do not stop a run, such as the
 legacy services key, an unknown loglevel, or a missing plugin that autoinstall
-will install.
+will install. With autoinstall on, a missing plugin is still an error when
+the installer would refuse it before reaching grc.store: a coordinate it does
+not accept (a bare name, or the reserved local/ and catalogs/ namespaces), or
+a plugins.json it cannot read.
 
 The config is read the same way as for pvtr run: --config, else ./config.yml,
 else ~/.privateer/config.yml, with PVTR_* environment variables applied on
@@ -330,20 +350,31 @@ func checkVars(report *validationReport, key, name string, reported map[string]b
 }
 
 // varSetByEnv reports whether an environment variable sets the named var for
-// the target, using the names and normalization the SDK's env overlay uses:
-// PVTR_VARS_<KEY>, PVTR_TARGETS_<TARGET>_VARS_<KEY>, and with the legacy
-// services key also PVTR_SERVICES_<TARGET>_VARS_<KEY>. An empty value still
-// counts, since the SDK applies it.
+// the target, the way the SDK's env overlay (config.overlayEnvVars) matches
+// them. The name must start with PVTR_TARGETS_<TARGET>_VARS_, with the legacy
+// services key PVTR_SERVICES_<TARGET>_VARS_, or PVTR_VARS_, checked in that
+// order, and only the first that matches counts. The rest of the name then
+// matches either normalized (API_KEY for api-key) or as the var name itself in
+// any case (API-KEY). An empty value still counts, since the SDK applies it.
 func varSetByEnv(key, target, varName string) bool {
 	norm, targetNorm := envVarKey(varName), envVarKey(target)
-	names := []string{"PVTR_VARS_" + norm, "PVTR_TARGETS_" + targetNorm + "_VARS_" + norm}
+	prefixes := []string{"PVTR_TARGETS_" + targetNorm + "_VARS_"}
 	if key == "services" {
-		names = append(names, "PVTR_SERVICES_"+targetNorm+"_VARS_"+norm)
+		prefixes = append(prefixes, "PVTR_SERVICES_"+targetNorm+"_VARS_")
 	}
+	prefixes = append(prefixes, "PVTR_VARS_")
 	for _, env := range os.Environ() {
 		envName, _, _ := strings.Cut(env, "=")
-		if slices.Contains(names, strings.ToUpper(envName)) {
-			return true
+		upper := strings.ToUpper(envName)
+		for _, prefix := range prefixes {
+			if !strings.HasPrefix(upper, prefix) {
+				continue
+			}
+			rest := envName[len(prefix):]
+			if strings.ToUpper(rest) == norm || strings.EqualFold(rest, varName) {
+				return true
+			}
+			break
 		}
 	}
 	return false
@@ -361,7 +392,12 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 	pkg := harness.NewPluginPkg(plugin, version, target)
 	if !pkg.Installed && config.AutoInstall() {
 		// pvtr run installs missing plugins before it starts, so this only
-		// fails later if the install itself does.
+		// fails later if the install itself does, except where the preflight
+		// refuses before trying.
+		if err := autoinstallBlocker(plugin); err != nil {
+			report.add(severityError, scope, "%v; autoinstall cannot install it, so pvtr run stops before running any plugin", err)
+			return
+		}
 		report.add(severityWarning, scope, "%v; pvtr run will install it first because autoinstall is on", pkg.Error)
 		return
 	}
@@ -382,6 +418,29 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 	case info.IsDir():
 		report.add(severityError, scope, "the binary for plugin %s at %s is a directory", plugin, pkg.Path)
 	}
+}
+
+// autoinstallBlocker returns why pvtr run's autoinstall preflight would stop
+// on plugin before it contacts grc.store, or nil when it would try the
+// install. It repeats the preflight's offline checks (install.FromConfig): the
+// manifest must load, and the plugin must be a coordinate the installer
+// accepts (install.parseCoordinate).
+func autoinstallBlocker(plugin string) error {
+	if _, err := loadManifestPlugins(config.GetBinariesPath()); err != nil {
+		return fmt.Errorf("cannot read %s in %s: %w", pluginManifestFile, config.GetBinariesPath(), err)
+	}
+	namespace, id, ok := strings.Cut(strings.TrimSpace(plugin), "/")
+	switch {
+	case !ok:
+		return fmt.Errorf("%q is not a grc.store coordinate; use <namespace>/<plugin_id>", plugin)
+	case !installCoordinateSegment.MatchString(namespace):
+		return fmt.Errorf("%q has an invalid namespace %q", plugin, namespace)
+	case strings.EqualFold(namespace, "local"), strings.EqualFold(namespace, "catalogs"):
+		return fmt.Errorf("%q uses the reserved namespace %q, which grc.store installs cannot use", plugin, namespace)
+	case !installCoordinateSegment.MatchString(id):
+		return fmt.Errorf("%q has an invalid plugin id %q", plugin, id)
+	}
+	return nil
 }
 
 // checkPolicy applies the SDK's policy rule: a target uses its own

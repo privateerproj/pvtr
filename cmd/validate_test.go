@@ -330,6 +330,31 @@ func TestValidateConfig_AutoInstall(t *testing.T) {
 		loadConfig(t, "autoinstall: false\n"+targets, plugins)
 		expectFinding(t, validateConfig(""), severityError, "targets.absent", "pvtr install acme/absent")
 	})
+
+	// The preflight refuses these before it contacts grc.store, so pvtr run
+	// fails on them even with autoinstall on.
+	for name, c := range map[string]struct{ plugin, want string }{
+		"bare name":         {"scanner", "is not a grc.store coordinate"},
+		"reserved local":    {"local/foo", `reserved namespace "local"`},
+		"reserved catalogs": {"Catalogs/foo", `reserved namespace "Catalogs"`},
+		"invalid namespace": {"-acme/foo", "invalid namespace"},
+		"invalid plugin id": {"acme/foo/bar", "invalid plugin id"},
+		"empty plugin id":   {"acme/", "invalid plugin id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: "+c.plugin+"\n"+validPolicy, t.TempDir())
+			report := validateConfig("")
+			expectFinding(t, report, severityError, "targets.one", c.want)
+			expectFinding(t, report, severityError, "targets.one", "autoinstall cannot install it")
+		})
+	}
+
+	t.Run("unreadable plugins.json", func(t *testing.T) {
+		dir := t.TempDir()
+		writeManifest(t, dir, "{not json")
+		loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: acme/absent\n"+validPolicy, dir)
+		expectFinding(t, validateConfig(""), severityError, "targets.one", "cannot read plugins.json")
+	})
 }
 
 func TestValidateConfig_Policy(t *testing.T) {
