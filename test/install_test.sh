@@ -624,6 +624,7 @@ test_compound_line_unrelated_statement_still_adds_path() {
     mkdir -p "$work_dir/home"
     printf 'export PATH="/opt:$PATH"; alias x=%s\n' "$work_dir/install" > "$work_dir/home/.bashrc"
     printf 'if [ -d "%s" ]; then alias y="%s"; fi\n' "$work_dir/install" "$work_dir/install" >> "$work_dir/home/.bashrc"
+    printf 'case ":$PATH:" in *:"%s":*) ;; *) alias z="%s" ;; esac\n' "$work_dir/install" "$work_dir/install" >> "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
     assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
@@ -646,11 +647,17 @@ test_handwritten_path_forms_are_recognized() {
         "{ PATH=\"$dir:\$PATH\"; }" \
         "declare -x PATH=\"$dir:\$PATH\"" \
         "typeset -U path=($dir \$path)" \
-        "test -d \"$dir\"; and fish_add_path \"$dir\""; do
+        "test -d \"$dir\"; and fish_add_path \"$dir\"" \
+        "*) export PATH=\"$dir:\$PATH\" ;;" \
+        "case \":\$PATH:\" in *:\"$dir\":*) ;; *) export PATH=\"$dir:\$PATH\" ;; esac"; do
         printf '%s\n' "$line" > "$rc"
         run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
             || fail "expected config_references_dir to recognize: $line"
     done
+
+    printf 'case ":$PATH:" in\n    *:%s:*) ;;\n    *) export PATH="%s:$PATH" ;;\nesac\n' "$dir" "$dir" > "$rc"
+    run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
+        || fail "expected config_references_dir to recognize multi-line case guard"
 }
 
 test_backslash_in_install_dir_matches_written_line() {
