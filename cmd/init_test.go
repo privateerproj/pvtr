@@ -364,6 +364,65 @@ func TestWriteInitConfig_ForceReplacesLongerFile(t *testing.T) {
 	if got := string(readFile(t, path)); got != "new\n" {
 		t.Errorf("expected the file to be fully replaced, got %q", got)
 	}
+	if runtime.GOOS == "windows" {
+		return // Windows does not have Unix permission bits.
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("permissions after --force = %o, want 600 (the old file was 644)", perm)
+	}
+}
+
+func TestWriteInitConfig_ForceReplacesSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs extra privileges on Windows")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "elsewhere.yml")
+	if err := os.WriteFile(target, []byte("not yours to truncate\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	path := filepath.Join(dir, "config.yml")
+	if err := os.Symlink("elsewhere.yml", path); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if err := writeInitConfig(path, []byte("new\n"), true); err != nil {
+		t.Fatalf("writeInitConfig returned error: %v", err)
+	}
+	if got := string(readFile(t, target)); got != "not yours to truncate\n" {
+		t.Errorf("the symlink's target was written through: %q", got)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Errorf("expected a regular 0600 file at the path, got mode %v", info.Mode())
+	}
+	if got := string(readFile(t, path)); got != "new\n" {
+		t.Errorf("content = %q", got)
+	}
+}
+
+func TestWriteInitConfig_SymlinkNeedsForce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs extra privileges on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	if err := os.Symlink(filepath.Join(dir, "missing.yml"), path); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := writeInitConfig(path, []byte("new\n"), false); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("expected a dangling symlink to count as existing, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing.yml")); !os.IsNotExist(err) {
+		t.Errorf("expected nothing created through the symlink, stat err: %v", err)
+	}
 }
 
 func TestWriteInitConfig_Errors(t *testing.T) {

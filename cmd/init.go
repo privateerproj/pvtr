@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/privateerproj/privateer-sdk/config"
+	"github.com/privateerproj/privateer-sdk/utils"
 	"github.com/spf13/cobra"
 	yaml "go.yaml.in/yaml/v3"
 )
@@ -285,13 +286,21 @@ func listOrPlaceholder(values []string, placeholder, hint string) *yaml.Node {
 // writeInitConfig writes data to path with owner-only permissions, since the
 // config is where plugin tokens go. Without force it refuses to replace an
 // existing file; the check and the create are one atomic open, so it cannot
-// race another writer.
+// race another writer. With force it writes a temp file and renames it over
+// path, so the result is always a new 0600 file: an old file's wider mode is
+// not kept, a symlink at path is replaced rather than followed, and a failed
+// write leaves the old config as it was.
 func writeInitConfig(path string, data []byte, force bool) error {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if force {
-		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return fmt.Errorf("creating config: %s is a directory", path)
+		}
+		if err := utils.WriteFileAtomic(path, data, 0o600); err != nil {
+			return fmt.Errorf("writing config: %w", err)
+		}
+		return nil
 	}
-	f, err := os.OpenFile(path, flags, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("%s already exists; pass --force to overwrite it", path)
 	}
