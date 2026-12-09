@@ -511,9 +511,17 @@ func pinModules(t *testing.T, e *env, dir string) {
 // unreachable hub.
 func (e *env) pvtr(t *testing.T, args ...string) result {
 	t.Helper()
-	cmd := exec.Command(e.binary, append([]string{"--hub-url", unreachableHub, "--binaries-path", e.bin}, args...)...)
+	return e.run(t, nil, append([]string{"--hub-url", unreachableHub}, args...)...)
+}
+
+// run runs pvtr in the sandbox with args as given, so the test decides where
+// the hub URL comes from, and with extraEnv (NAME=value entries) added to the
+// sandbox's environment.
+func (e *env) run(t *testing.T, extraEnv []string, args ...string) result {
+	t.Helper()
+	cmd := exec.Command(e.binary, append([]string{"--binaries-path", e.bin}, args...)...)
 	cmd.Dir = e.work
-	cmd.Env = e.environ
+	cmd.Env = append(slices.Clone(e.environ), extraEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
