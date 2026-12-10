@@ -138,6 +138,19 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
+## Docker
+
+The container runs as UID/GID 10001. Mount configuration and plugin data at
+`/home/pvtr/.privateer` (not `/root/.privateer`); host directories mounted into
+the container must be writable by UID 10001.
+
+```bash
+docker run --rm -v "$PWD/.privateer:/home/pvtr/.privateer" <image> run ...
+```
+
+Arguments after the image name are forwarded to `pvtr`. For shell access, run
+`docker run --entrypoint sh <image>`.
+
 ## Contributing
 
 We welcome contributions! See our [Contributing Guidelines](https://github.com/privateerproj/pvtr?tab=contributing-ov-file) for details.
