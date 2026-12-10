@@ -71,6 +71,8 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	c.addLoginCmds()
 	c.addBenchmarkCmd()
 	c.addDoctorCmd()
+	c.addWaiverCmd()
+	c.addReportCmd()
 	c.rootCmd.InitDefaultHelpCmd()
 	c.rootCmd.InitDefaultCompletionCmd()
 	wrapCommandArgs(c.rootCmd)

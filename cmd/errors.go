@@ -40,6 +40,11 @@ func newBadUsageError(err error) error {
 	}
 }
 
+// newUsageError reports input from the command line that cannot be used.
+func newUsageError(format string, args ...any) error {
+	return newBadUsageError(fmt.Errorf(format, args...))
+}
+
 func newSilentExitError(code int) error {
 	return &exitCodeError{
 		code:   code,
