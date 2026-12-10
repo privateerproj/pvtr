@@ -33,6 +33,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 		"generate-plugin",
 		"install",
 		"publish",
+		"results",
 		"login",
 		"logout",
 		"benchmark",
