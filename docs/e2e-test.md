@@ -132,9 +132,9 @@ does for the published scanner plugin. The job fails if the test was skipped.
 
 ## Hub tests
 
-`test/e2e/hub_test.go` runs the pvtr binary against a fake grc.store: a local
-server that is both the hub and the OCI registry its discovery document
-advertises (`test/e2e/fakehub_test.go`). They need no templates checkout and no
+The hub tests (`test/e2e/hub_*_test.go`) run the pvtr binary against a fake
+grc.store: a local server that is both the hub and the OCI registry its
+discovery document advertises (`test/e2e/fakehub_test.go`). They need no templates checkout and no
 network, so they run with `go test ./...` and `make test`, and take a few
 seconds.
 
