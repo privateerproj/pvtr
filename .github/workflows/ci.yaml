@@ -118,3 +118,27 @@ jobs:
           test -f dist/pvtr_Windows_x86_64.zip
           test -f dist/pvtr_Windows_arm64.zip
           echo "All expected release artifacts and checksums.txt were successfully generated."
+      - name: Verify Completions and Man Pages in Archives
+        run: |
+          set -euo pipefail
+          for archive in dist/pvtr_Darwin_all.tar.gz dist/pvtr_Linux_x86_64.tar.gz dist/pvtr_Linux_arm64.tar.gz; do
+            listing="$(tar -tzf "$archive")"
+            for f in completions/pvtr.bash completions/_pvtr completions/pvtr.fish completions/pvtr.ps1 manpages/pvtr.1 manpages/pvtr-run.1; do
+              grep -qx "$f" <<< "$listing" || { echo "$archive is missing $f"; exit 1; }
+            done
+          done
+          for archive in dist/pvtr_Windows_x86_64.zip dist/pvtr_Windows_arm64.zip; do
+            # A here-string, not a pipe: under pipefail, grep -q exiting early
+            # can SIGPIPE unzip and fail a check that matched.
+            grep -qx completions/pvtr.ps1 <<< "$(unzip -Z1 "$archive")" || { echo "$archive is missing completions/pvtr.ps1"; exit 1; }
+          done
+          # The bash script must parse, and each man page must start with its
+          # .TH header.
+          extracted="$RUNNER_TEMP/pvtr-archive"
+          mkdir -p "$extracted"
+          tar -xzf dist/pvtr_Linux_x86_64.tar.gz -C "$extracted"
+          bash -n "$extracted/completions/pvtr.bash"
+          for page in "$extracted"/manpages/*.1; do
+            grep -q '^\.TH "PVTR' "$page" || { echo "$page has no .TH header"; exit 1; }
+          done
+          echo "Every archive ships the completion scripts and man pages."

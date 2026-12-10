@@ -131,6 +131,8 @@ run_in_sandbox() {
         export MOCK_UNAME_S MOCK_UNAME_M MOCK_ARCHIVE_NAME MOCK_CHECKSUMS_CONTENT
         export MOCK_CHECKSUMS_NAME MOCK_ACTUAL_CHECKSUM MOCK_FAIL_CHECKSUM_DOWNLOAD
         export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG SHELL PVTR_VERSION
+        # The developer's own settings must not decide where completions go.
+        export XDG_DATA_HOME="${SANDBOX_XDG_DATA_HOME:-}" XDG_CONFIG_HOME="${SANDBOX_XDG_CONFIG_HOME:-}" ZDOTDIR=""
         bash -c 'source "$1"; snippet="$2"; shift 2; eval "$snippet"' \
             _ "$INSTALL_SCRIPT" "$snippet" "$@" < "${SANDBOX_STDIN:-/dev/null}"
     )
@@ -152,6 +154,8 @@ setup() {
     SHELL=/bin/bash
     PVTR_VERSION=""
     SANDBOX_STDIN=/dev/null
+    SANDBOX_XDG_DATA_HOME=""
+    SANDBOX_XDG_CONFIG_HOME=""
     work_dir="$(mktemp -d)"
     MOCK_URL_LOG="$work_dir/urls.txt"
 }
@@ -849,6 +853,189 @@ test_rejects_unknown_flag() {
     assert_contains "$output" "Usage: install.sh"
 }
 
+# --- tab completion ----------------------------------------------------------
+
+# Builds $dir/fixture.tar.gz with a pvtr binary and, when with_scripts is
+# "yes", a completions/ directory like a release archive's. The binary answers
+# `pvtr completion <shell>` with binary_reply, or fails when that is empty,
+# to stand in for releases whose archives predate the scripts.
+make_completion_archive() {
+    local dir="$1" with_scripts="$2" binary_reply="${3:-}"
+    local stage_dir="$dir/archive-stage"
+    mkdir -p "$stage_dir"
+    if [[ -n "$binary_reply" ]]; then
+        printf '#!/bin/sh\n[ "$1" = completion ] && echo "%s $2" && exit 0\nexit 1\n' "$binary_reply" > "$stage_dir/pvtr"
+    else
+        printf '#!/bin/sh\nexit 1\n' > "$stage_dir/pvtr"
+    fi
+    chmod +x "$stage_dir/pvtr"
+    if [[ "$with_scripts" == yes ]]; then
+        mkdir -p "$stage_dir/completions"
+        echo "# archive bash script" > "$stage_dir/completions/pvtr.bash"
+        echo "# archive zsh script" > "$stage_dir/completions/_pvtr"
+        echo "# archive fish script" > "$stage_dir/completions/pvtr.fish"
+        echo "# archive powershell script" > "$stage_dir/completions/pvtr.ps1"
+        tar -czf "$dir/fixture.tar.gz" -C "$stage_dir" pvtr completions
+    else
+        tar -czf "$dir/fixture.tar.gz" -C "$stage_dir" pvtr
+    fi
+    rm -rf "$stage_dir"
+    MOCK_ARCHIVE_FILE="$dir/fixture.tar.gz"
+    MOCK_USE_REAL_TAR=1
+}
+
+# Downloads the fixture archive, then installs completions, as main does with -c.
+install_with_completions() {
+    run_in_sandbox "$1" 'download_release "$1" Linux_x86_64 https://example.test/latest/download latest > /dev/null && install_completions "$1" "$tmp_dir"' \
+        "$1/install" 2>&1
+}
+
+test_bash_completion_comes_from_the_archive() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/bin/bash
+    local output
+    output="$(install_with_completions "$work_dir")" || fail "expected the install to succeed" "$output"
+
+    local target="$work_dir/home/.local/share/bash-completion/completions/pvtr"
+    assert_equals "$(cat "$target")" "# archive bash script"
+    assert_contains "$output" "Installed bash tab completion to $target"
+    assert_contains "$output" "bash-completion package"
+}
+
+test_bash_completion_honours_xdg_data_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/bin/bash
+    SANDBOX_XDG_DATA_HOME="$work_dir/xdg-data"
+    install_with_completions "$work_dir" > /dev/null || fail "expected the install to succeed"
+    assert_equals "$(cat "$work_dir/xdg-data/bash-completion/completions/pvtr")" "# archive bash script"
+}
+
+test_fish_completion_goes_where_fish_loads_it() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/usr/bin/fish
+    install_with_completions "$work_dir" > /dev/null || fail "expected the install to succeed"
+    assert_equals "$(cat "$work_dir/home/.config/fish/completions/pvtr.fish")" "# archive fish script"
+}
+
+test_fish_completion_honours_xdg_config_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/usr/bin/fish
+    SANDBOX_XDG_CONFIG_HOME="$work_dir/xdg-config"
+    install_with_completions "$work_dir" > /dev/null || fail "expected the install to succeed"
+    assert_equals "$(cat "$work_dir/xdg-config/fish/completions/pvtr.fish")" "# archive fish script"
+}
+
+test_zsh_completion_explains_fpath_when_missing() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/bin/zsh
+    local output
+    output="$(install_with_completions "$work_dir")" || fail "expected the install to succeed" "$output"
+
+    assert_equals "$(cat "$work_dir/home/.zfunc/_pvtr")" "# archive zsh script"
+    assert_contains "$output" "before any existing compinit"
+    assert_contains "$output" "fpath=(\"$work_dir/home/.zfunc\" \$fpath)"
+    [[ ! -e "$work_dir/home/.zshrc" ]] || fail "the installer must not edit .zshrc"
+}
+
+test_zsh_completion_quiet_when_fpath_already_set() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/bin/zsh
+    mkdir -p "$work_dir/home"
+    printf 'fpath=(~/.zfunc $fpath)\nautoload -Uz compinit && compinit\n' > "$work_dir/home/.zshrc"
+    local output
+    output="$(install_with_completions "$work_dir")" || fail "expected the install to succeed" "$output"
+    assert_not_contains "$output" "before any existing compinit"
+}
+
+test_completion_falls_back_to_the_installed_binary() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    # An archive from before completions/ existed: the binary makes the script.
+    make_completion_archive "$work_dir" no "generated by pvtr completion"
+    SHELL=/bin/bash
+    install_with_completions "$work_dir" > /dev/null || fail "expected the install to succeed"
+    assert_equals "$(cat "$work_dir/home/.local/share/bash-completion/completions/pvtr")" "generated by pvtr completion bash"
+}
+
+test_completion_failure_does_not_fail_the_install() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" no
+    SHELL=/bin/bash
+    local output
+    output="$(install_with_completions "$work_dir")" || fail "a completion problem must not fail the install" "$output"
+
+    assert_contains "$output" "has no bash completion script; skipped"
+    [[ -x "$work_dir/install/pvtr" ]] || fail "pvtr itself must still be installed"
+    local dir="$work_dir/home/.local/share/bash-completion/completions"
+    [[ -z "$(ls -A "$dir" 2> /dev/null)" ]] || fail "expected no completion file or staged leftovers" "$(ls -A "$dir")"
+}
+
+test_completion_skips_unsupported_shell() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/bin/tcsh
+    local output
+    output="$(install_with_completions "$work_dir")" || fail "expected the install to succeed" "$output"
+    assert_contains "$output" "supports bash, zsh and fish, not 'tcsh'"
+    [[ ! -e "$work_dir/home/.local" && ! -e "$work_dir/home/.zfunc" ]] || fail "expected nothing written for an unsupported shell"
+}
+
+test_completion_flag_reaches_main() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/usr/bin/fish
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1" -c' "$work_dir/install" 2>&1)" \
+        || fail "expected main -c to succeed" "$output"
+    assert_contains "$output" "Installed fish tab completion"
+    assert_contains "$output" "pvtr installation complete."
+}
+
+test_no_completion_without_the_flag() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/usr/bin/fish
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' "$work_dir/install" 2>&1)" \
+        || fail "expected main to succeed" "$output"
+    assert_contains "$output" "re-run with -c"
+    [[ ! -e "$work_dir/home/.config/fish/completions" ]] || fail "completions must only be installed with -c"
+}
+
+test_usage_lists_the_completion_flag() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    assert_contains "$(run_in_sandbox "$work_dir" 'usage')" "-c  Install tab completion"
+}
+
 # --- invocation modes --------------------------------------------------------
 
 # The README installs via `bash -c "$(curl ...)"`, where BASH_SOURCE is unset.
@@ -924,6 +1111,18 @@ test_handwritten_path_forms_are_recognized
 test_backslash_in_install_dir_matches_written_line
 test_rejects_unexpected_arguments
 test_rejects_unknown_flag
+test_bash_completion_comes_from_the_archive
+test_bash_completion_honours_xdg_data_home
+test_fish_completion_goes_where_fish_loads_it
+test_fish_completion_honours_xdg_config_home
+test_zsh_completion_explains_fpath_when_missing
+test_zsh_completion_quiet_when_fpath_already_set
+test_completion_falls_back_to_the_installed_binary
+test_completion_failure_does_not_fail_the_install
+test_completion_skips_unsupported_shell
+test_completion_flag_reaches_main
+test_no_completion_without_the_flag
+test_usage_lists_the_completion_flag
 test_runs_when_piped_to_bash
 test_source_does_not_install
 

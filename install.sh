@@ -13,11 +13,12 @@ PLATFORM=""
 
 usage() {
     cat <<EOF
-Usage: install.sh [-p install_dir] [-v version] [-y] [-h]
+Usage: install.sh [-p install_dir] [-v version] [-y] [-c] [-h]
 
   -p  Install directory (default: $DEFAULT_INSTALL_DIR)
   -v  Release to install, e.g. v0.22.0 (default: $DEFAULT_VERSION)
   -y  Add the install directory to PATH in your shell config without prompting
+  -c  Install tab completion for your shell (bash, zsh or fish)
   -h  Show this help
 
 Environment:
@@ -211,6 +212,86 @@ The download is corrupt or has been altered in transit."
     staged_binary=""
 
     echo "Installed $install_dir/pvtr"
+
+    # Newer archives ship completion scripts under completions/. Older ones do
+    # not, and install_completions then asks the installed binary instead, so
+    # a missing directory is not an error.
+    tar -xzf "$tmp_dir/archive.tar.gz" -C "$tmp_dir" completions > /dev/null 2>&1 || true
+}
+
+# Sets COMPLETION_SCRIPT (the file name in the archive's completions/) and
+# COMPLETION_TARGET (where the shell loads it from) for a shell name, or
+# returns 1 for a shell -c does not support. Each target is a directory the
+# shell already searches, except zsh's, which has to be on fpath.
+COMPLETION_SCRIPT=""
+COMPLETION_TARGET=""
+completion_paths() {
+    case "$1" in
+        bash)
+            # bash-completion 2 loads user completions from here on demand.
+            COMPLETION_SCRIPT="pvtr.bash"
+            COMPLETION_TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/pvtr"
+            ;;
+        zsh)
+            COMPLETION_SCRIPT="_pvtr"
+            COMPLETION_TARGET="${ZDOTDIR:-$HOME}/.zfunc/_pvtr"
+            ;;
+        fish)
+            COMPLETION_SCRIPT="pvtr.fish"
+            COMPLETION_TARGET="${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/pvtr.fish"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# Installs tab completion for the user's shell. pvtr is already installed by
+# the time this runs, so a problem here is reported and skipped rather than
+# failing the install.
+install_completions() {
+    local install_dir="$1" extracted_dir="$2"
+    local shell staged zshrc fpath_dir
+
+    shell="$(basename "${SHELL:-}")"
+    if ! completion_paths "$shell"; then
+        echo "Tab completion: -c supports bash, zsh and fish, not '${shell:-unknown}'. See: pvtr completion --help"
+        return 0
+    fi
+
+    if ! mkdir -p "$(dirname "$COMPLETION_TARGET")" 2> /dev/null \
+        || ! staged="$(mktemp "$COMPLETION_TARGET.XXXXXX" 2> /dev/null)"; then
+        echo "Tab completion: cannot write $COMPLETION_TARGET; skipped. See: pvtr completion $shell --help"
+        return 0
+    fi
+
+    if [[ -s "$extracted_dir/completions/$COMPLETION_SCRIPT" ]]; then
+        cp "$extracted_dir/completions/$COMPLETION_SCRIPT" "$staged"
+    elif ! "$install_dir/pvtr" completion "$shell" > "$staged" 2> /dev/null || [[ ! -s "$staged" ]]; then
+        rm -f "$staged"
+        echo "Tab completion: this release has no $shell completion script; skipped. See: pvtr completion $shell --help"
+        return 0
+    fi
+    chmod 644 "$staged"
+    mv -f "$staged" "$COMPLETION_TARGET"
+    echo "Installed $shell tab completion to $COMPLETION_TARGET"
+
+    case "$shell" in
+        bash)
+            echo "bash loads it through the bash-completion package; install that if completion does not start in a new shell."
+            ;;
+        zsh)
+            # zsh only finds _pvtr if its directory is on fpath before compinit
+            # runs. Editing that order into someone's .zshrc is easy to get
+            # wrong, so say what to add rather than adding it.
+            zshrc="${ZDOTDIR:-$HOME}/.zshrc"
+            fpath_dir="$(dirname "$COMPLETION_TARGET")"
+            if ! grep -qF "$fpath_dir" "$zshrc" 2> /dev/null && ! grep -qF '.zfunc' "$zshrc" 2> /dev/null; then
+                echo "To load it, add these lines to $zshrc, before any existing compinit:"
+                echo "  fpath=(\"$fpath_dir\" \$fpath)"
+                echo "  autoload -Uz compinit && compinit"
+            fi
+            ;;
+    esac
+    echo "Start a new shell to use it."
 }
 
 # Checks whether a shell config file already adds install_dir to PATH.
@@ -329,14 +410,15 @@ update_path() {
 }
 
 main() {
-    local install_dir="$DEFAULT_INSTALL_DIR" assume_yes=false
+    local install_dir="$DEFAULT_INSTALL_DIR" assume_yes=false completions=false
     local version="${PVTR_VERSION:-$DEFAULT_VERSION}"
 
-    while getopts "p:v:yh" opt; do
+    while getopts "p:v:ych" opt; do
         case "$opt" in
             p) install_dir="$OPTARG" ;;
             v) version="$OPTARG" ;;
             y) assume_yes=true ;;
+            c) completions=true ;;
             h)
                 usage
                 exit 0
@@ -361,6 +443,11 @@ main() {
     ensure_writable_dir "$install_dir"
     download_release "$install_dir" "$PLATFORM" "$(release_base_url "$version")" "$version"
     update_path "$install_dir" "$assume_yes"
+    if [[ "$completions" == true ]]; then
+        install_completions "$install_dir" "$tmp_dir"
+    else
+        echo "For tab completion, re-run with -c, or see: pvtr completion --help"
+    fi
     echo "pvtr installation complete."
 }
 
