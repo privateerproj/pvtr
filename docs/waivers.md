@@ -17,6 +17,20 @@ pvtr waiver add --target my-repo --control OSPS-AC-01 \
 pvtr waiver check
 ```
 
+## Starting on a project that already fails
+
+Take a baseline of the current findings, review the file, and commit it:
+
+```sh
+pvtr run || [ $? -eq 1 ]
+pvtr waiver baseline --reason "existing findings" --days 90
+```
+
+From then on the check fails only on new findings. With `--per-requirement` each
+failing requirement is waived on its own, so a requirement that starts failing
+later in an already waived control is still reported. A baseline never renews an
+expired waiver and refuses a corrupted target.
+
 ## The waiver file
 
 Waivers are kept in `./waivers.yml`, or the file named by `--file`. Commit it so
@@ -61,6 +75,7 @@ Unknown keys are errors, so a misspelling cannot silently drop a field.
 | Command | Does |
 | --- | --- |
 | `pvtr waiver add` | Adds a waiver. Needs `--expires` or `--days` |
+| `pvtr waiver baseline [directory]` | Waives every unwaived finding of a run |
 | `pvtr waiver list` | Lists waivers and whether they are still active |
 | `pvtr waiver remove <id>...` | Removes waivers |
 | `pvtr waiver prune` | Removes expired waivers; `--dry-run` previews |
@@ -85,4 +100,5 @@ pvtr waiver check
 so a SARIF-only run is an error rather than a pass.
 
 `--fail-on needs-review` also requires waivers for controls that need review.
-`--warn-days` sets how early to warn about waivers that are about to expire.
+`--max-days` fails the check when any waiver runs further ahead than your policy
+allows. `--warn-days` sets how early to warn about waivers that are about to expire.

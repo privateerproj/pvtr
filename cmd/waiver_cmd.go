@@ -32,7 +32,7 @@ waiver never changes the results pvtr run writes.`,
 		Args: cobra.NoArgs,
 	}
 	waiverCmd.PersistentFlags().StringP("file", "f", defaultWaiverFile, "Waiver file")
-	waiverCmd.AddCommand(waiverAddCmd(), waiverListCmd(), waiverRemoveCmd(), waiverPruneCmd(), waiverCheckCmd())
+	waiverCmd.AddCommand(waiverAddCmd(), waiverListCmd(), waiverRemoveCmd(), waiverPruneCmd(), waiverCheckCmd(), waiverBaselineCmd())
 	c.rootCmd.AddCommand(waiverCmd)
 }
 
@@ -250,6 +250,7 @@ else ./evaluation_results.`,
 			if warnDays < 0 {
 				return fmt.Errorf("--warn-days must not be negative")
 			}
+			maxDays, _ := cmd.Flags().GetInt("max-days")
 			// An explicit --file that is missing is a mistake, not "no waivers".
 			file, err := loadWaivers(path, !cmd.Flags().Changed("file"))
 			if err != nil {
@@ -269,6 +270,9 @@ else ./evaluation_results.`,
 			} else if err := writeWaiverCheck(out, check); err != nil {
 				return err
 			}
+			if long := tooLong(file.Waivers, waiverNow(), maxDays); len(long) > 0 {
+				return fmt.Errorf("check failed: waivers run longer than --max-days %d: %s", maxDays, printableText(strings.Join(long, ", ")))
+			}
 			if !check.passed() {
 				return fmt.Errorf("check failed: %d unwaived, %d expired, %s",
 					check.Unwaived, check.Expired, plural(len(check.Corrupted), "corrupted target"))
@@ -278,6 +282,7 @@ else ./evaluation_results.`,
 	}
 	cmd.Flags().String("target", "", "Only check this target")
 	cmd.Flags().String("fail-on", "failed", "Which results need a waiver: failed, or needs-review")
+	cmd.Flags().Int("max-days", 0, "Fail when a waiver runs more than this many days from today (0: no limit)")
 	cmd.Flags().Int("warn-days", 14, "Warn about waivers in use that expire within this many days")
 	cmd.Flags().Bool("json", false, "Print the check as JSON")
 	return cmd
