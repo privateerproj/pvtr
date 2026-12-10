@@ -3,11 +3,14 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command"
 )
 
 type runContextKey struct{}
@@ -151,7 +154,10 @@ func TestRunCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 		return 0
 	}
 
+	var outBuf, errBuf bytes.Buffer
 	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&errBuf)
 	c.rootCmd.SetArgs([]string{"run", "unexpected-arg"})
 	err := c.rootCmd.Execute()
 	if err == nil {
@@ -159,5 +165,95 @@ func TestRunCmd_NoArgsRejectsPositionalArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `unknown command "unexpected-arg" for "pvtr run"`) {
 		t.Errorf("expected error message to indicate unknown command violation, got: %v", err)
+	}
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.BadUsage) {
+		t.Errorf("expected BadUsage exit code %d, got err: %v", int(command.BadUsage), err)
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	c2 := NewCLI("1.0.0", "hash", "date")
+	c2.rootCmd.SetOut(&outBuf)
+	c2.rootCmd.SetErr(&errBuf)
+	c2.rootCmd.SetArgs([]string{"run", "unexpected-arg"})
+	if code := c2.execute(); code != int(command.BadUsage) {
+		t.Errorf("expected execute() BadUsage (%d), got %d", int(command.BadUsage), code)
+	}
+	if !strings.Contains(errBuf.String(), `unknown command "unexpected-arg" for "pvtr run"`) {
+		t.Errorf("expected validation error on stderr, got %q", errBuf.String())
+	}
+	if !strings.Contains(outBuf.String(), "Usage:") {
+		t.Errorf("expected usage output on stdout, got %q", outBuf.String())
+	}
+}
+
+func TestRunCmd_ExitCodes(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+	}{
+		{name: "test pass", code: int(command.TestPass)},
+		{name: "test failure", code: int(command.TestFail)},
+		{name: "aborted", code: int(command.Aborted)},
+		{name: "internal error", code: int(command.InternalError)},
+		{name: "bad usage", code: int(command.BadUsage)},
+		{name: "no tests", code: int(command.NoTests)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			origRunFn := runFn
+			defer func() { runFn = origRunFn }()
+			runFn = func(_ context.Context, _ *CLI) int {
+				return tc.code
+			}
+
+			var outBuf, errBuf bytes.Buffer
+			c := NewCLI("1.0.0", "hash", "date")
+			c.rootCmd.SetOut(&outBuf)
+			c.rootCmd.SetErr(&errBuf)
+			c.rootCmd.SetArgs([]string{"run"})
+
+			gotCode := c.execute()
+			if gotCode != tc.code {
+				t.Errorf("execute() = %d, want %d", gotCode, tc.code)
+			}
+			if outBuf.Len() != 0 {
+				t.Errorf("expected empty stdout, got %q", outBuf.String())
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("expected empty stderr, got %q", errBuf.String())
+			}
+		})
+	}
+}
+
+func TestRunCmd_UnknownFlagReturnsBadUsage(t *testing.T) {
+	t.Cleanup(viper.Reset)
+
+	var outBuf, errBuf bytes.Buffer
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&errBuf)
+	c.rootCmd.SetArgs([]string{"run", "--unknown-flag"})
+
+	gotCode := c.execute()
+	if gotCode != int(command.BadUsage) {
+		t.Errorf("expected BadUsage exit code %d, got %d", int(command.BadUsage), gotCode)
+	}
+	if !strings.Contains(errBuf.String(), "unknown flag: --unknown-flag") {
+		t.Errorf("expected unknown flag message on stderr, got: %q", errBuf.String())
+	}
+	if !strings.Contains(outBuf.String(), "Usage:") {
+		t.Errorf("expected usage output on stdout, got: %q", outBuf.String())
 	}
 }
