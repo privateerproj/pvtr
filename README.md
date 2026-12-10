@@ -76,7 +76,7 @@ make build
 
 #### Verifying a pvtr release
 
-Every `pvtr` release includes a signed SLSA build provenance attestation covering `checksums.txt` and the release archives. You can verify it with the [GitHub CLI](https://cli.github.com/) (requires `gh auth login` first):
+Every `pvtr` release starting with `v0.23.2` includes a signed SLSA build provenance attestation covering `checksums.txt` and the release archives (earlier releases either lack attestations or were published under the previous repository name). You can verify it with the [GitHub CLI](https://cli.github.com/) (requires `gh auth login` first):
 
 ```bash
 gh attestation verify checksums.txt --repo privateerproj/pvtr \
