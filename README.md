@@ -62,7 +62,7 @@ Without `-y` the script asks before editing your shell config, and prints the
 For zsh, the PATH entry goes in `$ZDOTDIR/.zshrc` when `ZDOTDIR` is exported
 and nonempty, otherwise in `$HOME/.zshrc`.
 Installing to a directory you do not own (such as `/usr/local/bin`) requires
-`sudo`.
+elevated permissions.
 
 #### Option 3: Download from Releases
 
@@ -94,6 +94,42 @@ Or pass `-a` to `install.sh` to verify `checksums.txt` automatically before inst
 ```bash
 /bin/bash -c "$(curl -sSL https://raw.githubusercontent.com/privateerproj/pvtr/main/install.sh)" -- -a
 ```
+
+### Docker
+
+The container runs as UID/GID `10001:10001` by default. When mounting host
+directories, pass `--user "$(id -u):$(id -g)"` to have files written there
+owned by your host user. Config and plugin data live at
+`/home/pvtr/.privateer` (not `/root/.privateer`), and results are written to
+`/app/evaluation_results`.
+
+Create the host directories before running Docker; Docker creates missing bind
+mount directories as root:
+
+```bash
+mkdir -p .privateer evaluation_results
+```
+
+1. Initialize the config in the mounted Privateer data directory:
+
+   ```bash
+   docker run --rm --user "$(id -u):$(id -g)" \
+     -v "$PWD/.privateer:/home/pvtr/.privateer" \
+     <image> init /home/pvtr/.privateer/config.yml
+   ```
+
+2. Run pvtr with the config and results directories mounted:
+
+   ```bash
+   docker run --rm --user "$(id -u):$(id -g)" \
+     -v "$PWD/.privateer:/home/pvtr/.privateer" \
+     -v "$PWD/evaluation_results:/app/evaluation_results" \
+     <image> run --config /home/pvtr/.privateer/config.yml
+   ```
+
+Arguments after the image are passed to pvtr, for example:
+`docker run <image> run ...`. To open a shell in the container, run
+`docker run --entrypoint sh <image>`.
 
 ### Step 3: Choose Your Plugins
 
