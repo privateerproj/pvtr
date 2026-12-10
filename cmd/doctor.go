@@ -75,6 +75,7 @@ func (c *CLI) addDoctorCmd() {
   config           the checks of pvtr config validate, on the config pvtr run would use
   binaries-path    the plugins directory exists and is writable
   plugins          the installed plugins pvtr env lists, from plugins.json
+  plugin-binaries  every installed version's binary matches the digest recorded at install
   write-directory  the results directory can be created and written to
   hub              grc.store answers, for pvtr install and list --installable
 
@@ -134,6 +135,7 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 		doctorCheckConfig(),
 		doctorCheckBinariesPath(binDir),
 		doctorCheckPlugins(binDir, manifest, manifestErr),
+		doctorCheckPluginBinaries(manifest, manifestErr),
 		doctorCheckWriteDirectory(),
 	}
 	if offline {
@@ -263,10 +265,9 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 
 // doctorCheckPlugins lists the installed plugins the way pvtr env does, from
 // plugins.json in the plugins directory, and fails when that file does not
-// parse, since pvtr then finds no installed plugin at all. When plugins are
-// listed, it runs the SDK's VerifyInstalledPlugins, the same check pvtr verify
-// uses, and fails when a binary is missing or otherwise refused, with that
-// check's reinstall message.
+// parse, since pvtr then finds no installed plugin at all. A missing binary
+// stays in that list, marked the same way env marks it. Whether the binary
+// matches the digest recorded at install is plugin-binaries.
 func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error) doctorCheck {
 	check := doctorCheck{Name: "plugins"}
 	path := filepath.Join(binDir, pluginManifestFile)
@@ -283,42 +284,99 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>"
 		return check
 	}
-	list := fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
-	findings, verifyErr := doctorVerifyPlugins()
-	if verifyErr != nil && !errors.Is(verifyErr, command.ErrVerifyFailed) {
-		check.Status = doctorFail
-		check.Detail = verifyErr.Error()
-		return check
-	}
-	if len(findings) > 0 {
-		check.Status = doctorFail
-		check.Detail = list
-		check.Findings = findings
-		check.Fix = "reinstall each failed plugin; pvtr verify reports the same check"
-		return check
-	}
 	check.Status = doctorOK
-	check.Detail = list
+	check.Detail = fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
 	return check
 }
 
-// doctorVerifyPlugins runs the SDK verify over every installed plugin and
-// returns the message for each result that fails. Hashing the binaries is
-// left to this doctor check; pvtr env only stats the path.
-func doctorVerifyPlugins() ([]string, error) {
-	var buf bytes.Buffer
-	err := command.VerifyInstalledPlugins(&buf, command.VerifyOptions{JSON: true})
-	var results []command.VerifyResult
-	if uerr := json.Unmarshal(buf.Bytes(), &results); uerr != nil && err == nil {
-		return nil, uerr
+// doctorCheckPluginBinaries re-checks every installed binary against the
+// digest plugins.json recorded at install, using the SDK's verify
+// (command.VerifyInstalledPlugins). Verify makes the same digest and
+// require-signed-plugins checks pvtr run makes before it starts a plugin, and
+// is stricter in two ways: it checks every installed version, not only those
+// the config selects, and it fails a binary that resolves outside
+// binaries-path, through its recorded path or a symlink, which pvtr run does
+// not check. Any result verify fails fails this check: modified, missing,
+// refused, or one it could not check. An entry with no recorded digest only
+// warns, since there is nothing to check it against. It only reads.
+func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorCheck {
+	check := doctorCheck{Name: "plugin-binaries"}
+	if loadErr != nil {
+		check.Status = doctorSkip
+		check.Detail = "skipped (plugins.json does not parse)"
+		return check
 	}
-	var findings []string
+	if len(manifest) == 0 {
+		check.Status = doctorSkip
+		check.Detail = "skipped (no plugins installed)"
+		return check
+	}
+
+	var out bytes.Buffer
+	err := command.VerifyInstalledPlugins(&out, command.VerifyOptions{JSON: true})
+	if err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+		check.Status = doctorFail
+		check.Detail = "cannot check the installed binaries: " + printableText(err.Error())
+		return check
+	}
+	var results []command.VerifyResult
+	if jerr := json.Unmarshal(out.Bytes(), &results); jerr != nil {
+		check.Status = doctorFail
+		check.Detail = "cannot read the verify report: " + printableText(jerr.Error())
+		return check
+	}
+
+	var failed, unrecorded int
 	for _, r := range results {
-		if r.Failed() && r.Message != "" {
-			findings = append(findings, r.Message)
+		switch {
+		case r.Failed():
+			failed++
+			check.Findings = append(check.Findings, doctorVerifyFinding(r))
+		case r.Status == command.VerifyStatusUnrecorded:
+			unrecorded++
+			check.Findings = append(check.Findings, doctorVerifyFinding(r))
 		}
 	}
-	return findings, err
+	switch {
+	case failed > 0:
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("%d of %s failed verification", failed, binaries(len(results)))
+		// Most findings carry verify's own fix, which differs between grc.store
+		// and local installs. Some, such as an unsigned or unreadable binary or
+		// a symlink out of binaries-path, carry none, so give a fallback.
+		check.Fix = doctorVerifyFix
+	case unrecorded > 0:
+		check.Status = doctorWarn
+		check.Detail = fmt.Sprintf("%d of %s installed without a recorded digest", unrecorded, binaries(len(results)))
+		check.Fix = "reinstall them with this pvtr so their digests are recorded and checked"
+	default:
+		check.Status = doctorOK
+		check.Detail = binaries(len(results)) + " checked, all match plugins.json"
+	}
+	return check
+}
+
+const doctorVerifyFix = "follow the fix in each finding above; where there is none, reinstall the plugin, " +
+	"or turn off require-signed-plugins to run an unsigned local install"
+
+// binaries counts installed binaries in words: "1 binary", "3 binaries".
+func binaries(n int) string {
+	if n == 1 {
+		return "1 binary"
+	}
+	return fmt.Sprintf("%d binaries", n)
+}
+
+// doctorVerifyFinding describes one verify result that is not a clean match.
+// The message embeds names, paths and digests from plugins.json, which anyone
+// who can edit that file controls, so unprintable runes such as terminal
+// escapes and newlines are dropped, as the hub check does for what it prints.
+func doctorVerifyFinding(r command.VerifyResult) string {
+	line := fmt.Sprintf("%s@%s: %s", r.Name, r.Version, r.Status)
+	if r.Message != "" {
+		line += ": " + r.Message
+	}
+	return printableText(line)
 }
 
 // doctorCheckWriteDirectory checks pvtr run can write its results: the directory
