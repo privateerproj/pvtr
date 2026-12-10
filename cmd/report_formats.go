@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"embed"
 	"encoding/csv"
 	"fmt"
@@ -89,6 +90,26 @@ func renderMarkdownReport(w io.Writer, model reportModel) error {
 				result += " (" + c.Waived + ")"
 			}
 			fmt.Fprintf(&b, "| %s | %s | %s |\n", md(c.Control), result, md(c.Message))
+		}
+	}
+	if len(model.Trend) > 0 {
+		b.WriteString("\n## Trend\n\n| Results written | Targets | Passed | Failed | Needs Review | Score |\n| --- | ---: | ---: | ---: | ---: | ---: |\n")
+		for _, p := range model.Trend {
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d%% |\n", p.Written.UTC().Format("2006-01-02 15:04"), p.Targets, p.Passed, p.Failed, p.Review, p.Score)
+		}
+	}
+	if model.Matrix != nil {
+		b.WriteString("\n## Control matrix\n\n| Control |")
+		for _, target := range model.Matrix.Targets {
+			fmt.Fprintf(&b, " %s |", md(target))
+		}
+		b.WriteString("\n| --- |" + strings.Repeat(" --- |", len(model.Matrix.Targets)) + "\n")
+		for _, row := range model.Matrix.Rows {
+			fmt.Fprintf(&b, "| %s |", md(row.Control))
+			for _, cell := range row.Cells {
+				fmt.Fprintf(&b, " %s |", cmp.Or(cell.Result, "-"))
+			}
+			b.WriteString("\n")
 		}
 	}
 	if len(model.Common) > 0 {

@@ -77,6 +77,13 @@ results are. Use pvtr waiver check to fail a build.`,
 				return newInternalError("%w", err)
 			}
 
+			opts.matrix, _ = cmd.Flags().GetBool("matrix")
+			history, _ := cmd.Flags().GetStringSlice("history")
+			opts.trend, err = buildTrend(history, resultsDirectory(args), runs, target)
+			if err != nil {
+				return newInternalError("%w", err)
+			}
+
 			var buf bytes.Buffer
 			if err := reportRenderers[format](&buf, buildReport(runs, opts)); err != nil {
 				return newInternalError("%w", err)
@@ -100,6 +107,8 @@ results are. Use pvtr waiver check to fail a build.`,
 	flags.String("title", "pvtr evaluation report", "Report title")
 	flags.StringSlice("status", nil, "Only list controls with this result: failed, needs-review, not-run, passed or not-applicable (repeatable; counts still cover all)")
 	flags.String("waivers", "", "Waiver file to mark accepted findings with")
+	flags.Bool("matrix", false, "Add a table of every control against every target")
+	flags.StringSlice("history", nil, "Earlier results directory to show a trend with (repeatable)")
 	c.rootCmd.AddCommand(cmd)
 }
 

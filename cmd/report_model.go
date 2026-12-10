@@ -15,6 +15,8 @@ type reportModel struct {
 	Totals    []outcomeCount  `json:"totals"`
 	Targets   []reportTarget  `json:"targets"`
 	Common    []commonFinding `json:"common,omitempty"`
+	Matrix    *reportMatrix   `json:"matrix,omitempty"`
+	Trend     []trendPoint    `json:"trend,omitempty"`
 }
 
 type outcomeCount struct {
@@ -55,10 +57,15 @@ type reportOptions struct {
 	now     time.Time
 	only    []string // results to list; counts always cover everything
 	waivers []waiver
+	matrix  bool
+	trend   []trendPoint
 }
 
 func buildReport(runs []targetRun, opts reportOptions) reportModel {
-	model := reportModel{Title: opts.title, Generated: opts.now, Targets: []reportTarget{}}
+	model := reportModel{Title: opts.title, Generated: opts.now, Targets: []reportTarget{}, Trend: opts.trend}
+	if opts.matrix {
+		model.Matrix = buildMatrix(runs)
+	}
 	totals := map[string]int{}
 	failingIn := map[string]*commonFinding{}
 	for _, run := range runs {

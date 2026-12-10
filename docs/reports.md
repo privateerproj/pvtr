@@ -32,6 +32,30 @@ first. You can filter it by text, result and target.
 | `--title <text>` | Set the report title |
 | `--waivers <file>` | Mark findings covered by a [waiver](waivers.md) as waived or expired |
 
+## Across targets and runs
+
+`--matrix` adds a table of every control against every target, with the controls
+that fail in the most targets first. A dash means the control was not part of
+that target's run.
+
+```sh
+pvtr report -o report.html --matrix
+```
+
+`--history` takes an earlier results directory and adds a trend, oldest first.
+Repeat it for more points. Keep each run's results by giving it its own
+`--write-directory`:
+
+```sh
+pvtr run -w results/2026-12-10
+pvtr report results/2026-12-10 --history results/2026-12-03 -o report.html
+```
+
+The score is the share of passed controls among those that passed, failed or
+need review. Not Run and Not Applicable do not move it. Runs are ordered by when
+their result files were written, so restoring old files from an archive may need
+their modification times preserved.
+
 ## In GitHub Actions
 
 ```yaml

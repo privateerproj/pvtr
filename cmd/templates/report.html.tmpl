@@ -99,6 +99,7 @@
   table { width: 100%; margin-top: .5rem; border-collapse: collapse; font-size: .9rem; }
   th, td { padding: .35rem .5rem; text-align: left; vertical-align: top; border-top: 1px solid var(--border); }
   td { overflow-wrap: anywhere; }
+  .scroll { overflow-x: auto; }
   .warning { padding: .5rem .75rem; border: 1px solid var(--failed); border-radius: 8px; color: var(--failed); }
   @media print { .filters { display: none; } details { break-inside: avoid; } }
 </style>
@@ -124,6 +125,37 @@
   <tr><td>{{.Control}} <span class="muted">{{.Name}}</span></td><td>{{join .Targets ", "}}</td></tr>
   {{- end}}
 </table>
+{{- end}}
+
+{{- if .Trend}}
+<h2>Trend</h2>
+<table>
+  <tr><th>Results written</th><th>Targets</th><th>Passed</th><th>Failed</th><th>Needs Review</th><th>Score</th></tr>
+  {{- range .Trend}}
+  <tr>
+    <td>{{.Written.UTC.Format "2006-01-02 15:04"}}</td><td>{{.Targets}}</td>
+    <td class="passed">{{.Passed}}</td><td class="failed">{{.Failed}}</td><td class="needs-review">{{.Review}}</td>
+    <td><meter min="0" max="100" value="{{.Score}}"></meter> {{.Score}}%</td>
+  </tr>
+  {{- end}}
+</table>
+{{- end}}
+
+{{- with .Matrix}}
+<h2>Control matrix</h2>
+<div class="scroll">
+<table>
+  <tr><th>Control</th>{{range .Targets}}<th>{{.}}</th>{{end}}</tr>
+  {{- range .Rows}}
+  <tr>
+    <td title="{{.Name}}">{{.Control}}</td>
+    {{- range .Cells}}
+    <td{{if .Result}} class="{{class .Result}}"{{end}}>{{if .Result}}{{.Result}}{{else}}-{{end}}</td>
+    {{- end}}
+  </tr>
+  {{- end}}
+</table>
+</div>
 {{- end}}
 
 <div class="filters" role="search">
