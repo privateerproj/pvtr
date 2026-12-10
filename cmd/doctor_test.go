@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command/harness"
 )
 
 // doctorEnv isolates viper for a doctor test and returns a binaries-path
@@ -475,21 +477,24 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// TestDoctorHubURL pins the resolution doctor relies on: it probes
+// harness.HubURL(), the same hub install, search and outdated use, so a
+// --hub-url, config or PVTR_HUB_URL override is checked rather than grc.store.
 func TestDoctorHubURL(t *testing.T) {
 	// NewCLI binds hub-url to a flag with a default; start clean so an
 	// earlier test's binding cannot hide the env var.
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	t.Setenv("PVTR_HUB_URL", "")
-	if got := doctorHubURL(); got != defaultHubURL {
-		t.Errorf("default = %q", got)
+	if got := harness.HubURL(); got != harness.DefaultHubURL {
+		t.Errorf("default = %q, want %q", got, harness.DefaultHubURL)
 	}
 	t.Setenv("PVTR_HUB_URL", "https://env.example/")
-	if got := doctorHubURL(); got != "https://env.example" {
+	if got := harness.HubURL(); got != "https://env.example" {
 		t.Errorf("env = %q", got)
 	}
 	viper.Set("hub-url", "https://flag.example")
-	if got := doctorHubURL(); got != "https://flag.example" {
+	if got := harness.HubURL(); got != "https://flag.example" {
 		t.Errorf("flag = %q", got)
 	}
 }
