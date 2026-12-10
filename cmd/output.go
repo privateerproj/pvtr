@@ -41,3 +41,13 @@ func writeOutput(w *tabwriter.Writer, lines ...string) error {
 	}
 	return w.Flush()
 }
+
+// encodeIndented writes v to w as indented JSON.
+func encodeIndented(w io.Writer, v any) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(v); err != nil {
+		return fmt.Errorf("writing JSON: %w", err)
+	}
+	return nil
+}
