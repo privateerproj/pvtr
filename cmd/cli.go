@@ -73,7 +73,6 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	c.addDoctorCmd()
 	c.rootCmd.InitDefaultHelpCmd()
 	c.rootCmd.InitDefaultCompletionCmd()
-	wrapCompletionOutput(c.rootCmd)
 	wrapCommandArgs(c.rootCmd)
 
 	return c
@@ -130,54 +129,6 @@ func (c *CLI) execute() int {
 	}
 
 	return code
-}
-
-// wrapCompletionOutput rebinds Cobra's default completion shell subcommands
-// to resolve cmd.OutOrStdout() at execution time rather than keeping the
-// writer captured when InitDefaultCompletionCmd runs during NewCLI.
-func wrapCompletionOutput(root *cobra.Command) {
-	var compCmd *cobra.Command
-	for _, sub := range root.Commands() {
-		if sub.Name() == "completion" {
-			compCmd = sub
-			break
-		}
-	}
-	if compCmd == nil {
-		return
-	}
-
-	generators := map[string]func(*cobra.Command, bool) error{
-		"bash": func(c *cobra.Command, noDesc bool) error {
-			return c.Root().GenBashCompletionV2(c.OutOrStdout(), !noDesc)
-		},
-		"zsh": func(c *cobra.Command, noDesc bool) error {
-			if noDesc {
-				return c.Root().GenZshCompletionNoDesc(c.OutOrStdout())
-			}
-			return c.Root().GenZshCompletion(c.OutOrStdout())
-		},
-		"fish": func(c *cobra.Command, noDesc bool) error {
-			return c.Root().GenFishCompletion(c.OutOrStdout(), !noDesc)
-		},
-		"powershell": func(c *cobra.Command, noDesc bool) error {
-			if noDesc {
-				return c.Root().GenPowerShellCompletion(c.OutOrStdout())
-			}
-			return c.Root().GenPowerShellCompletionWithDesc(c.OutOrStdout())
-		},
-	}
-
-	for _, sub := range compCmd.Commands() {
-		gen, ok := generators[sub.Name()]
-		if !ok {
-			continue
-		}
-		sub.RunE = func(cmd *cobra.Command, _ []string) error {
-			noDesc, _ := cmd.Flags().GetBool("no-descriptions")
-			return gen(cmd, noDesc)
-		}
-	}
 }
 
 // wrapCommandArgs recursively wraps every registered subcommand's Args

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -763,15 +764,60 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 		}
 	})
 
+	captureStdout := func(t *testing.T, fn func() int) (int, string) {
+		t.Helper()
+		origStdout := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe() failed: %v", err)
+		}
+		os.Stdout = w
+		restored := false
+		restore := func() {
+			if !restored {
+				os.Stdout = origStdout
+				restored = true
+			}
+		}
+		t.Cleanup(func() {
+			restore()
+			_ = w.Close()
+			_ = r.Close()
+		})
+
+		done := make(chan string, 1)
+		go func() {
+			var buf bytes.Buffer
+			_, _ = io.Copy(&buf, r)
+			done <- buf.String()
+		}()
+
+		code := fn()
+		_ = w.Close()
+		restore()
+		out := <-done
+		_ = r.Close()
+		return code, out
+	}
+
 	for _, shellCase := range []struct {
-		args        []string
-		wantContain string
+		args           []string
+		wantContains   []string
+		wantNotContain string
 	}{
-		{args: []string{"completion", "bash"}, wantContain: "__start_pvtr"},
-		{args: []string{"completion", "bash", "--no-descriptions"}, wantContain: "__start_pvtr"},
-		{args: []string{"completion", "zsh"}, wantContain: "#compdef pvtr"},
-		{args: []string{"completion", "fish"}, wantContain: "complete -c pvtr"},
-		{args: []string{"completion", "powershell"}, wantContain: "Register-ArgumentCompleter"},
+		{
+			args:           []string{"completion", "bash"},
+			wantContains:   []string{"__start_pvtr", " __complete "},
+			wantNotContain: "__completeNoDesc",
+		},
+		{
+			args:           []string{"completion", "bash", "--no-descriptions"},
+			wantContains:   []string{"__start_pvtr", " __completeNoDesc "},
+			wantNotContain: " __complete ",
+		},
+		{args: []string{"completion", "zsh"}, wantContains: []string{"#compdef pvtr"}},
+		{args: []string{"completion", "fish"}, wantContains: []string{"complete -c pvtr"}},
+		{args: []string{"completion", "powershell"}, wantContains: []string{"Register-ArgumentCompleter"}},
 	} {
 		t.Run("successful "+strings.Join(shellCase.args, " "), func(t *testing.T) {
 			tmpHome := t.TempDir()
@@ -782,17 +828,23 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			origLogWriter := log.Writer()
 			t.Cleanup(func() { log.SetOutput(origLogWriter) })
 
-			var outBuf, errBuf bytes.Buffer
-			c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
-			c.rootCmd.SetOut(&outBuf)
-			c.rootCmd.SetErr(&errBuf)
-			c.rootCmd.SetArgs(shellCase.args)
-
-			if got := c.execute(); got != int(command.TestPass) {
-				t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+			var errBuf bytes.Buffer
+			got, stdout := captureStdout(t, func() int {
+				c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+				c.rootCmd.SetErr(&errBuf)
+				c.rootCmd.SetArgs(shellCase.args)
+				return c.execute()
+			})
+			if got != int(command.TestPass) {
+				t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), stdout, errBuf.String())
 			}
-			if !strings.Contains(outBuf.String(), shellCase.wantContain) {
-				t.Errorf("expected stdout to contain %q, got %q", shellCase.wantContain, outBuf.String())
+			for _, want := range shellCase.wantContains {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("expected stdout to contain %q, got %q", want, stdout)
+				}
+			}
+			if shellCase.wantNotContain != "" && strings.Contains(stdout, shellCase.wantNotContain) {
+				t.Errorf("expected stdout not to contain %q, got %q", shellCase.wantNotContain, stdout)
 			}
 			if errBuf.Len() != 0 {
 				t.Errorf("expected empty stderr, got %q", errBuf.String())
