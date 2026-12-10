@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command"
 )
 
 var testToday = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -293,8 +295,7 @@ func TestWaiverCheck_UnreadableInputIsAnInternalError(t *testing.T) {
 		"missing --file":       {passing, "-f", filepath.Join(t.TempDir(), "none.yml")},
 	} {
 		_, err := runPvtr(t, append([]string{"waiver", "check"}, args...)...)
-		var internal *internalError
-		if !errors.As(err, &internal) {
+		if exitCodeOf(err) != int(command.InternalError) {
 			t.Errorf("%s: err = %v, want an internal error", name, err)
 		}
 	}
@@ -319,6 +320,30 @@ func TestReadRun_Formats(t *testing.T) {
 		got := runs[0].Controls[0]
 		if got.Result != tc.result || got.Catalog != "cat" || runs[0].Corrupted != tc.corrupted {
 			t.Errorf("%s: got %+v corrupted=%t", name, got, runs[0].Corrupted)
+		}
+	}
+}
+
+// exitCodeOf is the exit code err carries, or 0.
+func exitCodeOf(err error) int {
+	var exit *exitCodeError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+	return 0
+}
+
+func TestWaiverExitCodes(t *testing.T) {
+	fixToday(t)
+	for name, args := range map[string][]string{
+		"bad --fail-on":  {"waiver", "check", "--fail-on", "x"},
+		"bad --days":     {"waiver", "baseline", "--reason", "r", "--days", "0"},
+		"missing --days": {"waiver", "baseline", "--reason", "r"},
+		"extra argument": {"waiver", "list", "extra"},
+	} {
+		_, err := runPvtr(t, args...)
+		if got := exitCodeOf(err); got != int(command.BadUsage) {
+			t.Errorf("%s: exit code %d, want %d (%v)", name, got, command.BadUsage, err)
 		}
 	}
 }

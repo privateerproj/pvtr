@@ -55,10 +55,10 @@ Every waiver needs a reason and ends: give --expires or --days.`,
 			now := waiverNow()
 			switch {
 			case cmd.Flags().Changed("days") == (w.Expires != ""):
-				return fmt.Errorf("give exactly one of --expires or --days")
+				return newUsageError("give exactly one of --expires or --days")
 			case cmd.Flags().Changed("days"):
 				if days < 1 {
-					return fmt.Errorf("--days must be at least 1")
+					return newUsageError("--days must be at least 1")
 				}
 				w.Expires = now.AddDate(0, 0, days).Format(waiverDateLayout)
 			}
@@ -71,10 +71,10 @@ Every waiver needs a reason and ends: give --expires or --days.`,
 			}
 			w.Created = now.Format(waiverDateLayout)
 			if problems := w.problems(); len(problems) > 0 {
-				return fmt.Errorf("invalid waiver: %s", strings.Join(problems, "; "))
+				return newUsageError("invalid waiver: %s", strings.Join(problems, "; "))
 			}
 			if w.expired(now) {
-				return fmt.Errorf("--expires %s is in the past", w.Expires)
+				return newUsageError("--expires %s is in the past", w.Expires)
 			}
 			for _, other := range file.Waivers {
 				if other.ID == w.ID {
@@ -245,10 +245,10 @@ else ./evaluation_results.`,
 			warnDays, _ := cmd.Flags().GetInt("warn-days")
 			failing, ok := waiverFailOn[failOn]
 			if !ok {
-				return fmt.Errorf("invalid --fail-on %q: use failed or needs-review", failOn)
+				return newUsageError("invalid --fail-on %q: use failed or needs-review", failOn)
 			}
 			if warnDays < 0 {
-				return fmt.Errorf("--warn-days must not be negative")
+				return newUsageError("--warn-days must not be negative")
 			}
 			maxDays, _ := cmd.Flags().GetInt("max-days")
 			// An explicit --file that is missing is a mistake, not "no waivers".

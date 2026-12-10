@@ -82,13 +82,13 @@ Findings whose waiver expired are not renewed.`,
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			failing, ok := waiverFailOn[failOn]
 			if !ok {
-				return fmt.Errorf("invalid --fail-on %q: use failed or needs-review", failOn)
+				return newUsageError("invalid --fail-on %q: use failed or needs-review", failOn)
 			}
 			if days < 1 {
-				return fmt.Errorf("--days must be at least 1")
+				return newUsageError("--days must be at least 1")
 			}
 			if strings.TrimSpace(opts.reason) == "" {
-				return fmt.Errorf("--reason must not be empty")
+				return newUsageError("--reason must not be empty")
 			}
 			now := waiverNow()
 			opts.expires = now.AddDate(0, 0, days).Format(waiverDateLayout)
