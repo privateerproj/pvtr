@@ -80,7 +80,8 @@ Every `pvtr` release starting with `v0.23.2` includes a signed SLSA build proven
 
 ```bash
 gh attestation verify checksums.txt --repo privateerproj/pvtr \
-  --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml
+  --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml \
+  --source-digest "$(gh api repos/privateerproj/pvtr/commits/<tag> --jq .sha)"
 ```
 
 Or pass `-a` to `install.sh` to verify `checksums.txt` automatically before installing:
