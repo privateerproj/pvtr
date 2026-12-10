@@ -808,7 +808,7 @@ func TestDiscoverPlugins_MissingBinary(t *testing.T) {
 		}
 	})
 
-	t.Run("absolute path", func(t *testing.T) {
+	t.Run("a path outside the plugins directory is missing", func(t *testing.T) {
 		dir := t.TempDir()
 		abs := filepath.Join(t.TempDir(), "plugin")
 		if err := os.WriteFile(abs, []byte("x"), 0o755); err != nil {
@@ -818,14 +818,26 @@ func TestDiscoverPlugins_MissingBinary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal path: %v", err)
 		}
-		gone, err := json.Marshal(filepath.Join(t.TempDir(), "gone"))
-		if err != nil {
-			t.Fatalf("marshal path: %v", err)
-		}
 		writeManifest(t, dir, `{"plugins":{
-			"a/one@v1":{"name":"a/one","version":"v1","binaryPath":`+string(quoted)+`},
-			"b/two@v2":{"name":"b/two","version":"v2","binaryPath":`+string(gone)+`}
+			"a/one@v1":{"name":"a/one","version":"v1","binaryPath":`+string(quoted)+`}
 		}}`)
+		got := discoverPlugins(hclog.NewNullLogger(), dir)
+		if len(got) != 1 || !got[0].Missing {
+			t.Fatalf("got %+v, want the absolute path marked missing even though the file exists", got)
+		}
+	})
+
+	t.Run("the last duplicate wins", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "one"), []byte("x"), 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		writeManifest(t, dir, `{"plugins":[
+			{"name":"a/one","version":"v1","binaryPath":"gone"},
+			{"name":"a/one","version":"v1","binaryPath":"one"},
+			{"name":"b/two","version":"v2","binaryPath":"one"},
+			{"name":"b/two","version":"v2","binaryPath":"gone"}
+		]}`)
 		got := discoverPlugins(hclog.NewNullLogger(), dir)
 		want := []pluginInfo{
 			{Name: "a/one", Version: "v1"},
@@ -838,21 +850,6 @@ func TestDiscoverPlugins_MissingBinary(t *testing.T) {
 			if got[i] != want[i] {
 				t.Errorf("plugin %d: got %+v, want %+v", i, got[i], want[i])
 			}
-		}
-	})
-
-	t.Run("a present duplicate wins over a missing one", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "one"), []byte("x"), 0o755); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		writeManifest(t, dir, `{"plugins":[
-			{"name":"a/one","version":"v1","binaryPath":"gone"},
-			{"name":"a/one","version":"v1","binaryPath":"one"}
-		]}`)
-		got := discoverPlugins(hclog.NewNullLogger(), dir)
-		if len(got) != 1 || got[0].Missing || got[0].Name != "a/one" {
-			t.Fatalf("got %+v, want one present plugin", got)
 		}
 	})
 }

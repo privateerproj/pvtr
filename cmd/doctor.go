@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 )
@@ -260,7 +263,10 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 
 // doctorCheckPlugins lists the installed plugins the way pvtr env does, from
 // plugins.json in the plugins directory, and fails when that file does not
-// parse, since pvtr then finds no installed plugin at all.
+// parse, since pvtr then finds no installed plugin at all. When plugins are
+// listed, it runs the SDK's VerifyInstalledPlugins, the same check pvtr verify
+// uses, and fails when a binary is missing or otherwise refused, with that
+// check's reinstall message.
 func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error) doctorCheck {
 	check := doctorCheck{Name: "plugins"}
 	path := filepath.Join(binDir, pluginManifestFile)
@@ -277,9 +283,42 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>"
 		return check
 	}
+	list := fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
+	findings, verifyErr := doctorVerifyPlugins()
+	if verifyErr != nil && !errors.Is(verifyErr, command.ErrVerifyFailed) {
+		check.Status = doctorFail
+		check.Detail = verifyErr.Error()
+		return check
+	}
+	if len(findings) > 0 {
+		check.Status = doctorFail
+		check.Detail = list
+		check.Findings = findings
+		check.Fix = "reinstall each failed plugin; pvtr verify reports the same check"
+		return check
+	}
 	check.Status = doctorOK
-	check.Detail = fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
+	check.Detail = list
 	return check
+}
+
+// doctorVerifyPlugins runs the SDK verify over every installed plugin and
+// returns the message for each result that fails. Hashing the binaries is
+// left to this doctor check; pvtr env only stats the path.
+func doctorVerifyPlugins() ([]string, error) {
+	var buf bytes.Buffer
+	err := command.VerifyInstalledPlugins(&buf, command.VerifyOptions{JSON: true})
+	var results []command.VerifyResult
+	if uerr := json.Unmarshal(buf.Bytes(), &results); uerr != nil && err == nil {
+		return nil, uerr
+	}
+	var findings []string
+	for _, r := range results {
+		if r.Failed() && r.Message != "" {
+			findings = append(findings, r.Message)
+		}
+	}
+	return findings, err
 }
 
 // doctorCheckWriteDirectory checks pvtr run can write its results: the directory

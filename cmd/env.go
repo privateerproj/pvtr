@@ -212,42 +212,28 @@ func discoverPlugins(logger interface{ Error(string, ...interface{}) }, pluginsD
 // sorted by name then version. A binaryPath that is not a file under
 // pluginsDir is reported missing. An entry that records no binaryPath is left
 // unchanged, because older manifests omit it and there is nothing to stat.
-// When the same name and version appear twice, a copy whose file is on disk
-// wins. It returns an empty, non-nil slice when there are none.
+// When the same name and version appear twice, the last entry wins, which is
+// what the SDK does when it loads a legacy array manifest. It returns an
+// empty, non-nil slice when there are none.
 func installedPlugins(pluginsDir string, plugins []manifestPlugin) []pluginInfo {
 	type id struct{ name, version string }
-	type accumulated struct {
-		info  pluginInfo
-		found bool
-	}
-	seen := make(map[id]accumulated)
+	seen := make(map[id]pluginInfo)
 	for _, p := range plugins {
 		if p.Name == "" {
 			continue
 		}
-		key := id{p.Name, p.Version}
-		got, ok := seen[key]
-		if !ok {
-			got.info = pluginInfo{Name: p.Name, Version: p.Version}
-		}
-		// A recorded path that is not a file marks the plugin missing. A
-		// duplicate whose file is on disk wins, and stays won if a later
-		// duplicate is missing.
+		info := pluginInfo{Name: p.Name, Version: p.Version}
 		if p.BinaryPath != "" {
 			exists, absent := binaryState(pluginsDir, p.BinaryPath)
-			switch {
-			case exists:
-				got.info.Missing = false
-				got.found = true
-			case absent && !got.found:
-				got.info.Missing = true
-			}
+			info.Missing = absent && !exists
 		}
-		seen[key] = got
+		// A later duplicate replaces the earlier one, so [present, gone]
+		// is missing and [gone, present] is not.
+		seen[id{p.Name, p.Version}] = info
 	}
 	out := make([]pluginInfo, 0, len(seen))
-	for _, got := range seen {
-		out = append(out, got.info)
+	for _, info := range seen {
+		out = append(out, info)
 	}
 	// Sort on the (name, version) pair, not the joined "name@version": '-' and
 	// other characters sort before '@', so the joined form would put
@@ -262,22 +248,21 @@ func installedPlugins(pluginsDir string, plugins []manifestPlugin) []pluginInfo 
 	return out
 }
 
-// binaryState reports whether binaryPath is a regular file. A relative path is
-// resolved under pluginsDir, which is how the SDK records binaryPath. An
-// absolute path is used as itself: on Windows, filepath.Join does not drop the
-// directory when the next element has a drive letter, so joining would stat a
-// path that cannot exist.
+// binaryState reports whether binaryPath is a regular file under pluginsDir.
+// The SDK records binaryPath relative to that directory and always joins, and
+// it rejects a path that is not local (absolute, or containing ".."). Those
+// paths are absent here too, so env does not report a plugin present that
+// pvtr run cannot open.
 //
 // exists is true only for a regular file. absent is true when that path is not
-// a file: it does not exist, a parent path is a file, or something other than
-// a file is there. Any other stat error (for example permission denied) is
-// neither, so the plugin is not called missing.
+// a file: it is not local, it does not exist, a parent path is a file, or
+// something other than a file is there. Any other stat error (for example
+// permission denied) is neither, so the plugin is not called missing.
 func binaryState(pluginsDir, binaryPath string) (exists, absent bool) {
-	path := binaryPath
-	if !filepath.IsAbs(binaryPath) {
-		path = filepath.Join(pluginsDir, binaryPath)
+	if !filepath.IsLocal(binaryPath) {
+		return false, true
 	}
-	info, err := os.Stat(path)
+	info, err := os.Stat(filepath.Join(pluginsDir, binaryPath))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return false, true
