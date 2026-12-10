@@ -5,23 +5,7 @@ import (
 	"fmt"
 	"io"
 	"text/tabwriter"
-
-	"github.com/privateerproj/privateer-sdk/command"
 )
-
-// internalError wraps an error so CLI.Execute exits with command.InternalError
-// instead of command.TestFail.
-type internalError struct {
-	err error
-}
-
-func (e *internalError) Error() string { return e.err.Error() }
-func (e *internalError) Unwrap() error { return e.err }
-func (e *internalError) ExitCode() int { return int(command.InternalError) }
-
-func newInternalError(format string, args ...any) error {
-	return &internalError{err: fmt.Errorf(format, args...)}
-}
 
 // flushWriter is an io.Writer that buffers output until Flush, such as the
 // CLI's tabwriter.
