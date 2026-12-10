@@ -166,7 +166,8 @@ should win is contacted.
 | The discovery document has no `registry_url` | `did not advertise registry_url` |
 | The registry's index digest is not the one the hub recorded | `registry diverged from hub` |
 | The index is not signed | `plugin index is not signed` |
-| The hub's record answers with a reserved namespace such as `local` | `is reserved` |
+| The hub answers with the record of a different plugin, such as one in the reserved `local` namespace | `answered for a different plugin` |
+| The coordinate is in a reserved namespace such as `local`; the hub gets no request at all | `is reserved` |
 | The coordinate is not valid; the hub gets no request at all | `invalid namespace` |
 
 For the unsigned index, the test also checks pvtr asked the hub for the

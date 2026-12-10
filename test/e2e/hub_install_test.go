@@ -124,7 +124,10 @@ func TestHub_InstallRefusals(t *testing.T) {
 			want:  "plugin index is not signed",
 		},
 		{
-			name: "a hub record that answers with a reserved namespace",
+			// The record names the reserved local namespace, so installing it
+			// would write into the tree --local installs use. pvtr refuses any
+			// record that is not for the plugin it asked about.
+			name: "a hub record for a different plugin",
 			setup: func(h *fakeHub) {
 				h.plugins["acme/scanner"] = pluginRecord{
 					Namespace: "local", PluginID: "scanner", LatestVersion: "1.2.0",
@@ -132,7 +135,13 @@ func TestHub_InstallRefusals(t *testing.T) {
 				}
 			},
 			arg:  "acme/scanner",
-			want: `namespace "local" is reserved`,
+			want: `grc.store answered for a different plugin: requested acme/scanner, got "local/scanner"`,
+		},
+		{
+			name:    "a coordinate in a reserved namespace",
+			arg:     "local/scanner",
+			want:    `namespace "local" is reserved`,
+			offline: true,
 		},
 		{
 			name:    "a coordinate that is not valid",
