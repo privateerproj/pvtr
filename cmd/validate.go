@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 )
@@ -39,6 +41,17 @@ const (
 //     manifest.Load and install.parseCoordinate with
 //     install.checkReservedNamespace. harness.ValidateCoordinate can replace
 //     the coordinate check once a privateer-sdk release ships it.
+//   - lookupManifestPlugin, missingBinaryHint, missingPluginInstallHint: manifest
+//     entry resolution (command.PluginPkg.getBinary via manifest.FindVersion /
+//     manifest.Latest), Coordinate classification from command.reinstallHint
+//     (non-empty Coordinate uses coord@version; empty Coordinate is
+//     non-grc.store), and suppressing --local guidance when
+//     config.RequireSignedPlugins is true (matching install.Local); pvtr adds
+//     --local, filename, and plugin: update guidance on top of that.
+//   - checkPluginInstalled (!pkg.Installed error check), localBinaryName:
+//     command.PluginPkg.getBinary error paths (command.ErrPluginVerification /
+//     manifest.Load vs absent plugin) and install.Local's "local/" +
+//     validNameSegmentRegex naming (exact lowercase).
 //
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
@@ -406,23 +419,130 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 		report.add(severityWarning, scope, "%v; pvtr run will install it first because autoinstall is on", pkg.Error)
 		return
 	}
+	requireSigned := config.RequireSignedPlugins()
 	if !pkg.Installed {
-		ref := plugin
-		if version != "" {
-			ref += "@" + version
+		hint := ""
+		if !errors.Is(pkg.Error, command.ErrPluginVerification) {
+			// Skip install hints when plugins.json itself could not be read;
+			// the plugin may already be installed once the manifest is fixed.
+			if _, manifestErr := loadManifestPlugins(config.GetBinariesPath()); manifestErr == nil {
+				hint = missingPluginInstallHint(plugin, version, requireSigned)
+			}
 		}
-		report.add(severityError, scope, "%v; install it with: pvtr install %s", pkg.Error, ref)
+		report.add(severityError, scope, "%v%s", pkg.Error, hint)
 		return
 	}
 	info, err := os.Stat(pkg.Path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		report.add(severityError, scope, "plugin %s is in plugins.json but its binary %s is missing; reinstall it with: pvtr install %s", plugin, pkg.Path, plugin)
+		hint := missingBinaryHint(config.GetBinariesPath(), plugin, version, pkg.Path, requireSigned)
+		report.add(severityError, scope, "plugin %s is in plugins.json but its binary %s is missing; %s", plugin, pkg.Path, hint)
 	case err != nil:
 		report.add(severityError, scope, "cannot read the binary for plugin %s: %v", plugin, err)
 	case info.IsDir():
 		report.add(severityError, scope, "the binary for plugin %s at %s is a directory", plugin, pkg.Path)
 	}
+}
+
+// missingPluginInstallHint returns the install suggestion suffix for a plugin
+// that is genuinely absent from plugins.json. Non-grc.store names (such as
+// local/...) cannot be installed with `pvtr install <name>`, and `--local` is
+// omitted when requireSigned is true because `pvtr install --local` refuses it.
+func missingPluginInstallHint(plugin, version string, requireSigned bool) string {
+	if installCoordinateError(plugin) == nil {
+		ref := plugin
+		if version != "" {
+			ref += "@" + version
+		}
+		return "; install it with: pvtr install " + ref
+	}
+	if !requireSigned {
+		if binName, isLocal := localBinaryName(plugin); isLocal {
+			return fmt.Sprintf("; install it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+		}
+	}
+	return ""
+}
+
+// localBinaryName reports whether plugin matches the exact manifest name shape
+// written by `pvtr install --local` ("local/" + validNameSegmentRegex) and
+// returns the binary filename after "/".
+func localBinaryName(plugin string) (string, bool) {
+	namespace, name, ok := strings.Cut(plugin, "/")
+	if !ok || namespace != "local" || !installCoordinateSegment.MatchString(name) {
+		return "", false
+	}
+	return name, true
+}
+
+// missingBinaryHint returns the reinstall instruction for a plugin listed in
+// plugins.json whose binary is missing on disk. It mirrors the SDK's
+// Coordinate classification (grc.store vs non-grc.store in command.reinstallHint),
+// while tailoring pvtr's guidance (and omitting `--local` options when
+// requireSigned is true):
+//   - Empty Coordinate + local/ name (when requireSigned is false): recover or
+//     rebuild the binary and reinstall with `--local` (noting the filename).
+//   - Empty Coordinate (legacy manifest, or local/ when requireSigned is true):
+//     reinstall a replacement (from grc.store only when requireSigned is true)
+//     and update `plugin:` in config to the newly installed name.
+//   - Non-empty Coordinate: reinstall with `pvtr install <coord>[@<version>]`,
+//     also telling the user to update `plugin:` when Name differs from Coordinate.
+func missingBinaryHint(binariesPath, plugin, version, binaryPath string, requireSigned bool) string {
+	entry, ok, err := lookupManifestPlugin(binariesPath, plugin, version, binaryPath)
+	if err != nil || !ok {
+		if requireSigned {
+			return "reinstall it from its grc.store coordinate"
+		}
+		return "reinstall it from its original local binary or grc.store coordinate"
+	}
+	if entry.Coordinate == "" {
+		if !requireSigned {
+			if binName, isLocal := localBinaryName(entry.Name); isLocal {
+				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+			}
+			return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>) or as a local binary (pvtr install --local <path-to-binary>), and update plugin: in your config to match the newly installed name"
+		}
+		return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>), and update plugin: in your config to match the newly installed name"
+	}
+	ref := entry.Coordinate
+	if entry.Version != "" {
+		ref += "@" + entry.Version
+	}
+	if entry.Name != entry.Coordinate {
+		return fmt.Sprintf("reinstall it with: pvtr install %s, and update plugin: in your config to %s", ref, entry.Coordinate)
+	}
+	return "reinstall it with: pvtr install " + ref
+}
+
+// lookupManifestPlugin mirrors command.PluginPkg.getBinary's manifest lookup
+// (manifest.FindVersion when version is set, or matching the resolved
+// binaryPath selected by manifest.Latest when version is empty).
+func lookupManifestPlugin(binariesPath, plugin, version, binaryPath string) (manifestPlugin, bool, error) {
+	entries, err := loadManifestPlugins(binariesPath)
+	if err != nil {
+		return manifestPlugin{}, false, err
+	}
+	wantPath := filepath.Clean(binaryPath)
+	var match manifestPlugin
+	found := false
+	for _, entry := range entries {
+		if entry.Name != plugin {
+			continue
+		}
+		if version != "" {
+			if entry.Version == version {
+				return entry, true, nil
+			}
+			continue
+		}
+		if filepath.Clean(filepath.Join(binariesPath, entry.BinaryPath)) == wantPath {
+			if !found || (match.Coordinate == "" && entry.Coordinate != "") {
+				match = entry
+				found = true
+			}
+		}
+	}
+	return match, found, nil
 }
 
 // autoinstallBlocker returns why pvtr run's autoinstall preflight would stop

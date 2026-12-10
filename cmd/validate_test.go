@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,23 +19,37 @@ import (
 const validPolicy = "    policy:\n      catalogs: [osps-baseline]\n      applicability: [maturity-1]\n"
 
 // pluginsDirWith returns a binaries-path holding a manifest with the given
-// entries ("name@version" -> binaryPath). Each binary is created unless its
-// path is listed in missing.
+// registry-installed entries ("name@version" -> binaryPath), setting each
+// entry's Coordinate to its name. Each binary is created unless its path is
+// listed in missing.
 func pluginsDirWith(t *testing.T, entries map[string]string, missing ...string) string {
 	t.Helper()
-	dir := t.TempDir()
-	var parts []string
+	plugins := make([]manifestPlugin, 0, len(entries))
 	for key, binaryPath := range entries {
 		name, version, _ := strings.Cut(key, "@")
-		parts = append(parts, `"`+key+`":{"name":"`+name+`","version":"`+version+`","binaryPath":"`+binaryPath+`"}`)
-		skip := false
-		for _, m := range missing {
-			skip = skip || m == binaryPath
-		}
-		if skip {
+		plugins = append(plugins, manifestPlugin{
+			Name:       name,
+			Version:    version,
+			BinaryPath: binaryPath,
+			Coordinate: name,
+		})
+	}
+	return pluginsDirFrom(t, plugins, missing...)
+}
+
+// pluginsDirFrom returns a binaries-path holding a manifest with the given
+// plugin entries. Each binary is created unless its BinaryPath is listed in
+// missing.
+func pluginsDirFrom(t *testing.T, entries []manifestPlugin, missing ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	plugins := make(map[string]manifestPlugin, len(entries))
+	for _, entry := range entries {
+		plugins[entry.Name+"@"+entry.Version] = entry
+		if slices.Contains(missing, entry.BinaryPath) {
 			continue
 		}
-		full := filepath.Join(dir, binaryPath)
+		full := filepath.Join(dir, entry.BinaryPath)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
@@ -40,7 +57,11 @@ func pluginsDirWith(t *testing.T, entries map[string]string, missing ...string) 
 			t.Fatalf("write binary: %v", err)
 		}
 	}
-	writeManifest(t, dir, `{"plugins":{`+strings.Join(parts, ",")+`}}`)
+	data, err := json.Marshal(map[string]any{"plugins": plugins})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	writeManifest(t, dir, string(data))
 	return dir
 }
 
@@ -292,11 +313,281 @@ func TestValidateConfig_PluginInstallState(t *testing.T) {
 	expectFinding(t, report, severityError, "targets.absent", "is not installed")
 	expectFinding(t, report, severityError, "targets.absent", "pvtr install acme/absent")
 	expectFinding(t, report, severityError, "targets.gone", "its binary")
-	expectFinding(t, report, severityError, "targets.gone", "is missing; reinstall it with: pvtr install acme/gone")
+	expectFinding(t, report, severityError, "targets.gone", "is missing; reinstall it with: pvtr install acme/gone@1.0.0")
 	expectFinding(t, report, severityError, "targets.dir", "is a directory")
 	if len(report.Findings) != 4 {
 		t.Errorf("expected latest and pinned to pass and 4 findings, got:\n%s", messages(report))
 	}
+}
+
+func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
+	t.Run("local plugin with missing binary", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "local/myplugin", Version: "local", BinaryPath: filepath.Join("local", "myplugin")},
+		}, filepath.Join("local", "myplugin"))
+		loadConfig(t, "targets:\n  one:\n    plugin: local/myplugin\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "recover or rebuild the binary")
+		expectFinding(t, report, severityError, "targets.one", "pvtr install --local <path-to-binary>")
+		expectFinding(t, report, severityError, "targets.one", `the file must be named "myplugin"`)
+		if strings.Contains(messages(report), "pvtr install local/myplugin") {
+			t.Errorf("must not suggest invalid reserved-namespace install command:\n%s", messages(report))
+		}
+	})
+
+	t.Run("registry plugin with missing binary", func(t *testing.T) {
+		plugins := pluginsDirWith(t, map[string]string{"acme/gone@1.0.0": "gone"}, "gone")
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/gone\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "is missing; reinstall it with: pvtr install acme/gone@1.0.0")
+		if strings.Contains(messages(report), "update plugin:") {
+			t.Errorf("must not ask to update plugin: when Name matches Coordinate:\n%s", messages(report))
+		}
+	})
+
+	t.Run("registry plugin whose name differs from coordinate", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{
+				Name:       "ossf/pvtr-github-repo-scanner",
+				Version:    "0.2.0",
+				BinaryPath: "scanner",
+				Coordinate: "openssf/github-repo",
+			},
+		}, "scanner")
+		loadConfig(t, "targets:\n  one:\n    plugin: ossf/pvtr-github-repo-scanner\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "reinstall it with: pvtr install openssf/github-repo@0.2.0, and update plugin: in your config to openssf/github-repo")
+		if strings.Contains(messages(report), "pvtr install ossf/pvtr-github-repo-scanner") {
+			t.Errorf("must suggest recorded coordinate instead of manifest name:\n%s", messages(report))
+		}
+	})
+
+	t.Run("registry plugin with coordinate and empty version", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{
+				Name:       "acme/scanner",
+				Version:    "",
+				BinaryPath: "scanner",
+				Coordinate: "acme/scanner",
+			},
+		}, "scanner")
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/scanner\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "reinstall it with: pvtr install acme/scanner")
+		if strings.Contains(messages(report), "acme/scanner@") {
+			t.Errorf("must not append empty version:\n%s", messages(report))
+		}
+	})
+
+	t.Run("legacy non-registry plugin with empty coordinate", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/legacy", Version: "0.9.0", BinaryPath: "legacy"},
+		}, "legacy")
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/legacy\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "reinstall a replacement from grc.store")
+		expectFinding(t, report, severityError, "targets.one", "update plugin: in your config to match the newly installed name")
+		if strings.Contains(messages(report), "pvtr install acme/legacy") {
+			t.Errorf("must not guess a registry coordinate when coordinate is empty:\n%s", messages(report))
+		}
+		if strings.Contains(messages(report), "recover or rebuild the binary") || strings.Contains(messages(report), "the file must be named") {
+			t.Errorf("must not imply --local preserves non-local name acme/legacy:\n%s", messages(report))
+		}
+	})
+
+	t.Run("uninstalled local plugin with autoinstall off", func(t *testing.T) {
+		loadConfig(t, "autoinstall: false\ntargets:\n  one:\n    plugin: local/missing\n"+validPolicy, t.TempDir())
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "pvtr install --local <path-to-binary>")
+		expectFinding(t, report, severityError, "targets.one", `the file must be named "missing"`)
+		if strings.Contains(messages(report), "pvtr install local/missing") {
+			t.Errorf("must not suggest invalid reserved-namespace install command:\n%s", messages(report))
+		}
+	})
+
+	t.Run("uninstalled bare-name plugin does not suggest pvtr install", func(t *testing.T) {
+		loadConfig(t, "autoinstall: false\ntargets:\n  one:\n    plugin: bareplugin\n"+validPolicy, t.TempDir())
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "is not installed")
+		if strings.Contains(messages(report), "pvtr install") {
+			t.Errorf("must not suggest pvtr install for an invalid coordinate:\n%s", messages(report))
+		}
+	})
+
+	t.Run("malformed local plugin references do not emit misleading filename hints", func(t *testing.T) {
+		for _, plugin := range []string{
+			"local/",
+			"local/   ",
+			"local/foo/bar",
+			`local/foo\bar`,
+			`local\myplugin`,
+			"Local/myplugin",
+			"LOCAL/myplugin",
+			" local/myplugin ",
+			"local/ myplugin",
+			"local/my plugin",
+			"local/.",
+			"local/..",
+			"local/.hidden",
+			"local/-bad",
+			"local/_bad",
+		} {
+			t.Run(plugin, func(t *testing.T) {
+				if name, ok := localBinaryName(plugin); ok {
+					t.Errorf("localBinaryName(%q) = (%q, true), want false", plugin, name)
+				}
+				loadConfig(t, "autoinstall: false\ntargets:\n  one:\n    plugin: "+strconv.Quote(plugin)+"\n"+validPolicy, t.TempDir())
+				valMsg := messages(validateConfig(""))
+				if strings.Contains(valMsg, "pvtr install --local") || strings.Contains(valMsg, "the file must be named") {
+					t.Errorf("must not suggest --local filename hint for malformed local reference %q:\n%s", plugin, valMsg)
+				}
+			})
+		}
+		if name, ok := localBinaryName("local/my.plugin_1-0"); !ok || name != "my.plugin_1-0" {
+			t.Errorf("localBinaryName(valid) = (%q, %v), want (%q, true)", name, ok, "my.plugin_1-0")
+		}
+	})
+
+	t.Run("require-signed-plugins refusal does not append install hint", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "local/mine", Version: "local", BinaryPath: filepath.Join("local", "mine")},
+			{
+				Name:           "acme/old",
+				Version:        "1.0.0",
+				BinaryPath:     "old",
+				Coordinate:     "acme/old",
+				IndexDigest:    "sha256:index",
+				SignerIdentity: "keyless:test",
+			},
+		})
+		loadConfig(t, "require-signed-plugins: true\ntargets:\n  loc:\n    plugin: local/mine\n"+validPolicy+"  old:\n    plugin: acme/old\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.loc", "is not signed")
+		expectFinding(t, report, severityError, "targets.old", "has no recorded binary digest")
+		if strings.Contains(messages(report), "; install it with:") || strings.Contains(messages(report), "--local") {
+			t.Errorf("must not append an install hint when require-signed-plugins refuses a plugin:\n%s", messages(report))
+		}
+	})
+
+	t.Run("unreadable manifest does not append install hint", func(t *testing.T) {
+		dir := t.TempDir()
+		writeManifest(t, dir, "{not json")
+		loadConfig(t, "autoinstall: false\ntargets:\n  one:\n    plugin: acme/a\n"+validPolicy, dir)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "loading plugin manifest")
+		if strings.Contains(messages(report), "; install it with:") {
+			t.Errorf("must not append an install hint when plugins.json fails to load:\n%s", messages(report))
+		}
+	})
+
+	t.Run("pinned version of multi-version registry plugin with missing binary", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/a", Version: "1.0.0", BinaryPath: "a/1/a", Coordinate: "acme/a"},
+			{Name: "acme/a", Version: "2.0.0", BinaryPath: "a/2/a", Coordinate: "acme/a"},
+		}, "a/1/a")
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/a\n    version: v1.0.0\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "reinstall it with: pvtr install acme/a@1.0.0")
+	})
+
+	t.Run("missingBinaryHint handles unreadable manifest safely", func(t *testing.T) {
+		dir := t.TempDir()
+		writeManifest(t, dir, "{not json")
+		for _, requireSigned := range []bool{false, true} {
+			hint := missingBinaryHint(dir, "acme/a", "1.0.0", filepath.Join(dir, "a"), requireSigned)
+			if strings.Contains(hint, "pvtr install ") {
+				t.Errorf("must not guess an install command when manifest fails to load (requireSigned=%v), got: %q", requireSigned, hint)
+			}
+			if requireSigned && strings.Contains(hint, "local binary") {
+				t.Errorf("must not suggest local binary when requireSigned is true, got: %q", hint)
+			}
+		}
+	})
+
+	t.Run("require-signed-plugins suppresses local hints while preserving grc.store hints", func(t *testing.T) {
+		t.Run("missing local plugin omits --local hint", func(t *testing.T) {
+			loadConfig(t, "require-signed-plugins: true\nautoinstall: false\ntargets:\n  one:\n    plugin: local/missing\n"+validPolicy, t.TempDir())
+
+			report := validateConfig("")
+			expectFinding(t, report, severityError, "targets.one", "is not installed")
+			if strings.Contains(messages(report), "--local") || strings.Contains(messages(report), "; install it with:") || strings.Contains(messages(report), "the file must be named") {
+				t.Errorf("must not suggest --local when require-signed-plugins is true:\n%s", messages(report))
+			}
+		})
+
+		t.Run("existing local manifest entry with missing binary omits --local hint", func(t *testing.T) {
+			plugins := pluginsDirFrom(t, []manifestPlugin{
+				{Name: "local/unsigned", Version: "local", BinaryPath: filepath.Join("local", "unsigned")},
+				{
+					Name:           "local/marked",
+					Version:        "local",
+					BinaryPath:     filepath.Join("local", "marked"),
+					IndexDigest:    "sha256:index",
+					SignerIdentity: "keyless:test",
+					BinaryDigest:   "sha256:binary",
+				},
+			}, filepath.Join("local", "unsigned"), filepath.Join("local", "marked"))
+			loadConfig(t, "require-signed-plugins: true\ntargets:\n  unsigned:\n    plugin: local/unsigned\n"+validPolicy+"  marked:\n    plugin: local/marked\n"+validPolicy, plugins)
+
+			report := validateConfig("")
+			expectFinding(t, report, severityError, "targets.unsigned", "is not signed")
+			expectFinding(t, report, severityError, "targets.marked", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>)")
+			expectFinding(t, report, severityError, "targets.marked", "update plugin: in your config to match the newly installed name")
+			if strings.Contains(messages(report), "--local") || strings.Contains(messages(report), "recover or rebuild") {
+				t.Errorf("must not suggest --local recovery when require-signed-plugins is true:\n%s", messages(report))
+			}
+		})
+
+		t.Run("legacy empty-coordinate entry omits local-binary alternative", func(t *testing.T) {
+			plugins := pluginsDirFrom(t, []manifestPlugin{
+				{
+					Name:           "acme/legacy",
+					Version:        "0.9.0",
+					BinaryPath:     "legacy",
+					IndexDigest:    "sha256:index",
+					SignerIdentity: "keyless:test",
+					BinaryDigest:   "sha256:binary",
+				},
+			}, "legacy")
+			loadConfig(t, "require-signed-plugins: true\ntargets:\n  one:\n    plugin: acme/legacy\n"+validPolicy, plugins)
+
+			report := validateConfig("")
+			expectFinding(t, report, severityError, "targets.one", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>)")
+			expectFinding(t, report, severityError, "targets.one", "update plugin: in your config to match the newly installed name")
+			if strings.Contains(messages(report), "--local") || strings.Contains(messages(report), "local binary") {
+				t.Errorf("must not offer local binary alternative when require-signed-plugins is true:\n%s", messages(report))
+			}
+		})
+
+		t.Run("registry plugins retain valid install and reinstall hints", func(t *testing.T) {
+			plugins := pluginsDirFrom(t, []manifestPlugin{
+				{
+					Name:           "acme/gone",
+					Version:        "1.0.0",
+					BinaryPath:     "gone",
+					Coordinate:     "acme/gone",
+					IndexDigest:    "sha256:index",
+					SignerIdentity: "keyless:test",
+					BinaryDigest:   "sha256:binary",
+				},
+			}, "gone")
+			loadConfig(t, "require-signed-plugins: true\nautoinstall: false\ntargets:\n  absent:\n    plugin: acme/absent\n"+validPolicy+"  gone:\n    plugin: acme/gone\n"+validPolicy, plugins)
+
+			report := validateConfig("")
+			expectFinding(t, report, severityError, "targets.absent", "; install it with: pvtr install acme/absent")
+			expectFinding(t, report, severityError, "targets.gone", "is missing; reinstall it with: pvtr install acme/gone@1.0.0")
+		})
+	})
 }
 
 func TestValidateConfig_AutoInstall(t *testing.T) {
