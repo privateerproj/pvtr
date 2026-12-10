@@ -4,11 +4,13 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 
@@ -78,7 +80,19 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	return c
 }
 
-// Execute runs the root command and exits with the resulting status code.
+// signalContext returns a context cancelled on SIGINT/SIGTERM and restores
+// default OS signal handling on the first signal so a second signal terminates
+// the process immediately.
+func signalContext() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	stopAfter := context.AfterFunc(ctx, stop)
+	return ctx, func() {
+		stopAfter()
+		stop()
+	}
+}
+
+// Execute runs the root command with a signal-cancelled context and exits with the resulting status code.
 // This is called by main.main().
 func (c *CLI) Execute() {
 	if code := c.execute(); code != 0 {
@@ -87,7 +101,30 @@ func (c *CLI) Execute() {
 }
 
 func (c *CLI) execute() int {
-	executedCmd, err := c.rootCmd.ExecuteC()
+	return c.executeWithArgs(os.Args[1:])
+}
+
+func (c *CLI) shouldUseSignalContext(args []string) bool {
+	// Skip NotifyContext for `benchmark` until the SDK threads ctx through it;
+	// otherwise the first Ctrl-C cancels a context benchmark never reads.
+	resolved, _, err := c.rootCmd.Find(args)
+	return err != nil || resolved == nil || resolved.Name() != "benchmark"
+}
+
+func (c *CLI) executeWithArgs(args []string) int {
+	if !c.shouldUseSignalContext(args) {
+		return c.executeWithContext(context.Background())
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	return c.executeWithContext(ctx)
+}
+
+func (c *CLI) executeWithContext(ctx context.Context) int {
+	executedCmd, err := c.rootCmd.ExecuteContextC(ctx)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return int(command.Aborted)
+	}
 	if err == nil {
 		return int(command.TestPass)
 	}
@@ -195,15 +232,29 @@ func isRootLookupError(executedCmd, rootCmd *cobra.Command) bool {
 
 // setupCloseHandler creates a signal listener on a new goroutine which will notify
 // the program if it receives an interrupt from the OS (SIGINT or SIGTERM).
+// It returns a cleanup function that stops signal notifications and terminates
+// the listener goroutine.
 // Shared across subcommands that perform long-running or interruptible work.
-func (c *CLI) setupCloseHandler() {
+func (c *CLI) setupCloseHandler() func() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
 	go func() {
-		<-ch
-		c.logger.Error("Execution was aborted by user")
-		os.Exit(int(command.Aborted))
+		select {
+		case <-ch:
+			c.logger.Error("Execution was aborted by user")
+			os.Exit(int(command.Aborted))
+		case <-done:
+		}
 	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			signal.Stop(ch)
+			close(done)
+		})
+	}
 }
 
 // persistentPreRun initializes the logger and writer for use by all commands.
