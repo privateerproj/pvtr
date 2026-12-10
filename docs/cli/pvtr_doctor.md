@@ -17,6 +17,7 @@ pvtr             which pvtr binary is running, and whether another one comes fir
 config           the checks of pvtr config validate, on the config pvtr run would use
 binaries-path    the plugins directory exists and is writable
 plugins          the installed plugins pvtr env lists, from plugins.json
+plugin-binaries  every installed version's binary matches the digest recorded at install
 write-directory  the results directory can be created and written to
 hub              grc.store answers, for pvtr install and list --installable
 ```
