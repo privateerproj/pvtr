@@ -75,7 +75,7 @@ func (c *CLI) addDoctorCmd() {
   config           the checks of pvtr config validate, on the config pvtr run would use
   binaries-path    the plugins directory exists and is writable
   plugins          the installed plugins pvtr env lists, from plugins.json
-  plugin-binaries  each installed binary matches the digest recorded at install
+  plugin-binaries  every installed version's binary matches the digest recorded at install
   write-directory  the results directory can be created and written to
   hub              grc.store answers, for pvtr install and list --installable
 
@@ -288,11 +288,15 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 }
 
 // doctorCheckPluginBinaries re-checks every installed binary against the
-// digest plugins.json recorded at install, using the SDK's verify, which is
-// the check pvtr run applies just before it starts a plugin. A modified,
-// missing or refused binary fails, since pvtr run would refuse it too; an
-// entry with no recorded digest only warns, since there is nothing to check it
-// against. It only reads.
+// digest plugins.json recorded at install, using the SDK's verify
+// (command.VerifyInstalledPlugins). Verify makes the same digest and
+// require-signed-plugins checks pvtr run makes before it starts a plugin, and
+// is stricter in two ways: it checks every installed version, not only those
+// the config selects, and it fails a binary that resolves outside
+// binaries-path, through its recorded path or a symlink, which pvtr run does
+// not check. Any result verify fails fails this check: modified, missing,
+// refused, or one it could not check. An entry with no recorded digest only
+// warns, since there is nothing to check it against. It only reads.
 func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorCheck {
 	check := doctorCheck{Name: "plugin-binaries"}
 	if loadErr != nil {
@@ -310,13 +314,13 @@ func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorC
 	err := command.VerifyInstalledPlugins(&out, command.VerifyOptions{JSON: true})
 	if err != nil && !errors.Is(err, command.ErrVerifyFailed) {
 		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("cannot check the installed binaries: %v", err)
+		check.Detail = "cannot check the installed binaries: " + printableText(err.Error())
 		return check
 	}
 	var results []command.VerifyResult
 	if jerr := json.Unmarshal(out.Bytes(), &results); jerr != nil {
 		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("cannot read the verify report: %v", jerr)
+		check.Detail = "cannot read the verify report: " + printableText(jerr.Error())
 		return check
 	}
 
@@ -335,7 +339,9 @@ func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorC
 	case failed > 0:
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%d of %s failed verification", failed, binaries(len(results)))
-		check.Fix = "pvtr run refuses these; reinstall each with pvtr install <namespace>/<plugin_id>@<version>"
+		// Each finding carries verify's own fix for its entry, which differs
+		// between grc.store and local installs and for refused entries.
+		check.Fix = "follow the fix in each finding above"
 	case unrecorded > 0:
 		check.Status = doctorWarn
 		check.Detail = fmt.Sprintf("%d of %s installed without a recorded digest", unrecorded, binaries(len(results)))
@@ -356,12 +362,15 @@ func binaries(n int) string {
 }
 
 // doctorVerifyFinding describes one verify result that is not a clean match.
+// The message embeds names, paths and digests from plugins.json, which anyone
+// who can edit that file controls, so unprintable runes such as terminal
+// escapes and newlines are dropped, as the hub check does for what it prints.
 func doctorVerifyFinding(r command.VerifyResult) string {
 	line := fmt.Sprintf("%s@%s: %s", r.Name, r.Version, r.Status)
 	if r.Message != "" {
 		line += ": " + r.Message
 	}
-	return line
+	return printableText(line)
 }
 
 // doctorCheckWriteDirectory checks pvtr run can write its results: the directory

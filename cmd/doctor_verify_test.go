@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -99,6 +100,73 @@ func TestDoctorCheckPluginBinaries(t *testing.T) {
 		check := checkPluginBinaries(t, binDir)
 		expectDoctorCheck(t, check, doctorFail, "failed verification")
 		expectDoctorFinding(t, check, "acme/a@1.0.0: refused")
+	})
+
+	t.Run("binary path outside binaries-path fails", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		outside := doctorRecorded("acme/a", "1.0.0")
+		outside.BinaryPath = filepath.Join("..", "elsewhere", "bin")
+		doctorInstall(t, binDir, []manifestPlugin{outside}, outside.BinaryPath)
+		check := checkPluginBinaries(t, binDir)
+		expectDoctorCheck(t, check, doctorFail, "1 of 1 binary failed verification")
+		expectDoctorFinding(t, check, "acme/a@1.0.0: error")
+		expectDoctorFinding(t, check, "outside")
+	})
+
+	t.Run("binary symlinked out of binaries-path fails", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		p := doctorRecorded("acme/a", "1.0.0")
+		doctorInstall(t, binDir, []manifestPlugin{p}, p.BinaryPath)
+		target := filepath.Join(t.TempDir(), "bin")
+		if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("write target: %v", err)
+		}
+		link := filepath.Join(binDir, p.BinaryPath)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("cannot create a symlink here: %v", err)
+		}
+		check := checkPluginBinaries(t, binDir)
+		expectDoctorCheck(t, check, doctorFail, "1 of 1 binary failed verification")
+		expectDoctorFinding(t, check, "acme/a@1.0.0: error")
+	})
+
+	t.Run("local install points at its local reinstall", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		local := doctorRecorded("acme/local", "1.0.0")
+		local.Coordinate = ""
+		doctorInstall(t, binDir, []manifestPlugin{local}, local.BinaryPath)
+		check := checkPluginBinaries(t, binDir)
+		expectDoctorCheck(t, check, doctorFail, "1 of 1 binary failed verification")
+		expectDoctorFinding(t, check, "reinstall it from its original local binary")
+		for _, f := range check.Findings {
+			if strings.Contains(f, "pvtr install") {
+				t.Errorf("a local install's finding suggests pvtr install: %q", f)
+			}
+		}
+		if check.Fix != "follow the fix in each finding above" {
+			t.Errorf("unexpected fix %q", check.Fix)
+		}
+	})
+
+	t.Run("escapes in plugins.json are not printed", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		evil := doctorRecorded("acme/a", "1.0.0")
+		evil.BinaryPath = filepath.Join("acme", "a", "1.0.0", "\x1b[2J\nbin")
+		doctorInstall(t, binDir, []manifestPlugin{evil}, evil.BinaryPath)
+		check := checkPluginBinaries(t, binDir)
+		expectDoctorCheck(t, check, doctorFail, "failed verification")
+		if len(check.Findings) == 0 {
+			t.Fatal("no findings")
+		}
+		for _, f := range check.Findings {
+			if strings.ContainsAny(f, "\x1b\n") {
+				t.Errorf("finding keeps an unprintable rune: %q", f)
+			}
+		}
+		expectDoctorFinding(t, check, "[2J")
 	})
 }
 
