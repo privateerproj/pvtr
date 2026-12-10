@@ -95,6 +95,17 @@ EOF
     cat <<'EOF' > "$mock_bin/gh"
 #!/bin/bash
 printf '%s\n' "$*" >> "${MOCK_GH_LOG:-/dev/null}"
+if [[ "$1" == "auth" && "$2" == "status" ]]; then
+    exit "${MOCK_GH_AUTH_EXIT:-0}"
+fi
+if [[ "$1" == "api" && "$2" == *"/releases/latest" ]]; then
+    printf '%s\n' "${MOCK_GH_LATEST_TAG:-v0.23.2}"
+    exit 0
+fi
+if [[ "$1" == "api" && "$2" == *"/commits/"* ]]; then
+    printf '%s\n' "${MOCK_GH_COMMIT_SHA:-abc123def456}"
+    exit 0
+fi
 exit "${MOCK_GH_EXIT:-0}"
 EOF
 
@@ -136,7 +147,7 @@ run_in_sandbox() {
         export HOME="$work_dir/home"
         export MOCK_UNAME_S MOCK_UNAME_M MOCK_ARCHIVE_NAME MOCK_CHECKSUMS_CONTENT
         export MOCK_CHECKSUMS_NAME MOCK_ACTUAL_CHECKSUM MOCK_FAIL_CHECKSUM_DOWNLOAD
-        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG MOCK_GH_EXIT MOCK_GH_LOG SHELL PVTR_VERSION
+        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG MOCK_GH_EXIT MOCK_GH_AUTH_EXIT MOCK_GH_LATEST_TAG MOCK_GH_COMMIT_SHA MOCK_GH_LOG SHELL PVTR_VERSION
         bash -c 'source "$1"; snippet="$2"; shift 2; eval "$snippet"' \
             _ "$INSTALL_SCRIPT" "$snippet" "$@" < "${SANDBOX_STDIN:-/dev/null}"
     )
@@ -156,6 +167,9 @@ setup() {
     MOCK_USE_REAL_TAR=0
     MOCK_ARCHIVE_FILE=""
     MOCK_GH_EXIT=0
+    MOCK_GH_AUTH_EXIT=0
+    MOCK_GH_LATEST_TAG=v0.23.2
+    MOCK_GH_COMMIT_SHA=abc123def456
     SHELL=/bin/bash
     PVTR_VERSION=""
     SANDBOX_STDIN=/dev/null
@@ -177,6 +191,8 @@ test_attestation_flag_verifies_and_installs() {
     assert_contains "$(cat "$MOCK_GH_LOG")" "attestation verify"
     assert_contains "$(cat "$MOCK_GH_LOG")" "--repo privateerproj/pvtr"
     assert_contains "$(cat "$MOCK_GH_LOG")" "--signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--source-digest abc123def456"
+    assert_contains "$(cat "$MOCK_URL_LOG")" "/releases/download/v0.23.2/"
 }
 
 test_attestation_flag_fails_when_gh_verify_fails() {
@@ -220,6 +236,31 @@ test_default_does_not_run_gh_attestation() {
     run_in_sandbox "$work_dir" 'main -p "$1"' "$work_dir/bin" > /dev/null
     [[ ! -s "$MOCK_GH_LOG" ]] || fail "gh should not be called without -a"
     [[ -x "$work_dir/bin/pvtr" ]] || fail "expected binary to be installed"
+}
+
+test_attestation_flag_requires_gh_auth() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_AUTH_EXIT=1
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when gh is not authenticated"
+    fi
+    assert_contains "$output" "gh is not authenticated"
+    [[ ! -s "$MOCK_URL_LOG" ]] || fail "should not download anything when gh is not authenticated"
+}
+
+test_attestation_flag_rejects_older_version() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -v v0.23.1 -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a -v v0.23.1 to fail"
+    fi
+    assert_contains "$output" "only supported for v0.23.2 and later"
+    [[ ! -s "$MOCK_URL_LOG" ]] || fail "should not download anything for unsupported version"
 }
 
 test_detects_linux_arm64_from_aarch64() {
@@ -993,6 +1034,8 @@ test_source_does_not_install
 test_attestation_flag_verifies_and_installs
 test_attestation_flag_fails_when_gh_verify_fails
 test_attestation_flag_requires_gh
+test_attestation_flag_requires_gh_auth
+test_attestation_flag_rejects_older_version
 test_default_does_not_run_gh_attestation
 
 echo "All install.sh tests passed."

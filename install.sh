@@ -124,7 +124,37 @@ ensure_prerequisites() {
     if [[ "$verify_attestation" == true ]]; then
         command -v gh > /dev/null 2>&1 \
             || fail "gh is required for attestation verification (-a) but was not found."
+        gh auth status > /dev/null 2>&1 \
+            || fail "gh is not authenticated; run 'gh auth login' before using -a."
     fi
+}
+
+check_attestation_version() {
+    local version="${1#v}"
+    local major minor patch
+
+    IFS='.' read -r major minor patch <<< "${version%%-*}"
+    if [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ && "$patch" =~ ^[0-9]+$ ]]; then
+        if (( major == 0 && (minor < 23 || (minor == 23 && patch < 2)) )); then
+            fail "Attestation verification (-a) is only supported for v0.23.2 and later; got v${version}."
+        fi
+    fi
+}
+
+resolve_release_tag() {
+    local version="$1"
+    if [[ "$version" == "latest" ]]; then
+        gh api "repos/${REPO}/releases/latest" --jq '.tag_name' \
+            || fail "Failed to resolve latest release tag for ${REPO}."
+    else
+        [[ "$version" == v* ]] && printf '%s\n' "$version" || printf 'v%s\n' "$version"
+    fi
+}
+
+resolve_tag_commit() {
+    local tag="$1"
+    gh api "repos/${REPO}/commits/${tag}" --jq '.sha' \
+        || fail "Failed to resolve commit SHA for tag ${tag}."
 }
 
 # Fail before downloading rather than after, so `-p /usr/local/bin` (which needs
@@ -169,7 +199,7 @@ fetch_first_asset() {
 }
 
 download_release() {
-    local install_dir="$1" platform="$2" base_url="$3" version="$4" verify_attestation="${5:-false}"
+    local install_dir="$1" platform="$2" base_url="$3" version="$4" verify_attestation="${5:-false}" source_digest="${6:-}"
     local archive checksums expected actual
     local -a checksum_names=("checksums.txt")
 
@@ -196,6 +226,7 @@ download_release() {
     if [[ "$verify_attestation" == true ]]; then
         gh attestation verify "$tmp_dir/checksums.txt" --repo "$REPO" \
             --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml \
+            --source-digest "$source_digest" \
             || fail "Attestation verification failed for $checksums; refusing to install."
         echo "Attestation verified."
     fi
@@ -375,7 +406,22 @@ main() {
     ensure_prerequisites "$verify_attestation"
     detect_platform
     ensure_writable_dir "$install_dir"
-    download_release "$install_dir" "$PLATFORM" "$(release_base_url "$version")" "$version" "$verify_attestation"
+
+    local base_url source_digest=""
+    if [[ "$verify_attestation" == true ]]; then
+        if [[ "$version" != "latest" ]]; then
+            check_attestation_version "$version"
+        fi
+        local tag
+        tag="$(resolve_release_tag "$version")"
+        check_attestation_version "$tag"
+        source_digest="$(resolve_tag_commit "$tag")"
+        base_url="$(release_base_url "$tag")"
+    else
+        base_url="$(release_base_url "$version")"
+    fi
+
+    download_release "$install_dir" "$PLATFORM" "$base_url" "$version" "$verify_attestation" "$source_digest"
     update_path "$install_dir" "$assume_yes"
     echo "pvtr installation complete."
 }
