@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-
-	"github.com/privateerproj/privateer-sdk/command"
-	"github.com/privateerproj/privateer-sdk/pluginkit"
 )
 
 // MaxSnapshotBytes bounds the memory required to load a saved plan.
@@ -17,16 +14,17 @@ const MaxSnapshotBytes = 32 << 20
 // comparison can distinguish additions and removals from ambiguous keys.
 type Snapshot struct {
 	targets map[string]target
+	source  string
 }
 
 type target struct {
-	plan     command.TargetPlan
+	plan     TargetPlan
 	catalogs map[string]catalog
 }
 
 type catalog struct {
-	plan         pluginkit.CatalogPlan
-	requirements map[requirementID]pluginkit.RequirementPlan
+	plan         CatalogPlan
+	requirements map[requirementID]RequirementPlan
 }
 
 type requirementID struct {
@@ -48,14 +46,31 @@ func Read(input io.Reader) (Snapshot, error) {
 	if data = bytes.TrimSpace(data); len(data) == 0 || data[0] != '[' {
 		return snapshot, fmt.Errorf("expected a JSON array from pvtr plan --json")
 	}
-	var plans []command.TargetPlan
+	var plans []TargetPlan
 	if err := json.Unmarshal(data, &plans); err != nil {
 		return snapshot, fmt.Errorf("decoding plan JSON: %w", err)
 	}
 	snapshot.targets = make(map[string]target, len(plans))
 	for _, plan := range plans {
-		if plan.Target == "" || plan.Plugin == "" {
+		source := plan.Source
+		if source == "" {
+			source = EvaluationSource
+		}
+		if source != EvaluationSource && source != ConfigurationSource {
+			return Snapshot{}, fmt.Errorf("target %q has unknown plan source %q", plan.Target, source)
+		}
+		if snapshot.source != "" && source != snapshot.source {
+			return Snapshot{}, fmt.Errorf("a snapshot must use one plan source")
+		}
+		snapshot.source = source
+		hasConfigError := source == ConfigurationSource && plan.Plan != nil && plan.Plan.Error != ""
+		if plan.Target == "" || (plan.Plugin == "" && !hasConfigError) {
 			return Snapshot{}, fmt.Errorf("target plan is missing its target or plugin")
+		}
+		if source == ConfigurationSource && plan.Plan != nil &&
+			(len(plan.Plan.Catalogs) != 0 || len(plan.Plan.Available) != 0 ||
+				len(plan.Plan.Skipped) != 0 || len(plan.Plan.UnusedApplicability) != 0) {
+			return Snapshot{}, fmt.Errorf("target %q has evaluation details in a configuration plan", plan.Target)
 		}
 		if _, exists := snapshot.targets[plan.Target]; exists {
 			return Snapshot{}, fmt.Errorf("duplicate target %q", plan.Target)
@@ -69,7 +84,15 @@ func Read(input io.Reader) (Snapshot, error) {
 	return snapshot, nil
 }
 
-func indexTarget(plan command.TargetPlan) (target, error) {
+// CheckSources prevents comparing plans with different levels of detail.
+func CheckSources(before, after Snapshot) error {
+	if before.source != "" && after.source != "" && before.source != after.source {
+		return fmt.Errorf("cannot compare plan sources %q and %q", before.source, after.source)
+	}
+	return nil
+}
+
+func indexTarget(plan TargetPlan) (target, error) {
 	entry := target{plan: plan}
 	if plan.Plan == nil {
 		if plan.Error == "" {
@@ -100,10 +123,10 @@ func indexTarget(plan command.TargetPlan) (target, error) {
 	return entry, nil
 }
 
-func indexCatalog(plan pluginkit.CatalogPlan) (catalog, error) {
+func indexCatalog(plan CatalogPlan) (catalog, error) {
 	entry := catalog{
 		plan:         plan,
-		requirements: make(map[requirementID]pluginkit.RequirementPlan, len(plan.Requirements)),
+		requirements: make(map[requirementID]RequirementPlan, len(plan.Requirements)),
 	}
 	for _, requirement := range plan.Requirements {
 		id := requirementID{control: requirement.Control, id: requirement.Requirement}
@@ -114,7 +137,7 @@ func indexCatalog(plan pluginkit.CatalogPlan) (catalog, error) {
 			return catalog{}, fmt.Errorf("duplicate requirement %q in control %q", id.id, id.control)
 		}
 		switch requirement.Status {
-		case pluginkit.PlanRuns, pluginkit.PlanNotApplicable, pluginkit.PlanNoSteps, pluginkit.PlanInvalid:
+		case PlanRuns, PlanNotApplicable, PlanNoSteps, PlanInvalid:
 		default:
 			return catalog{}, fmt.Errorf("requirement %q in control %q has unknown status %q", id.id, id.control, requirement.Status)
 		}

@@ -10,11 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/privateerproj/privateer-sdk/command"
-	"github.com/privateerproj/privateer-sdk/pluginkit"
+	"github.com/privateerproj/pvtr/internal/plancompare"
 )
-
-const planCatalog = "plan-policy"
 
 func installPlanFixture(t *testing.T, e *env) string {
 	t.Helper()
@@ -31,85 +28,69 @@ func installPlanFixture(t *testing.T, e *env) string {
 	return "local/" + exe("planfixture")
 }
 
-func planTargets(t *testing.T, output result, wantCode int) []command.TargetPlan {
+func decodeConfigPlans(t *testing.T, output result, wantCode int) []plancompare.TargetPlan {
 	t.Helper()
 	if output.code != wantCode {
 		t.Fatalf("got exit %d, want %d:\n%s", output.code, wantCode, output)
 	}
-	var targets []command.TargetPlan
+	var targets []plancompare.TargetPlan
 	if err := json.Unmarshal([]byte(output.stdout), &targets); err != nil {
 		t.Fatalf("decoding plan: %v\n%s", err, output)
 	}
+	for _, target := range targets {
+		if target.Source != plancompare.ConfigurationSource || target.Plan == nil {
+			t.Fatalf("expected a configuration plan: %+v", target)
+		}
+	}
 	return targets
-}
-
-func planStatuses(t *testing.T, target command.TargetPlan) map[string]string {
-	t.Helper()
-	if target.Plan == nil || len(target.Plan.Catalogs) != 1 {
-		t.Fatalf("expected one planned catalog: %+v", target)
-	}
-	catalog := target.Plan.Catalogs[0]
-	if catalog.Catalog != planCatalog {
-		t.Fatalf("catalog = %q, want %q", catalog.Catalog, planCatalog)
-	}
-	statuses := make(map[string]string)
-	for _, requirement := range catalog.Requirements {
-		statuses[requirement.Requirement] = requirement.Status
-	}
-	return statuses
 }
 
 func TestPlanInstalledPlugin(t *testing.T) {
 	e := newEnv(t)
 	plugin := installPlanFixture(t, e)
-	pilot := target{name: "pilot-repo", plugin: plugin, catalog: planCatalog, applicability: []string{"pilot"}}
-	prod := target{name: "prod-repo", plugin: plugin, catalog: planCatalog, applicability: []string{"production"}}
+	pilot := target{name: "pilot-repo", plugin: plugin, catalog: "pilot-policy", applicability: []string{"pilot"}}
+	prod := target{name: "prod-repo", plugin: plugin, catalog: "prod-policy", applicability: []string{"production"}}
 	baseConfig := e.config(t, "yaml", pilot, prod)
 
-	t.Run("all targets", func(t *testing.T) {
-		output := e.pvtr(t, "--config", baseConfig, "plan", "--json")
-		targets := planTargets(t, output, testPass)
-		if len(targets) != 2 {
-			t.Fatalf("got %d targets, want 2:\n%s", len(targets), output)
+	t.Run("all targets without starting plugin or writing results", func(t *testing.T) {
+		marker := filepath.Join(e.work, "plugin-started")
+		output := e.run(t, []string{"PVTR_TEST_PLAN_PLUGIN_STARTED=" + marker, "PVTR_WRITE=true"},
+			"--config", baseConfig, "plan", "--json")
+		targets := decodeConfigPlans(t, output, testPass)
+		if len(targets) != 2 || targets[0].Target != pilot.name || targets[1].Target != prod.name {
+			t.Fatalf("unexpected targets:\n%s", output)
 		}
-		for _, plan := range targets {
-			if plan.Plugin != plugin || plan.Plan == nil || plan.Plan.Target != plan.Target {
-				t.Fatalf("unexpected plan: %+v", plan)
-			}
-			statuses := planStatuses(t, plan)
-			switch plan.Target {
-			case pilot.name:
-				if statuses["REVIEW.1"] != pluginkit.PlanRuns || statuses["REVIEW.2"] != pluginkit.PlanNotApplicable {
-					t.Errorf("pilot statuses: %v", statuses)
-				}
-			case prod.name:
-				if statuses["REVIEW.2"] != pluginkit.PlanRuns || statuses["LOG.2"] != pluginkit.PlanNoSteps {
-					t.Errorf("production statuses: %v", statuses)
-				}
-			default:
-				t.Errorf("unexpected target %q", plan.Target)
+		for i, want := range []target{pilot, prod} {
+			got := targets[i]
+			if got.Plugin != plugin || got.Plan.Target != want.name ||
+				!slices.Equal(got.Plan.Requested, []string{want.catalog}) ||
+				!slices.Equal(got.Plan.Applicability, want.applicability) ||
+				got.Plan.Error != "" || len(got.Plan.Catalogs) != 0 {
+				t.Errorf("unexpected plan: %+v (%+v)", got, got.Plan)
 			}
 		}
-		if _, err := os.Stat(e.results(baseConfig)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("planning created a results directory or checking it failed: %v", err)
+		for _, path := range []string{marker, e.results(baseConfig)} {
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("planning created %s or the check failed: %v", path, err)
+			}
 		}
 	})
 
 	t.Run("select target over environment", func(t *testing.T) {
 		output := e.run(t, []string{"PVTR_TARGET=" + pilot.name}, "--config", baseConfig,
-			"plan", "--target", prod.name, "--json")
-		plans := planTargets(t, output, testPass)
+			"plan", "--target", strings.ToUpper(prod.name), "--json")
+		plans := decodeConfigPlans(t, output, testPass)
 		if len(plans) != 1 || plans[0].Target != prod.name {
 			t.Fatalf("expected only the explicit target:\n%s", output)
 		}
 	})
 
-	t.Run("text plan lists step names and reasons", func(t *testing.T) {
+	t.Run("text plan lists requested policy and version selection", func(t *testing.T) {
 		output := e.pvtr(t, "plan", "--config", baseConfig, "--target", prod.name)
 		if output.code != testPass {
 			t.Fatalf("text plan failed:\n%s", output)
 		}
-		for _, want := range []string{"Plan for " + prod.name, "requireReview", "LOG.2", "no steps", "1 target:"} {
+		for _, want := range []string{prod.name, plugin, "latest installed", "prod-policy", "production"} {
 			if !strings.Contains(output.stdout, want) {
 				t.Errorf("text plan missing %q:\n%s", want, output)
 			}
@@ -119,56 +100,35 @@ func TestPlanInstalledPlugin(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid applicability retains partial JSON", func(t *testing.T) {
-		mismatch := pilot
-		mismatch.applicability = []string{"typo"}
-		bad := e.config(t, "yaml", mismatch, prod)
-		output := e.pvtr(t, "plan", "--config", bad, "--json")
-		plans := planTargets(t, output, badUsage)
-		if len(plans) != 2 {
-			t.Fatalf("partial response should keep both targets:\n%s", output)
-		}
-		for _, target := range plans {
-			if target.Plan == nil {
-				t.Fatalf("plan was dropped: %+v", target)
-			}
-			if target.Target == mismatch.name {
-				if !strings.Contains(target.Plan.Error, "typo") || len(planStatuses(t, target)) != 4 {
-					t.Errorf("partial plan lacks error or requirements:\n%s", output)
-				}
-			} else if target.Plan.Error != "" {
-				t.Errorf("other target failed: %+v", target)
-			}
-		}
-	})
-
-	t.Run("older plugin explains why it has no plan", func(t *testing.T) {
-		output := e.run(t, []string{"PVTR_TEST_LEGACY_PLAN_PLUGIN=1"}, "plan",
-			"--config", baseConfig, "--target", pilot.name, "--json")
-		plans := planTargets(t, output, badUsage)
-		if len(plans) != 1 || plans[0].Plan != nil || !strings.Contains(plans[0].Error, "rebuild") {
-			t.Fatalf("expected rebuild hint:\n%s", output)
-		}
-	})
-
-	t.Run("unknown target preserves bad usage", func(t *testing.T) {
+	t.Run("unknown target", func(t *testing.T) {
 		output := e.pvtr(t, "plan", "--config", baseConfig, "--target", "unknown", "--json")
 		if output.code != badUsage || !strings.Contains(output.stderr, "unknown") || output.stdout != "" {
 			t.Fatalf("expected target error and empty stdout:\n%s", output)
 		}
 	})
 
-	t.Run("option to autoinstall does not install while planning", func(t *testing.T) {
-		uninstalled := target{name: "missing", plugin: "example/uninstalled", catalog: planCatalog}
-		config := e.config(t, "yaml", uninstalled)
+	t.Run("installation error retains other targets", func(t *testing.T) {
+		missing := target{name: "missing", plugin: "example/uninstalled", catalog: "policy"}
+		cfg := e.config(t, "yaml", missing, prod)
+		output := e.pvtr(t, "plan", "--config", cfg, "--json")
+		plans := decodeConfigPlans(t, output, badUsage)
+		if len(plans) != 2 || !strings.Contains(plans[0].Plan.Error, missing.plugin) || plans[1].Plan.Error != "" {
+			t.Fatalf("expected two plans with only the missing plugin blocked:\n%s", output)
+		}
+	})
+
+	t.Run("autoinstall becomes a warning without installation", func(t *testing.T) {
+		missing := target{name: "missing", plugin: "example/uninstalled", catalog: "policy"}
+		cfg := e.config(t, "yaml", missing)
 		manifest := filepath.Join(e.bin, "plugins.json")
 		before, err := os.ReadFile(manifest)
 		if err != nil {
 			t.Fatal(err)
 		}
-		output := e.pvtr(t, "plan", "--config", config, "--autoinstall", "--json")
-		if output.code != badUsage || !strings.Contains(output.stderr, uninstalled.plugin) {
-			t.Fatalf("expected missing installation error:\n%s", output)
+		output := e.pvtr(t, "plan", "--config", cfg, "--autoinstall", "--json")
+		plans := decodeConfigPlans(t, output, testPass)
+		if len(plans) != 1 || len(plans[0].Plan.Warnings) == 0 || !strings.Contains(plans[0].Plan.Warnings[0], "autoinstall") {
+			t.Fatalf("expected missing installation warning:\n%s", output)
 		}
 		after, err := os.ReadFile(manifest)
 		if err != nil || !slices.Equal(before, after) {
@@ -180,37 +140,42 @@ func TestPlanInstalledPlugin(t *testing.T) {
 		next := pilot
 		next.applicability = []string{"production"}
 		nextConfig := e.config(t, "yaml", next, prod)
-		baseline := savePlan(t, e, "baseline.json", baseConfig)
-		current := savePlan(t, e, "current.json", nextConfig)
+		baseline := saveConfigPlan(t, e, "baseline.json", baseConfig)
+		current := saveConfigPlan(t, e, "current.json", nextConfig)
 		output := e.pvtr(t, "plan", "compare", "--fail-on", "regression", baseline, current)
-		if output.code != testFail {
-			t.Fatalf("expected regression gate to fail:\n%s", output)
-		}
-		for _, want := range []string{"REVIEW.1", "REVIEW.2", "LOG.2", "regression"} {
-			if !strings.Contains(output.stdout, want) {
-				t.Errorf("comparison missing %q:\n%s", want, output)
-			}
-		}
-		if strings.Contains(output.stdout, prod.name) {
-			t.Errorf("unchanged target is in comparison:\n%s", output)
+		if output.code != testFail || !strings.Contains(output.stdout, "applicability") ||
+			!strings.Contains(output.stdout, "[regression]") || strings.Contains(output.stdout, prod.name) {
+			t.Fatalf("expected the scoped applicability regression:\n%s", output)
 		}
 		jsonOutput := e.pvtr(t, "--config", filepath.Join(e.work, "missing-config.yml"),
 			"plan", "compare", "--json", baseline, current)
-		var report struct {
-			Regressions int               `json:"regressions"`
-			Changes     []json.RawMessage `json:"changes"`
-		}
+		var report plancompare.Report
 		err := json.Unmarshal([]byte(jsonOutput.stdout), &report)
-		if jsonOutput.code != testPass || jsonOutput.stderr != "" || err != nil || report.Regressions != 2 || len(report.Changes) != 4 {
+		if jsonOutput.code != testPass || jsonOutput.stderr != "" || err != nil || report.Regressions != 1 || len(report.Changes) != 1 {
 			t.Fatalf("unexpected offline comparison (%+v, %v):\n%s", report, err, jsonOutput)
+		}
+	})
+
+	t.Run("legacy services and inherited policy", func(t *testing.T) {
+		path := filepath.Join(e.work, "legacy.yml")
+		config := "policy:\n  catalogs: [shared]\n  applicability: [default]\nservices:\n  legacy:\n    plugin: " + plugin + "\n"
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		output := e.pvtr(t, "plan", "--config", path, "--json")
+		plans := decodeConfigPlans(t, output, testPass)
+		if len(plans) != 1 || plans[0].Target != "legacy" ||
+			!slices.Equal(plans[0].Plan.Requested, []string{"shared"}) ||
+			!slices.Equal(plans[0].Plan.Applicability, []string{"default"}) {
+			t.Fatalf("unexpected inherited policy:\n%s", output)
 		}
 	})
 }
 
-func savePlan(t *testing.T, e *env, name, cfg string) string {
+func saveConfigPlan(t *testing.T, e *env, name, cfg string) string {
 	t.Helper()
 	output := e.pvtr(t, "plan", "--config", cfg, "--json")
-	planTargets(t, output, testPass)
+	decodeConfigPlans(t, output, testPass)
 	path := filepath.Join(e.work, name)
 	if err := os.WriteFile(path, []byte(output.stdout), 0o600); err != nil {
 		t.Fatal(err)

@@ -4,9 +4,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-
-	"github.com/privateerproj/privateer-sdk/command"
-	"github.com/privateerproj/privateer-sdk/pluginkit"
 )
 
 func TestCompareRequirementTransitions(t *testing.T) {
@@ -17,27 +14,27 @@ func TestCompareRequirementTransitions(t *testing.T) {
 		kind       string
 		regression bool
 	}{
-		{"unchanged", pluginkit.PlanRuns, pluginkit.PlanRuns, "", false},
-		{"applicable became out of scope", pluginkit.PlanRuns, pluginkit.PlanNotApplicable, changed, true},
-		{"steps disappeared", pluginkit.PlanRuns, pluginkit.PlanNoSteps, changed, true},
-		{"catalog became invalid", pluginkit.PlanRuns, pluginkit.PlanInvalid, changed, true},
-		{"out of scope became runnable", pluginkit.PlanNotApplicable, pluginkit.PlanRuns, changed, false},
-		{"steps restored", pluginkit.PlanNoSteps, pluginkit.PlanRuns, changed, false},
-		{"invalid became out of scope", pluginkit.PlanInvalid, pluginkit.PlanNotApplicable, changed, false},
-		{"out of scope became blocked", pluginkit.PlanNotApplicable, pluginkit.PlanNoSteps, changed, true},
-		{"added runnable", "", pluginkit.PlanRuns, added, false},
-		{"added out of scope", "", pluginkit.PlanNotApplicable, added, false},
-		{"added without steps", "", pluginkit.PlanNoSteps, added, true},
-		{"added invalid", "", pluginkit.PlanInvalid, added, true},
-		{"removed runnable", pluginkit.PlanRuns, "", removed, true},
-		{"removed out of scope", pluginkit.PlanNotApplicable, "", removed, false},
-		{"removed invalid", pluginkit.PlanInvalid, "", removed, false},
+		{"unchanged", PlanRuns, PlanRuns, "", false},
+		{"applicable became out of scope", PlanRuns, PlanNotApplicable, changed, true},
+		{"steps disappeared", PlanRuns, PlanNoSteps, changed, true},
+		{"catalog became invalid", PlanRuns, PlanInvalid, changed, true},
+		{"out of scope became runnable", PlanNotApplicable, PlanRuns, changed, false},
+		{"steps restored", PlanNoSteps, PlanRuns, changed, false},
+		{"invalid became out of scope", PlanInvalid, PlanNotApplicable, changed, false},
+		{"out of scope became blocked", PlanNotApplicable, PlanNoSteps, changed, true},
+		{"added runnable", "", PlanRuns, added, false},
+		{"added out of scope", "", PlanNotApplicable, added, false},
+		{"added without steps", "", PlanNoSteps, added, true},
+		{"added invalid", "", PlanInvalid, added, true},
+		{"removed runnable", PlanRuns, "", removed, true},
+		{"removed out of scope", PlanNotApplicable, "", removed, false},
+		{"removed invalid", PlanInvalid, "", removed, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			makeTarget := func(status string) command.TargetPlan {
+			makeTarget := func(status string) TargetPlan {
 				cat := plannedCatalog("baseline")
 				if status != "" {
-					cat.Requirements = []pluginkit.RequirementPlan{plannedRequirement("control", "review", status)}
+					cat.Requirements = []RequirementPlan{plannedRequirement("control", "review", status)}
 				}
 				return plannedTarget("repo", cat)
 			}
@@ -66,8 +63,8 @@ func TestCompareRequirementTransitions(t *testing.T) {
 }
 
 func TestCompareRequirementDetails(t *testing.T) {
-	old := pluginkit.RequirementPlan{
-		Control: "ctrl", Requirement: "req", Status: pluginkit.PlanRuns,
+	old := RequirementPlan{
+		Control: "ctrl", Requirement: "req", Status: PlanRuns,
 		Text: "old policy", ControlTitle: "old title", Steps: []string{"collect", "verify"},
 		Applicability: []string{"b", "a"},
 	}
@@ -96,7 +93,7 @@ func TestCompareTargetMetadata(t *testing.T) {
 	before.Plan.UnusedApplicability = []string{"pilot"}
 	before.Plan.Requested = []string{"first", "second"}
 	before.Plan.Available = []string{"second", "first"}
-	before.Plan.Skipped = []pluginkit.SkippedCatalog{{Requested: "first", Reason: "not found"}}
+	before.Plan.Skipped = []SkippedCatalog{{Requested: "first", Reason: "not found"}}
 
 	after := plannedTarget("repo")
 	after.Plugin = "new/plugin"
@@ -104,7 +101,7 @@ func TestCompareTargetMetadata(t *testing.T) {
 	after.Plan.Applicability = []string{"production"}
 	after.Plan.Requested = []string{"second", "first"}
 	after.Plan.Available = []string{"second", "first", "third"}
-	after.Plan.Skipped = []pluginkit.SkippedCatalog{{Requested: "first", Reason: "ambiguous", Matches: []string{"third", "first"}}}
+	after.Plan.Skipped = []SkippedCatalog{{Requested: "first", Reason: "ambiguous", Matches: []string{"third", "first"}}}
 
 	report := Compare(readSnapshot(t, before), readSnapshot(t, after))
 	if len(report.Changes) != 1 || report.Regressions != 0 {
@@ -119,21 +116,21 @@ func TestCompareTargetMetadata(t *testing.T) {
 		t.Fatalf("changed fields = %v, want %v", got, want)
 	}
 	skipped := report.Changes[0].Fields[len(want)-1].After
-	wantSkipped := []pluginkit.SkippedCatalog{{Requested: "first", Reason: "ambiguous", Matches: []string{"first", "third"}}}
+	wantSkipped := []SkippedCatalog{{Requested: "first", Reason: "ambiguous", Matches: []string{"first", "third"}}}
 	if !reflect.DeepEqual(skipped, wantSkipped) {
 		t.Fatalf("skipped catalogs = %#v, want %#v", skipped, wantSkipped)
 	}
 }
 
 func TestCompareIgnoresReorderingOfSetsAndIdentityCollections(t *testing.T) {
-	r1 := plannedRequirement("first", "review", pluginkit.PlanRuns)
+	r1 := plannedRequirement("first", "review", PlanRuns)
 	r1.Applicability = []string{"prod", "dev", "dev"}
-	r2 := plannedRequirement("second", "review", pluginkit.PlanNotApplicable)
+	r2 := plannedRequirement("second", "review", PlanNotApplicable)
 	before := plannedTarget("repo", plannedCatalog("cat", r1, r2), plannedCatalog("other"))
 	before.Plan.Applicability = []string{"prod", "dev"}
 	before.Plan.Available = []string{"cat", "other"}
 	before.Plan.UnusedApplicability = []string{"a", "z"}
-	before.Plan.Skipped = []pluginkit.SkippedCatalog{
+	before.Plan.Skipped = []SkippedCatalog{
 		{Requested: "cat", Reason: "ambiguous", Matches: []string{"other", "cat"}},
 		{Requested: "miss", Reason: "not found"},
 	}
@@ -143,7 +140,7 @@ func TestCompareIgnoresReorderingOfSetsAndIdentityCollections(t *testing.T) {
 	after.Plan.Applicability = []string{"dev", "prod"}
 	after.Plan.Available = []string{"other", "cat"}
 	after.Plan.UnusedApplicability = []string{"z", "a"}
-	after.Plan.Skipped = []pluginkit.SkippedCatalog{
+	after.Plan.Skipped = []SkippedCatalog{
 		{Requested: "miss", Reason: "not found"},
 		{Requested: "cat", Reason: "ambiguous", Matches: []string{"cat", "other"}},
 	}
@@ -155,7 +152,7 @@ func TestCompareIgnoresReorderingOfSetsAndIdentityCollections(t *testing.T) {
 }
 
 func TestCompareRemovedAndAddedTrees(t *testing.T) {
-	runnable := plannedRequirement("control", "r", pluginkit.PlanRuns)
+	runnable := plannedRequirement("control", "r", PlanRuns)
 	errorCatalog := plannedCatalog("bad-cat", runnable)
 	errorCatalog.Error = "catalog has no requirements"
 	old := readSnapshot(t,
@@ -167,7 +164,7 @@ func TestCompareRemovedAndAddedTrees(t *testing.T) {
 		plannedTarget("a-shared", plannedCatalog("add", runnable), errorCatalog),
 		plannedTarget("b-new", plannedCatalog("cat", runnable)),
 		plannedTarget("c-new-broken", errorCatalog),
-		command.TargetPlan{Target: "x-new-unavailable", Plugin: "local/p", Error: "no plan subcommand"},
+		TargetPlan{Target: "x-new-unavailable", Plugin: "local/p", Error: "no plan subcommand"},
 	)
 	report := Compare(old, next)
 	want := []struct {
@@ -199,14 +196,14 @@ func TestCompareRemovedAndAddedTrees(t *testing.T) {
 }
 
 func TestCompareFailedPlanAndRecovery(t *testing.T) {
-	valid := plannedTarget("repo", plannedCatalog("cat", plannedRequirement("c", "r", pluginkit.PlanRuns)))
-	noPlan := command.TargetPlan{Target: "repo", Plugin: valid.Plugin, Error: "plugin too old"}
+	valid := plannedTarget("repo", plannedCatalog("cat", plannedRequirement("c", "r", PlanRuns)))
+	noPlan := TargetPlan{Target: "repo", Plugin: valid.Plugin, Error: "plugin too old"}
 	badPolicy := plannedTarget("repo")
 	badPolicy.Plan.Error = "no applicable requirements"
 	for _, tt := range []struct {
 		name       string
-		before     command.TargetPlan
-		after      command.TargetPlan
+		before     TargetPlan
+		after      TargetPlan
 		fields     int
 		regression bool
 	}{
@@ -232,7 +229,7 @@ func TestCompareFailedPlanAndRecovery(t *testing.T) {
 }
 
 func TestCompareCatalogErrorAndRecovery(t *testing.T) {
-	before := plannedCatalog("selected", plannedRequirement("c", "r", pluginkit.PlanRuns))
+	before := plannedCatalog("selected", plannedRequirement("c", "r", PlanRuns))
 	before.Requested = "old-alias"
 	after := plannedCatalog("selected")
 	after.Requested = "new-alias"
@@ -254,14 +251,14 @@ func TestCompareCatalogErrorAndRecovery(t *testing.T) {
 }
 
 func TestCompareDeterministicRequirementOrderAndDistinctControls(t *testing.T) {
-	runnable := func(control, id string) pluginkit.RequirementPlan {
-		return plannedRequirement(control, id, pluginkit.PlanRuns)
+	runnable := func(control, id string) RequirementPlan {
+		return plannedRequirement(control, id, PlanRuns)
 	}
 	before := readSnapshot(t, plannedTarget("repo", plannedCatalog("cat",
 		runnable("b", "shared"), runnable("a", "z"), runnable("a", "shared"))))
 	after := readSnapshot(t, plannedTarget("repo", plannedCatalog("cat",
-		plannedRequirement("b", "shared", pluginkit.PlanInvalid),
-		plannedRequirement("a", "z", pluginkit.PlanNoSteps),
+		plannedRequirement("b", "shared", PlanInvalid),
+		plannedRequirement("a", "z", PlanNoSteps),
 	)))
 	want := []requirementID{{"a", "shared"}, {"a", "z"}, {"b", "shared"}}
 	for i := 0; i < 20; i++ {
@@ -278,9 +275,9 @@ func TestCompareDeterministicRequirementOrderAndDistinctControls(t *testing.T) {
 
 func TestCompareAddedTreesReportBlockedRequirements(t *testing.T) {
 	blocked := plannedCatalog("requirements",
-		plannedRequirement("z", "r2", pluginkit.PlanNoSteps),
-		plannedRequirement("a", "r1", pluginkit.PlanInvalid),
-		plannedRequirement("a", "r2", pluginkit.PlanNotApplicable),
+		plannedRequirement("z", "r2", PlanNoSteps),
+		plannedRequirement("a", "r1", PlanInvalid),
+		plannedRequirement("a", "r2", PlanNotApplicable),
 	)
 	before := readSnapshot(t, plannedTarget("existing"))
 	after := readSnapshot(t, plannedTarget("existing", blocked), plannedTarget("new", blocked))
@@ -301,7 +298,7 @@ func TestCompareAddedTreesReportBlockedRequirements(t *testing.T) {
 }
 
 func TestCompareChangedReasonAndResultWithoutAnotherRegression(t *testing.T) {
-	requirement := plannedRequirement("c", "r", pluginkit.PlanInvalid)
+	requirement := plannedRequirement("c", "r", PlanInvalid)
 	requirement.Result = "Failed"
 	requirement.Reason = "no objective"
 	next := requirement
@@ -316,5 +313,53 @@ func TestCompareChangedReasonAndResultWithoutAnotherRegression(t *testing.T) {
 	}
 	if len(report.Changes) != 1 || report.Regressions != 0 || !reflect.DeepEqual(report.Changes[0].Fields, want) {
 		t.Fatalf("unexpected report: %+v", report)
+	}
+}
+
+func TestCompareConfigurationRegressions(t *testing.T) {
+	makeTarget := func(name string, catalogs, applicability []string) TargetPlan {
+		p := plannedTarget(name)
+		p.Source = ConfigurationSource
+		p.Plan.Requested = catalogs
+		p.Plan.Applicability = applicability
+		return p
+	}
+	healthy := makeTarget("repo", []string{"base", "audit"}, []string{"default"})
+	before := readSnapshot(t, healthy)
+	for _, tt := range []struct {
+		name       string
+		after      Snapshot
+		regression bool
+	}{
+		{
+			name:       "target removed",
+			after:      readSnapshot(t),
+			regression: true,
+		},
+		{
+			name:       "catalog removed",
+			after:      readSnapshot(t, makeTarget("repo", []string{"base"}, []string{"default"})),
+			regression: true,
+		},
+		{
+			name:       "applicability replaced",
+			after:      readSnapshot(t, makeTarget("repo", []string{"base", "audit"}, []string{"production"})),
+			regression: true,
+		},
+		{
+			name:  "catalog added",
+			after: readSnapshot(t, makeTarget("repo", []string{"base", "audit", "extra"}, []string{"default"})),
+		},
+		{
+			name:  "catalog precedence changed",
+			after: readSnapshot(t, makeTarget("repo", []string{"audit", "base"}, []string{"default"})),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			report := Compare(before, tt.after)
+			if len(report.Changes) != 1 || report.Changes[0].Regression != tt.regression {
+				t.Fatalf("got %+v, want one change, regression %v", report, tt.regression)
+			}
+		})
 	}
 }

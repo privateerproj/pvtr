@@ -5,8 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/privateerproj/privateer-sdk/pluginkit"
 )
 
 // Report lists changes in target, catalog, control and requirement ID order.
@@ -50,7 +48,7 @@ func Compare(before, after Snapshot) Report {
 		case !had:
 			report.add(Change{Kind: added, Target: name, Regression: next.hasBlockers(), Fields: next.addedFields()})
 		case !has:
-			report.add(Change{Kind: removed, Target: name, Regression: old.hasRunnable()})
+			report.add(Change{Kind: removed, Target: name, Regression: old.hasRunnable() || (old.plan.Source == ConfigurationSource && old.errorMessage() == "")})
 		default:
 			report.compareTarget(name, old, next)
 		}
@@ -67,6 +65,7 @@ func (r *Report) add(change Change) {
 
 func (r *Report) compareTarget(name string, old, next target) {
 	change := Change{Kind: changed, Target: name}
+	var narrowedConfig bool
 	change.stringField("plugin", old.plan.Plugin, next.plan.Plugin)
 	change.stringField("error", old.errorMessage(), next.errorMessage())
 	if old.plan.Plan != nil && next.plan.Plan != nil {
@@ -76,6 +75,11 @@ func (r *Report) compareTarget(name string, old, next target) {
 		change.listField("applicability", sortedValues(before.Applicability), sortedValues(after.Applicability))
 		change.listField("unused-applicability", sortedValues(before.UnusedApplicability), sortedValues(after.UnusedApplicability))
 		change.listField("requested-catalogs", before.Requested, after.Requested)
+		change.listField("warnings", sortedValues(before.Warnings), sortedValues(after.Warnings))
+		if old.plan.Source == ConfigurationSource && old.errorMessage() == "" {
+			narrowedConfig = losesValue(before.Requested, after.Requested) ||
+				losesValue(before.Applicability, after.Applicability)
+		}
 		change.listField("available-catalogs", sortedValues(before.Available), sortedValues(after.Available))
 		oldSkipped, nextSkipped := sortedSkipped(before.Skipped), sortedSkipped(after.Skipped)
 		if !slices.EqualFunc(oldSkipped, nextSkipped, equalSkipped) {
@@ -83,7 +87,7 @@ func (r *Report) compareTarget(name string, old, next target) {
 		}
 	}
 	if len(change.Fields) > 0 {
-		change.Regression = next.errorMessage() != "" && old.errorMessage() != next.errorMessage()
+		change.Regression = narrowedConfig || (next.errorMessage() != "" && old.errorMessage() != next.errorMessage())
 		r.add(change)
 	}
 	// A target that produced no plan has no catalog data to compare.
@@ -135,12 +139,12 @@ func (r *Report) compareCatalog(location Change, old, next catalog) {
 			change.stringField("status", "", after.Status)
 		case !has:
 			change.Kind = removed
-			change.Regression = before.Status == pluginkit.PlanRuns
+			change.Regression = before.Status == PlanRuns
 			change.stringField("status", before.Status, "")
 		default:
 			change.Kind = changed
 			change.Regression = before.Status != after.Status &&
-				(before.Status == pluginkit.PlanRuns || blocked(after))
+				(before.Status == PlanRuns || blocked(after))
 			change.stringField("status", before.Status, after.Status)
 			change.stringField("result", before.Result, after.Result)
 			change.stringField("reason", before.Reason, after.Reason)
@@ -238,15 +242,15 @@ func (c catalog) hasRunnable() bool {
 		return false
 	}
 	for _, requirement := range c.requirements {
-		if requirement.Status == pluginkit.PlanRuns {
+		if requirement.Status == PlanRuns {
 			return true
 		}
 	}
 	return false
 }
 
-func blocked(r pluginkit.RequirementPlan) bool {
-	return r.Status == pluginkit.PlanInvalid || r.Status == pluginkit.PlanNoSteps
+func blocked(r RequirementPlan) bool {
+	return r.Status == PlanInvalid || r.Status == PlanNoSteps
 }
 
 func (c *Change) field(name string, before, after any) {
@@ -265,6 +269,14 @@ func (c *Change) listField(name string, before, after []string) {
 	}
 }
 
+func losesValue(before, after []string) bool {
+	present := make(map[string]bool, len(after))
+	for _, value := range after {
+		present[value] = true
+	}
+	return slices.ContainsFunc(before, func(value string) bool { return !present[value] })
+}
+
 func sortedValues(values []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(values)))
 }
@@ -275,7 +287,7 @@ func sortedKeys[V any](before, after map[string]V) []string {
 	return slices.Compact(keys)
 }
 
-func requirementKeys(before, after map[requirementID]pluginkit.RequirementPlan) []requirementID {
+func requirementKeys(before, after map[requirementID]RequirementPlan) []requirementID {
 	keys := slices.AppendSeq(slices.Collect(maps.Keys(before)), maps.Keys(after))
 	slices.SortFunc(keys, func(a, b requirementID) int {
 		return cmp.Or(strings.Compare(a.control, b.control), strings.Compare(a.id, b.id))
@@ -283,18 +295,18 @@ func requirementKeys(before, after map[requirementID]pluginkit.RequirementPlan) 
 	return slices.Compact(keys)
 }
 
-func sortedSkipped(values []pluginkit.SkippedCatalog) []pluginkit.SkippedCatalog {
-	ordered := make([]pluginkit.SkippedCatalog, len(values))
+func sortedSkipped(values []SkippedCatalog) []SkippedCatalog {
+	ordered := make([]SkippedCatalog, len(values))
 	for i, value := range values {
 		value.Matches = sortedValues(value.Matches)
 		ordered[i] = value
 	}
-	slices.SortFunc(ordered, func(a, b pluginkit.SkippedCatalog) int {
+	slices.SortFunc(ordered, func(a, b SkippedCatalog) int {
 		return cmp.Or(strings.Compare(a.Requested, b.Requested), strings.Compare(a.Reason, b.Reason), slices.Compare(a.Matches, b.Matches))
 	})
 	return ordered
 }
 
-func equalSkipped(a, b pluginkit.SkippedCatalog) bool {
+func equalSkipped(a, b SkippedCatalog) bool {
 	return a.Requested == b.Requested && a.Reason == b.Reason && slices.Equal(a.Matches, b.Matches)
 }

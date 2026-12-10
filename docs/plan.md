@@ -1,14 +1,11 @@
 # Preview and compare assessment plans
 
-Run `pvtr plan` before an assessment to see which catalogs and requirements
-each installed plugin would evaluate. The plugin reads its configuration and
-catalogs during planning. Assessment loaders, steps, and changes only run
-during the assessment itself.
+Use `pvtr plan` to check which targets, plugins, and policy values your
+configuration selects before an assessment. It reads local configuration and
+plugin records without starting a plugin, installing anything, or writing
+assessment results.
 
 ## Preview a target
-
-Use the same configuration file and target selection you would use for a
-run:
 
 ```sh
 pvtr plan --config privateer.yml
@@ -16,36 +13,20 @@ pvtr plan --config privateer.yml --target example-repo
 pvtr plan --config privateer.yml --target example-repo --json
 ```
 
-The command honors the normal configuration search and `PVTR_*` overrides.
-`--target` selects one target, with an explicit value taking precedence over
-the configured default. With no selection, planning uses all configured
-targets. Target plugins must already be installed. Planning uses the same
-pre-execution binary verification as a run and creates no assessment results
-or assessment log files.
+The plan shows the target's plugin and version selection, requested catalogs,
+and applicability. With no version pin, the plan uses the SDK's installed
+version selection. With no target selection, it shows all configured
+targets. An explicit `--target` takes precedence over `PVTR_TARGET` and the
+config's target. Catalogs and applicability inherit their respective
+top-level lists when the target does not set them.
 
-The text view names each target and plugin and shows the selected catalogs.
-Each requirement has a status:
-
-| Status | What the assessment would do |
-| --- | --- |
-| `runs` | Execute the listed steps. Their results are decided at run time. |
-| `not-applicable` | Skip it because the target's applicability has no overlap. |
-| `no-steps` | Report Unknown because a step is missing. |
-| `invalid` | Report Failed because the catalog entry is incomplete. |
-
-The plan also shows requested catalogs that were skipped and applicability
-values unused by any requirement. These details can expose a mistyped policy
-value before the assessment starts.
-
-A plugin built before the SDK added the plan subcommand must be rebuilt
-before this command can preview it. Use plugins you trust, since live
-planning starts the plugin executable. Comparison of saved JSON works
-independently of the installed plugins and configuration.
+Known local problems, such as a missing plugin binary or empty policy list,
+appear alongside the affected target. If autoinstall would try to install a
+missing plugin during a run, the plan reports a warning. The preview covers
+configuration and local resolution. The assessment resolves catalog
+contents, verifies the binary at execution time, and evaluates requirements.
 
 ## Save and compare plans
-
-Save a baseline from a known configuration and a second plan after changing
-the policy, plugin version, or target applicability.
 
 ```sh
 pvtr plan --config baseline.yml --json > baseline.json
@@ -53,10 +34,10 @@ pvtr plan --config candidate.yml --json > candidate.json
 pvtr plan compare baseline.json candidate.json
 ```
 
-Use the same target scope for both snapshots. A target present in just one
-snapshot appears as an addition or removal, even if the difference was
-caused by using `--target` for only one capture. To read one snapshot from a
-pipe, use `-` in its place.
+The comparison runs offline and has no config or installed-plugin
+requirement. Use the same target selection for both snapshots. A target
+present in only one snapshot appears as an addition or removal. To read
+one snapshot from a pipe, use `-` in its place:
 
 ```sh
 pvtr plan --config candidate.yml --json |
@@ -67,55 +48,58 @@ For CI, capture the candidate in its own command and check its exit status
 before comparing it. A pipeline may report only the comparison's status
 unless your shell also checks upstream failures.
 
-### What counts as a change
-
-Targets are matched by their name, catalogs by their full ID, and
-requirements by the combination of control and requirement ID. A new catalog
-version with a different ID appears as an addition and a removal. Additions
-and removals of whole targets or catalogs are summarized at that level.
-
-The report includes changed applicability, plugin identity, skipped catalogs,
-catalog errors, and requirement details. Reordering targets, catalogs, or
-requirements in the JSON does not change the report. Applicability and
-available catalog lists are treated as sets. Requested catalog order and
-step execution order are significant.
-
-### Gate a change in CI
-
-By default, a successful comparison exits zero and prints the report even
-when it finds differences.
+### Gate changes in CI
 
 ```sh
 pvtr plan compare --fail-on change baseline.json candidate.json
 pvtr plan compare --fail-on regression --json baseline.json candidate.json
 ```
 
-The change gate returns 1 for any difference. The regression gate returns 1
-when one of these changes occurs:
+By default, a successful comparison exits zero even when it finds changes.
+The change gate returns 1 for any difference. The regression gate returns
+1 for a new planning error, a changed planning error, or the loss of a
+previously healthy target, requested catalog, or applicability value.
 
-- A previously runnable requirement stops being runnable.
-- A removed target or catalog contained runnable requirements.
-- A new target or catalog contains an error or blocked requirements.
-- A new or newly blocked requirement has status `no-steps` or `invalid`.
-- A target or catalog gains a planning error, or its error changes.
+Targets are matched by name. Applicability values are treated as a set.
+Requested catalog order is significant because it can affect selection.
 
-A changed name, description, or step order remains visible without being
-classified as a regression on its own. Review the plan and comparison
-alongside the intended policy change.
+## Snapshot formats
 
-## Output and exit status
+`pvtr plan --json` emits an array of target plans marked with
+`"source": "configuration"`. Target entries can include warnings and errors.
+When planning fails before a target can be identified, the command prints a
+diagnostic to stderr and exits 4. When only some targets have errors, it
+prints the full array before exiting 4. Target vars are omitted.
 
-`pvtr plan --json` emits the SDK's array of target plans. A target can contain
-a complete plan, a partial plan with an error, or an error explaining why
-the plugin could not provide a plan. When planning fails before any
-targets are available, the command writes the diagnostic to stderr and may
-have no JSON to save.
+```json
+[
+  {
+    "target": "example-repo",
+    "plugin": "openssf/github-repo",
+    "source": "configuration",
+    "plan": {
+      "target": "example-repo",
+      "plugin-version": "1.2.3",
+      "requested-catalogs": ["osps-baseline"],
+      "applicability": ["maturity-1"]
+    }
+  }
+]
+```
 
-`pvtr plan compare --json` emits an object containing a `changes` array and a
-`regressions` count. Each change identifies its target and, where relevant,
-catalog, control, and requirement. The optional `fields` list contains
-previous and current values. This is an example of a requirement losing
-its registered steps:
+The offline comparator also accepts saved evaluation snapshots from
+plan-capable tools. Evaluation snapshots can include catalog and requirement
+details. Compare two snapshots of the same kind to avoid treating missing
+evaluation detail as a change in coverage. In evaluation snapshots, a
+requirement that loses its steps, becomes invalid, or falls outside the
+configured applicability after being runnable can count as a regression.
+Catalog IDs include version suffixes when present, so a versioned ID change
+appears as an addition and a removal.
+
+`pvtr plan compare --json` returns a `changes` array and a `regressions`
+count. Each change identifies its target and, where available, its catalog,
+control, and requirement. Each optional `fields` entry gives the old and
+new value:
 
 ```json
 {
@@ -123,14 +107,11 @@ its registered steps:
     {
       "kind": "changed",
       "target": "example-repo",
-      "catalog": "review-policy",
-      "control": "review",
-      "requirement": "review.1",
       "fields": [
         {
-          "name": "status",
-          "before": "runs",
-          "after": "no-steps"
+          "name": "applicability",
+          "before": ["maturity-1", "maturity-2"],
+          "after": ["maturity-1"]
         }
       ],
       "regression": true
@@ -140,8 +121,6 @@ its registered steps:
 }
 ```
 
-Live planning preserves the SDK's exit codes, including status 4 for a
-target or plugin planning error. Comparison returns 4 for unreadable or
-invalid snapshots and 3 if it cannot deliver the report. It accepts one
-JSON array per input with a maximum of 32 MiB. A requested comparison
-gate prints its report before returning status 1.
+Comparison accepts one JSON array per input with a maximum of 32 MiB. It
+returns 4 for unreadable, invalid, or incompatible snapshots and 3 when the
+report cannot be written. A gate prints its report before returning 1.

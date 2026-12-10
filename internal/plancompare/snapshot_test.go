@@ -6,15 +6,12 @@ import (
 	"io"
 	"strings"
 	"testing"
-
-	"github.com/privateerproj/privateer-sdk/command"
-	"github.com/privateerproj/privateer-sdk/pluginkit"
 )
 
-func readSnapshot(t *testing.T, plans ...command.TargetPlan) Snapshot {
+func readSnapshot(t *testing.T, plans ...TargetPlan) Snapshot {
 	t.Helper()
 	if plans == nil {
-		plans = []command.TargetPlan{}
+		plans = []TargetPlan{}
 	}
 	data, err := json.Marshal(plans)
 	if err != nil {
@@ -27,11 +24,11 @@ func readSnapshot(t *testing.T, plans ...command.TargetPlan) Snapshot {
 	return got
 }
 
-func plannedTarget(name string, catalogs ...pluginkit.CatalogPlan) command.TargetPlan {
-	return command.TargetPlan{
+func plannedTarget(name string, catalogs ...CatalogPlan) TargetPlan {
+	return TargetPlan{
 		Target: name,
 		Plugin: "local/plugin",
-		Plan: &pluginkit.Plan{
+		Plan: &Plan{
 			Target:        name,
 			Plugin:        "plugin",
 			PluginVersion: "1.0.0",
@@ -40,12 +37,12 @@ func plannedTarget(name string, catalogs ...pluginkit.CatalogPlan) command.Targe
 	}
 }
 
-func plannedCatalog(id string, reqs ...pluginkit.RequirementPlan) pluginkit.CatalogPlan {
-	return pluginkit.CatalogPlan{Catalog: id, Requested: id, Requirements: reqs}
+func plannedCatalog(id string, reqs ...RequirementPlan) CatalogPlan {
+	return CatalogPlan{Catalog: id, Requested: id, Requirements: reqs}
 }
 
-func plannedRequirement(control, id, status string) pluginkit.RequirementPlan {
-	return pluginkit.RequirementPlan{Control: control, Requirement: id, Status: status}
+func plannedRequirement(control, id, status string) RequirementPlan {
+	return RequirementPlan{Control: control, Requirement: id, Status: status}
 }
 
 func TestReadRecognizesPlanShapes(t *testing.T) {
@@ -171,8 +168,8 @@ func TestReadRejectsMalformedSnapshots(t *testing.T) {
 
 func TestReadAllowsSameRequirementIDInDifferentControls(t *testing.T) {
 	snapshot := readSnapshot(t, plannedTarget("repo", plannedCatalog("cat",
-		plannedRequirement("core", "review", pluginkit.PlanRuns),
-		plannedRequirement("optional", "review", pluginkit.PlanNoSteps),
+		plannedRequirement("core", "review", PlanRuns),
+		plannedRequirement("optional", "review", PlanNoSteps),
 	)))
 	if n := len(snapshot.targets["repo"].catalogs["cat"].requirements); n != 2 {
 		t.Fatalf("indexed %d requirements, want 2", n)
@@ -211,5 +208,48 @@ func TestReadPropagatesReadError(t *testing.T) {
 	want := errors.New("connection closed")
 	if _, err := Read(readFailure{want}); !errors.Is(err, want) {
 		t.Fatalf("got %v, want %v", err, want)
+	}
+}
+
+func TestReadConfigurationSnapshots(t *testing.T) {
+	const config = `[{"target":"repo","source":"configuration","plugin":"","plan":{"target":"repo","error":"missing plugin"}}]`
+	configuration, err := Read(strings.NewReader(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evaluation := readSnapshot(t, plannedTarget("repo"))
+	if err := CheckSources(configuration, evaluation); err == nil || !strings.Contains(err.Error(), "plan sources") {
+		t.Fatalf("expected incompatible source error, got %v", err)
+	}
+	if err := CheckSources(configuration, readSnapshot(t)); err != nil {
+		t.Fatalf("empty snapshot should be comparable: %v", err)
+	}
+	if err := CheckSources(configuration, configuration); err != nil {
+		t.Fatalf("same source should be comparable: %v", err)
+	}
+}
+
+func TestReadRejectsUnexpectedSourcesAndConfigurationDetails(t *testing.T) {
+	for _, tt := range []struct {
+		input string
+		want  string
+	}{
+		{
+			`[{"target":"repo","plugin":"p","source":"unknown","plan":{"target":"repo"}}]`,
+			"unknown plan source",
+		},
+		{
+			`[{"target":"a","plugin":"p","source":"configuration","plan":{"target":"a"}},` +
+				`{"target":"b","plugin":"p","plan":{"target":"b"}}]`,
+			"must use one plan source",
+		},
+		{
+			`[{"target":"repo","plugin":"p","source":"configuration","plan":{"target":"repo","catalogs":[{"catalog":"c"}]}}]`,
+			"evaluation details in a configuration plan",
+		},
+	} {
+		if _, err := Read(strings.NewReader(tt.input)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("Read(%s) = %v, want %q", tt.input, err, tt.want)
+		}
 	}
 }

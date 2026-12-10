@@ -12,21 +12,8 @@ import (
 	"github.com/privateerproj/pvtr/internal/plancompare"
 )
 
-type directPlanWriter struct{ io.Writer }
-
-func (directPlanWriter) Flush() error { return nil }
-
 func (c *CLI) addPlanCmd() {
-	var plan *cobra.Command
-	plan = harness.GetPlanCmd(func() harness.Writer {
-		return directPlanWriter{Writer: plan.OutOrStdout()}
-	})
-	// The root's pre-run initializes the logger through config.NewConfig,
-	// which may create a log file. Planning only needs the config loaded.
-	plan.PersistentPreRun = func(_ *cobra.Command, _ []string) {
-		command.ReadConfig()
-	}
-	plan.Example = "  pvtr plan --target my-repo\n  pvtr plan --json > plan.json"
+	plan := newConfigPlanCmd()
 	plan.AddCommand(newPlanCompareCmd())
 	c.rootCmd.AddCommand(plan)
 }
@@ -45,7 +32,7 @@ func newPlanCompareCmd() *cobra.Command {
 			return nil
 		},
 		Example: "  pvtr plan compare baseline.json current.json\n  pvtr plan compare --fail-on regression baseline.json current.json",
-		Long:    "Compare two snapshots saved by pvtr plan --json. Use - for either input to read stdin. The comparison runs offline and shows changes in targets, catalogs, requirements and their statuses.",
+		Long:    "Compare two snapshots saved by pvtr plan --json or two evaluation snapshots. Use - for either input to read stdin. The comparison runs offline and shows changes in targets, catalogs, requirements and their statuses.",
 		PersistentPreRun: func(_ *cobra.Command, _ []string) {
 			// Saved plans are independent of local configuration and plugins.
 		},
@@ -65,6 +52,9 @@ func newPlanCompareCmd() *cobra.Command {
 			after, err := readPlanFile(args[1], cmd.InOrStdin())
 			if err != nil {
 				return planUsageError(fmt.Errorf("current: %w", err))
+			}
+			if err := plancompare.CheckSources(before, after); err != nil {
+				return planUsageError(err)
 			}
 			report := plancompare.Compare(before, after)
 			write := plancompare.WriteText

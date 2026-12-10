@@ -134,6 +134,3 @@ require (
 
 // Use local go-gemara when developing (same as privateer-sdk); replace is not transitive
 // replace github.com/gemaraproj/go-gemara => ../../gemaraproj/go-gemara
-
-// Preview SDK plan support in privateerproj/privateer-sdk#469 until it ships in a release.
-replace github.com/privateerproj/privateer-sdk v1.36.0 => github.com/ojasshelke46/privateer-sdk v1.35.1-0.20261210163001-fe5b32d4d0d7
