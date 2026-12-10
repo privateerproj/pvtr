@@ -13,10 +13,11 @@ PLATFORM=""
 
 usage() {
     cat <<EOF
-Usage: install.sh [-p install_dir] [-v version] [-y] [-h]
+Usage: install.sh [-p install_dir] [-v version] [-a] [-y] [-h]
 
   -p  Install directory (default: $DEFAULT_INSTALL_DIR)
   -v  Release to install, e.g. v0.22.0 (default: $DEFAULT_VERSION)
+  -a  Verify release build provenance attestation with gh
   -y  Add the install directory to PATH in your shell config without prompting
   -h  Show this help
 
@@ -111,6 +112,7 @@ sha256() {
 
 # Fail before downloading rather than part-way through.
 ensure_prerequisites() {
+    local verify_attestation="${1:-false}"
     local tool
     for tool in curl tar awk; do
         command -v "$tool" > /dev/null 2>&1 || fail "$tool is required but was not found."
@@ -118,6 +120,41 @@ ensure_prerequisites() {
 
     command -v sha256sum > /dev/null 2>&1 || command -v shasum > /dev/null 2>&1 \
         || fail "Neither sha256sum nor shasum is available; cannot verify the download."
+
+    if [[ "$verify_attestation" == true ]]; then
+        command -v gh > /dev/null 2>&1 \
+            || fail "gh is required for attestation verification (-a) but was not found."
+        gh auth status > /dev/null 2>&1 \
+            || fail "gh is not authenticated; run 'gh auth login' before using -a."
+    fi
+}
+
+check_attestation_version() {
+    local version="${1#v}"
+    local major minor patch
+
+    IFS='.' read -r major minor patch <<< "${version%%-*}"
+    if [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ && "$patch" =~ ^[0-9]+$ ]]; then
+        if (( major == 0 && (minor < 23 || (minor == 23 && patch < 2)) )); then
+            fail "Attestation verification (-a) is only supported for v0.23.2 and later; got v${version}."
+        fi
+    fi
+}
+
+resolve_release_tag() {
+    local version="$1"
+    if [[ "$version" == "latest" ]]; then
+        gh api "repos/${REPO}/releases/latest" --jq '.tag_name' \
+            || fail "Failed to resolve latest release tag for ${REPO}."
+    else
+        [[ "$version" == v* ]] && printf '%s\n' "$version" || printf 'v%s\n' "$version"
+    fi
+}
+
+resolve_tag_commit() {
+    local tag="$1"
+    gh api "repos/${REPO}/commits/${tag}" --jq '.sha' \
+        || fail "Failed to resolve commit SHA for tag ${tag}."
 }
 
 # Fail before downloading rather than after, so `-p /usr/local/bin` (which needs
@@ -162,7 +199,7 @@ fetch_first_asset() {
 }
 
 download_release() {
-    local install_dir="$1" platform="$2" base_url="$3" version="$4"
+    local install_dir="$1" platform="$2" base_url="$3" version="$4" verify_attestation="${5:-false}" source_digest="${6:-}"
     local archive checksums expected actual
     local -a checksum_names=("checksums.txt")
 
@@ -185,6 +222,17 @@ download_release() {
 
     checksums="$(fetch_first_asset "$base_url" "$tmp_dir/checksums.txt" "${checksum_names[@]}")" \
         || fail "Failed to download a checksums file from $base_url; refusing to install an unverified binary."
+
+    if [[ "$verify_attestation" == true ]]; then
+        [[ "$source_digest" =~ ^[0-9a-fA-F]{40}$ ]] \
+            || fail "Invalid or empty source digest '${source_digest}'; refusing to install."
+        gh attestation verify "$tmp_dir/checksums.txt" --repo "$REPO" \
+            --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml \
+            --source-digest "$source_digest" \
+            || fail "Attestation verification failed for $checksums; refusing to install."
+        echo "Attestation verified."
+    fi
+
     echo "Verifying against $checksums"
 
     expected="$(awk -v name="$archive" '$2 == name { print $1 }' "$tmp_dir/checksums.txt")"
@@ -329,13 +377,14 @@ update_path() {
 }
 
 main() {
-    local install_dir="$DEFAULT_INSTALL_DIR" assume_yes=false
+    local install_dir="$DEFAULT_INSTALL_DIR" assume_yes=false verify_attestation=false
     local version="${PVTR_VERSION:-$DEFAULT_VERSION}"
 
-    while getopts "p:v:yh" opt; do
+    while getopts "p:v:ayh" opt; do
         case "$opt" in
             p) install_dir="$OPTARG" ;;
             v) version="$OPTARG" ;;
+            a) verify_attestation=true ;;
             y) assume_yes=true ;;
             h)
                 usage
@@ -356,10 +405,25 @@ main() {
     fi
 
     install_dir="$(abspath "$install_dir")"
-    ensure_prerequisites
+    ensure_prerequisites "$verify_attestation"
     detect_platform
     ensure_writable_dir "$install_dir"
-    download_release "$install_dir" "$PLATFORM" "$(release_base_url "$version")" "$version"
+
+    local base_url source_digest=""
+    if [[ "$verify_attestation" == true ]]; then
+        if [[ "$version" != "latest" ]]; then
+            check_attestation_version "$version"
+        fi
+        local tag
+        tag="$(resolve_release_tag "$version")"
+        check_attestation_version "$tag"
+        source_digest="$(resolve_tag_commit "$tag")"
+        base_url="$(release_base_url "$tag")"
+    else
+        base_url="$(release_base_url "$version")"
+    fi
+
+    download_release "$install_dir" "$PLATFORM" "$base_url" "$version" "$verify_attestation" "$source_digest"
     update_path "$install_dir" "$assume_yes"
     echo "pvtr installation complete."
 }

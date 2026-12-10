@@ -45,6 +45,7 @@ installing. Pass flags after `--`:
 | --- | --- |
 | `-p <dir>` | Install to `<dir>` instead of `~/.privateer/bin` |
 | `-v <version>` | Install a specific release, e.g. `v0.22.0`, instead of the latest |
+| `-a` | Verify release build provenance attestation with `gh` (requires GitHub CLI) |
 | `-y` | Add the install directory to `PATH` without prompting |
 | `-h` | Print usage and exit |
 
@@ -71,6 +72,22 @@ git clone https://github.com/privateerproj/pvtr.git
 cd pvtr
 go mod tidy
 make build
+```
+
+#### Verifying a pvtr release
+
+Every `pvtr` release starting with `v0.23.2` includes a signed SLSA build provenance attestation covering `checksums.txt` and the release archives (earlier releases either lack attestations or were published under the previous repository name). You can verify it with the [GitHub CLI](https://cli.github.com/) (requires `gh auth login` first):
+
+```bash
+gh attestation verify checksums.txt --repo privateerproj/pvtr \
+  --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml \
+  --source-digest "$(gh api repos/privateerproj/pvtr/commits/<tag> --jq .sha)"
+```
+
+Or pass `-a` to `install.sh` to verify `checksums.txt` automatically before installing:
+
+```bash
+/bin/bash -c "$(curl -sSL https://raw.githubusercontent.com/privateerproj/pvtr/main/install.sh)" -- -a
 ```
 
 ### Step 3: Choose Your Plugins

@@ -92,7 +92,24 @@ EOF
 printf '%s  %s\n' "${MOCK_ACTUAL_CHECKSUM:-expected-checksum}" "$3"
 EOF
 
-    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum"
+    cat <<'EOF' > "$mock_bin/gh"
+#!/bin/bash
+printf '%s\n' "$*" >> "${MOCK_GH_LOG:-/dev/null}"
+if [[ "$1" == "auth" && "$2" == "status" ]]; then
+    exit "${MOCK_GH_AUTH_EXIT:-0}"
+fi
+if [[ "$1" == "api" && "$2" == *"/releases/latest" ]]; then
+    printf '%s\n' "${MOCK_GH_LATEST_TAG:-v0.23.2}"
+    exit 0
+fi
+if [[ "$1" == "api" && "$2" == *"/commits/"* ]]; then
+    printf '%s\n' "${MOCK_GH_COMMIT_SHA-0123456789abcdef0123456789abcdef01234567}"
+    exit 0
+fi
+exit "${MOCK_GH_EXIT:-0}"
+EOF
+
+    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum" "$mock_bin/gh"
 }
 
 fail() {
@@ -130,7 +147,7 @@ run_in_sandbox() {
         export HOME="$work_dir/home"
         export MOCK_UNAME_S MOCK_UNAME_M MOCK_ARCHIVE_NAME MOCK_CHECKSUMS_CONTENT
         export MOCK_CHECKSUMS_NAME MOCK_ACTUAL_CHECKSUM MOCK_FAIL_CHECKSUM_DOWNLOAD
-        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG SHELL PVTR_VERSION
+        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG MOCK_GH_EXIT MOCK_GH_AUTH_EXIT MOCK_GH_LATEST_TAG MOCK_GH_COMMIT_SHA MOCK_GH_LOG SHELL PVTR_VERSION
         bash -c 'source "$1"; snippet="$2"; shift 2; eval "$snippet"' \
             _ "$INSTALL_SCRIPT" "$snippet" "$@" < "${SANDBOX_STDIN:-/dev/null}"
     )
@@ -149,14 +166,115 @@ setup() {
     MOCK_TAR_FAIL=0
     MOCK_USE_REAL_TAR=0
     MOCK_ARCHIVE_FILE=""
+    MOCK_GH_EXIT=0
+    MOCK_GH_AUTH_EXIT=0
+    MOCK_GH_LATEST_TAG=v0.23.2
+    MOCK_GH_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567
     SHELL=/bin/bash
     PVTR_VERSION=""
     SANDBOX_STDIN=/dev/null
     work_dir="$(mktemp -d)"
     MOCK_URL_LOG="$work_dir/urls.txt"
+    MOCK_GH_LOG="$work_dir/gh.txt"
 }
 
-# --- platform detection ------------------------------------------------------
+# --- attestation verification ------------------------------------------------
+
+test_attestation_flag_verifies_and_installs() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin")"
+    assert_contains "$output" "Attestation verified."
+    [[ -x "$work_dir/bin/pvtr" ]] || fail "expected binary to be installed"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "attestation verify"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--repo privateerproj/pvtr"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--source-digest 0123456789abcdef0123456789abcdef01234567"
+    assert_contains "$(cat "$MOCK_URL_LOG")" "/releases/download/v0.23.2/"
+}
+
+test_attestation_flag_fails_when_gh_verify_fails() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_EXIT=1
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when gh attestation verify fails"
+    fi
+    assert_contains "$output" "Attestation verification failed"
+    [[ ! -e "$work_dir/bin/pvtr" ]] || fail "binary should not be installed when attestation fails"
+}
+
+test_attestation_flag_requires_gh() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local restricted_bin="$work_dir/restricted-bin"
+    mkdir -p "$restricted_bin"
+    make_mock_commands "$restricted_bin"
+    rm -f "$restricted_bin/gh"
+    local tool
+    for tool in bash awk mkdir mktemp cp chmod mv rm grep cat basename dirname uname; do
+        ln -sf "$(command -v "$tool")" "$restricted_bin/$tool" 2>/dev/null || true
+    done
+
+    local output
+    if output="$(PATH="$restricted_bin" HOME="$work_dir/home" \
+        bash -c 'source "$1"; main -a -p "$2"' _ "$INSTALL_SCRIPT" "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when gh is missing"
+    fi
+    assert_contains "$output" "gh is required for attestation verification (-a)"
+}
+
+test_default_does_not_run_gh_attestation() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    run_in_sandbox "$work_dir" 'main -p "$1"' "$work_dir/bin" > /dev/null
+    [[ ! -s "$MOCK_GH_LOG" ]] || fail "gh should not be called without -a"
+    [[ -x "$work_dir/bin/pvtr" ]] || fail "expected binary to be installed"
+}
+
+test_attestation_flag_requires_gh_auth() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_AUTH_EXIT=1
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when gh is not authenticated"
+    fi
+    assert_contains "$output" "gh is not authenticated"
+    [[ ! -s "$MOCK_URL_LOG" ]] || fail "should not download anything when gh is not authenticated"
+}
+
+test_attestation_flag_rejects_older_version() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -v v0.23.1 -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a -v v0.23.1 to fail"
+    fi
+    assert_contains "$output" "only supported for v0.23.2 and later"
+    [[ ! -s "$MOCK_URL_LOG" ]] || fail "should not download anything for unsupported version"
+}
+
+test_attestation_flag_fails_on_empty_source_digest() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_COMMIT_SHA=""
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when source_digest is empty"
+    fi
+    assert_contains "$output" "Invalid or empty source digest"
+    [[ ! -e "$work_dir/bin/pvtr" ]] || fail "binary should not be installed when source_digest is empty"
+}
 
 test_detects_linux_arm64_from_aarch64() {
     local work_dir; setup
@@ -926,5 +1044,12 @@ test_rejects_unexpected_arguments
 test_rejects_unknown_flag
 test_runs_when_piped_to_bash
 test_source_does_not_install
+test_attestation_flag_verifies_and_installs
+test_attestation_flag_fails_when_gh_verify_fails
+test_attestation_flag_requires_gh
+test_attestation_flag_requires_gh_auth
+test_attestation_flag_rejects_older_version
+test_attestation_flag_fails_on_empty_source_digest
+test_default_does_not_run_gh_attestation
 
 echo "All install.sh tests passed."
