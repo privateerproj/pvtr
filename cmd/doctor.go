@@ -339,9 +339,10 @@ func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorC
 	case failed > 0:
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%d of %s failed verification", failed, binaries(len(results)))
-		// Each finding carries verify's own fix for its entry, which differs
-		// between grc.store and local installs and for refused entries.
-		check.Fix = "follow the fix in each finding above"
+		// Most findings carry verify's own fix, which differs between grc.store
+		// and local installs. Some, such as an unsigned or unreadable binary or
+		// a symlink out of binaries-path, carry none, so give a fallback.
+		check.Fix = doctorVerifyFix
 	case unrecorded > 0:
 		check.Status = doctorWarn
 		check.Detail = fmt.Sprintf("%d of %s installed without a recorded digest", unrecorded, binaries(len(results)))
@@ -352,6 +353,9 @@ func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorC
 	}
 	return check
 }
+
+const doctorVerifyFix = "follow the fix in each finding above; where there is none, reinstall the plugin, " +
+	"or turn off require-signed-plugins to run an unsigned local install"
 
 // binaries counts installed binaries in words: "1 binary", "3 binaries".
 func binaries(n int) string {

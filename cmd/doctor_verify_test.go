@@ -131,6 +131,9 @@ func TestDoctorCheckPluginBinaries(t *testing.T) {
 		check := checkPluginBinaries(t, binDir)
 		expectDoctorCheck(t, check, doctorFail, "1 of 1 binary failed verification")
 		expectDoctorFinding(t, check, "acme/a@1.0.0: error")
+		if !strings.Contains(check.Fix, "reinstall the plugin") {
+			t.Errorf("expected a fallback fix, got %q", check.Fix)
+		}
 	})
 
 	t.Run("local install points at its local reinstall", func(t *testing.T) {
@@ -146,7 +149,7 @@ func TestDoctorCheckPluginBinaries(t *testing.T) {
 				t.Errorf("a local install's finding suggests pvtr install: %q", f)
 			}
 		}
-		if check.Fix != "follow the fix in each finding above" {
+		if check.Fix != doctorVerifyFix {
 			t.Errorf("unexpected fix %q", check.Fix)
 		}
 	})
