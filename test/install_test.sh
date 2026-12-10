@@ -86,7 +86,13 @@ EOF
 printf '%s  %s\n' "${MOCK_ACTUAL_CHECKSUM:-expected-checksum}" "$1"
 EOF
 
-    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum"
+    cat <<'EOF' > "$mock_bin/shasum"
+#!/bin/bash
+[[ "${1:-}" == "-a" && "${2:-}" == "256" ]] || exit 2
+printf '%s  %s\n' "${MOCK_ACTUAL_CHECKSUM:-expected-checksum}" "$3"
+EOF
+
+    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum"
 }
 
 fail() {
@@ -242,6 +248,21 @@ test_prerequisites_pass_on_a_normal_system() {
 
     run_in_sandbox "$work_dir" 'ensure_prerequisites' \
         || fail "expected ensure_prerequisites to pass on this machine"
+}
+
+test_falls_back_to_shasum_when_sha256sum_missing() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" \
+        'command() { [[ "$2" == sha256sum ]] && return 1; builtin command "$@"; }
+         shasum() { echo "SHASUM_USED:$*" >&2; command shasum "$@"; }
+         main -p "$1" -y' "$work_dir/install" 2>&1)" \
+        || fail "expected install to fall back to shasum -a 256" "$output"
+    assert_contains "$output" "SHASUM_USED:-a 256"
+    assert_contains "$output" "Checksum verified."
+    [[ -f "$work_dir/install/pvtr" ]] || fail "expected pvtr to be installed via shasum fallback"
 }
 
 # Missing tools must be reported before anything is fetched.
@@ -592,6 +613,36 @@ test_prompt_accepts_yes() {
     assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/install:\$PATH\""
 }
 
+test_prompt_declines_on_no() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf 'n\n' > "$work_dir/reply"
+    SANDBOX_STDIN="$work_dir/reply"
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'is_interactive() { return 0; }; update_path "$1" false' \
+        "$work_dir/install" 2>&1)"
+    assert_contains "$output" "add $work_dir/install to your PATH"
+    [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not edit shell config when user replies n"
+}
+
+test_prompt_declines_on_empty_enter() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    mkdir -p "$work_dir/home"
+    printf '\n' > "$work_dir/reply"
+    SANDBOX_STDIN="$work_dir/reply"
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'is_interactive() { return 0; }; update_path "$1" false' \
+        "$work_dir/install" 2>&1)"
+    assert_contains "$output" "add $work_dir/install to your PATH"
+    [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not edit shell config on default empty Enter"
+}
+
 # Ctrl-D makes `read` return non-zero, which under `set -e` would otherwise
 # abort the script after the binary is already installed.
 test_eof_at_prompt_declines_without_aborting() {
@@ -828,6 +879,7 @@ test_unsupported_platform_aborts_main
 test_requires_a_checksum_tool
 test_requires_curl
 test_prerequisites_pass_on_a_normal_system
+test_falls_back_to_shasum_when_sha256sum_missing
 test_missing_tool_aborts_before_download
 test_installs_when_checksum_matches
 test_falls_back_to_legacy_archive_name
@@ -853,6 +905,8 @@ test_install_dir_is_normalized
 test_path_is_not_modified_without_consent
 test_path_is_modified_with_consent
 test_prompt_accepts_yes
+test_prompt_declines_on_no
+test_prompt_declines_on_empty_enter
 test_eof_at_prompt_declines_without_aborting
 test_bash_on_macos_uses_bash_profile
 test_bash_on_linux_uses_bashrc
