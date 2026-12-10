@@ -270,7 +270,7 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 		check.Fix = "pvtr cannot find any installed plugin until it parses; restore it from a backup, or move it aside and reinstall your plugins"
 		return check
 	}
-	plugins := installedPlugins(manifest)
+	plugins := installedPlugins(binDir, manifest)
 	if len(plugins) == 0 {
 		check.Status = doctorWarn
 		check.Detail = "no plugins installed"

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -78,19 +79,27 @@ type envConfig struct {
 	Status string `json:"status"`
 }
 
-// pluginInfo is one installed plugin as recorded in the manifest.
+// pluginInfo is one plugin recorded in the manifest. Missing is true when the
+// entry names a binaryPath that is not a file on disk. It is omitted from JSON
+// when false so existing consumers see the same object they do today.
 type pluginInfo struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	Missing bool   `json:"missing,omitempty"`
 }
 
 // String formats the plugin as "name@version", or just "name" when the
-// manifest entry has no version.
+// manifest entry has no version. A missing binary keeps that name and adds
+// " (missing)", the same parenthetical style as the config status.
 func (p pluginInfo) String() string {
-	if p.Version == "" {
-		return p.Name
+	s := p.Name
+	if p.Version != "" {
+		s += "@" + p.Version
 	}
-	return p.Name + "@" + p.Version
+	if p.Missing {
+		s += " (missing)"
+	}
+	return s
 }
 
 // collectEnvInfo gathers the details `pvtr env` reports, independent of how
@@ -195,26 +204,50 @@ func discoverPlugins(logger interface{ Error(string, ...interface{}) }, pluginsD
 		logger.Error("error reading plugin manifest", "dir", pluginsDir, "error", err)
 		return []pluginInfo{}
 	}
-	return installedPlugins(plugins)
+	return installedPlugins(pluginsDir, plugins)
 }
 
 // installedPlugins turns manifest entries into the list `pvtr env` reports:
 // entries without a name are skipped, and the rest are de-duplicated and
-// sorted by name then version. It returns an empty, non-nil slice when there
-// are none.
-func installedPlugins(plugins []manifestPlugin) []pluginInfo {
-	seen := make(map[pluginInfo]bool)
-	out := []pluginInfo{}
+// sorted by name then version. A binaryPath that is not a file under
+// pluginsDir is reported missing. An entry that records no binaryPath is left
+// unchanged, because older manifests omit it and there is nothing to stat.
+// When the same name and version appear twice, a copy whose file is on disk
+// wins. It returns an empty, non-nil slice when there are none.
+func installedPlugins(pluginsDir string, plugins []manifestPlugin) []pluginInfo {
+	type id struct{ name, version string }
+	type accumulated struct {
+		info  pluginInfo
+		found bool
+	}
+	seen := make(map[id]accumulated)
 	for _, p := range plugins {
 		if p.Name == "" {
 			continue
 		}
-		info := pluginInfo{Name: p.Name, Version: p.Version}
-		if seen[info] {
-			continue
+		key := id{p.Name, p.Version}
+		got, ok := seen[key]
+		if !ok {
+			got.info = pluginInfo{Name: p.Name, Version: p.Version}
 		}
-		seen[info] = true
-		out = append(out, info)
+		// A recorded path that is not a file marks the plugin missing. A
+		// duplicate whose file is on disk wins, and stays won if a later
+		// duplicate is missing.
+		if p.BinaryPath != "" {
+			exists, absent := binaryState(pluginsDir, p.BinaryPath)
+			switch {
+			case exists:
+				got.info.Missing = false
+				got.found = true
+			case absent && !got.found:
+				got.info.Missing = true
+			}
+		}
+		seen[key] = got
+	}
+	out := make([]pluginInfo, 0, len(seen))
+	for _, got := range seen {
+		out = append(out, got.info)
 	}
 	// Sort on the (name, version) pair, not the joined "name@version": '-' and
 	// other characters sort before '@', so the joined form would put
@@ -227,6 +260,34 @@ func installedPlugins(plugins []manifestPlugin) []pluginInfo {
 		return out[i].Version < out[j].Version
 	})
 	return out
+}
+
+// binaryState reports whether binaryPath is a regular file. A relative path is
+// resolved under pluginsDir, which is how the SDK records binaryPath. An
+// absolute path is used as itself: on Windows, filepath.Join does not drop the
+// directory when the next element has a drive letter, so joining would stat a
+// path that cannot exist.
+//
+// exists is true only for a regular file. absent is true when that path is not
+// a file: it does not exist, a parent path is a file, or something other than
+// a file is there. Any other stat error (for example permission denied) is
+// neither, so the plugin is not called missing.
+func binaryState(pluginsDir, binaryPath string) (exists, absent bool) {
+	path := binaryPath
+	if !filepath.IsAbs(binaryPath) {
+		path = filepath.Join(pluginsDir, binaryPath)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return false, true
+		}
+		return false, false
+	}
+	if info.Mode().IsRegular() {
+		return true, false
+	}
+	return false, true
 }
 
 // loadManifestPlugins reads the manifest, accepting both the current map
