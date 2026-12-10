@@ -142,6 +142,10 @@ func TestPreformatted(t *testing.T) {
 		"$ pvtr run":                  true,
 		"pvtr install acme/plugin":    true,
 		"\tsource <(pvtr completion)": true,
+		"pvtr run\npvtr list":         true,
+		// A wrapped sentence that puts "pvtr" at the start of a later line
+		// is still prose, as in pvtr doctor's help.
+		"A warning does not stop\npvtr from working.": false,
 	}
 	for in, want := range cases {
 		if got := preformatted(in); got != want {
