@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 )
@@ -72,6 +75,7 @@ func (c *CLI) addDoctorCmd() {
   config           the checks of pvtr config validate, on the config pvtr run would use
   binaries-path    the plugins directory exists and is writable
   plugins          the installed plugins pvtr env lists, from plugins.json
+  plugin-binaries  each installed binary matches the digest recorded at install
   write-directory  the results directory can be created and written to
   hub              grc.store answers, for pvtr install and list --installable
 
@@ -131,6 +135,7 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 		doctorCheckConfig(),
 		doctorCheckBinariesPath(binDir),
 		doctorCheckPlugins(binDir, manifest, manifestErr),
+		doctorCheckPluginBinaries(manifest, manifestErr),
 		doctorCheckWriteDirectory(),
 	}
 	if offline {
@@ -280,6 +285,83 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 	check.Status = doctorOK
 	check.Detail = fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
 	return check
+}
+
+// doctorCheckPluginBinaries re-checks every installed binary against the
+// digest plugins.json recorded at install, using the SDK's verify, which is
+// the check pvtr run applies just before it starts a plugin. A modified,
+// missing or refused binary fails, since pvtr run would refuse it too; an
+// entry with no recorded digest only warns, since there is nothing to check it
+// against. It only reads.
+func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorCheck {
+	check := doctorCheck{Name: "plugin-binaries"}
+	if loadErr != nil {
+		check.Status = doctorSkip
+		check.Detail = "skipped (plugins.json does not parse)"
+		return check
+	}
+	if len(manifest) == 0 {
+		check.Status = doctorSkip
+		check.Detail = "skipped (no plugins installed)"
+		return check
+	}
+
+	var out bytes.Buffer
+	err := command.VerifyInstalledPlugins(&out, command.VerifyOptions{JSON: true})
+	if err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("cannot check the installed binaries: %v", err)
+		return check
+	}
+	var results []command.VerifyResult
+	if jerr := json.Unmarshal(out.Bytes(), &results); jerr != nil {
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("cannot read the verify report: %v", jerr)
+		return check
+	}
+
+	var failed, unrecorded int
+	for _, r := range results {
+		switch {
+		case r.Failed():
+			failed++
+			check.Findings = append(check.Findings, doctorVerifyFinding(r))
+		case r.Status == command.VerifyStatusUnrecorded:
+			unrecorded++
+			check.Findings = append(check.Findings, doctorVerifyFinding(r))
+		}
+	}
+	switch {
+	case failed > 0:
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("%d of %s failed verification", failed, binaries(len(results)))
+		check.Fix = "pvtr run refuses these; reinstall each with pvtr install <namespace>/<plugin_id>@<version>"
+	case unrecorded > 0:
+		check.Status = doctorWarn
+		check.Detail = fmt.Sprintf("%d of %s installed without a recorded digest", unrecorded, binaries(len(results)))
+		check.Fix = "reinstall them with this pvtr so their digests are recorded and checked"
+	default:
+		check.Status = doctorOK
+		check.Detail = binaries(len(results)) + " checked, all match plugins.json"
+	}
+	return check
+}
+
+// binaries counts installed binaries in words: "1 binary", "3 binaries".
+func binaries(n int) string {
+	if n == 1 {
+		return "1 binary"
+	}
+	return fmt.Sprintf("%d binaries", n)
+}
+
+// doctorVerifyFinding describes one verify result that is not a clean match.
+func doctorVerifyFinding(r command.VerifyResult) string {
+	line := fmt.Sprintf("%s@%s: %s", r.Name, r.Version, r.Status)
+	if r.Message != "" {
+		line += ": " + r.Message
+	}
+	return line
 }
 
 // doctorCheckWriteDirectory checks pvtr run can write its results: the directory
