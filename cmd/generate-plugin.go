@@ -17,7 +17,7 @@ var generatePluginFn = func(c *CLI) int {
 func (c *CLI) addGenPluginCmd() {
 	genPluginCmd := &cobra.Command{
 		Use:   "generate-plugin",
-		Args:  badUsageArgs(cobra.NoArgs),
+		Args:  cobra.NoArgs,
 		Short: "Generate a new plugin",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c.logger.Trace("generate-plugin called")

@@ -19,7 +19,7 @@ func (c *CLI) addEnvCmd() {
 	envCmd := &cobra.Command{
 		Use:     "env",
 		Aliases: []string{"info"},
-		Args:    badUsageArgs(cobra.NoArgs),
+		Args:    cobra.NoArgs,
 		Short:   "Display runtime environment details.",
 		Long: `Display the binary path, config location, plugins directory, installed plugins, version, and build information.
 

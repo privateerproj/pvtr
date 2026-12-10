@@ -25,7 +25,7 @@ func (c *CLI) addRunCmd() {
 		Short: "Run plugins that have been specified in the config.",
 		Long: `
 When everything is battoned down, it is time to run forth.`,
-		Args: badUsageArgs(cobra.NoArgs),
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c.logger.Trace("run called")
 			exitCode := runFn(cmd.Context(), c)

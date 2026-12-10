@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/privateerproj/privateer-sdk/command"
+	"github.com/privateerproj/privateer-sdk/command/harness"
 )
 
 func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
@@ -333,6 +335,13 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			wantUsageOut:   true,
 		},
 		{
+			name:           "unexpected positional argument on generate-plugin maps to BadUsage",
+			args:           []string{"generate-plugin", "unexpected-arg"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "unexpected-arg" for "pvtr generate-plugin"`,
+			wantUsageOut:   true,
+		},
+		{
 			name:           "unexpected positional argument on env maps to BadUsage",
 			args:           []string{"env", "unexpected-arg"},
 			wantCode:       int(command.BadUsage),
@@ -345,6 +354,189 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			wantCode:       int(command.BadUsage),
 			wantErrContain: `unknown command "unexpected-arg" for "pvtr version"`,
 			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on doctor maps to BadUsage",
+			args:           []string{"doctor", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr doctor"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "too many positional arguments on init maps to BadUsage",
+			args:           []string{"init", "a.yml", "b.yml"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "accepts at most 1 arg(s), received 2",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on config validate maps to BadUsage",
+			args:           []string{"config", "validate", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr config validate"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on config parent maps to BadUsage",
+			args:           []string{"config", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr config"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "too many positional arguments on install maps to BadUsage",
+			args:           []string{"install", "a", "b"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "accepts at most 1 arg(s), received 2",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "missing positional argument on benchmark maps to BadUsage",
+			args:           []string{"benchmark"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "accepts 1 arg(s), received 0",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "too many positional arguments on benchmark maps to BadUsage",
+			args:           []string{"benchmark", "a", "b"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "accepts 1 arg(s), received 2",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on list maps to BadUsage",
+			args:           []string{"list", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr list"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on login maps to BadUsage",
+			args:           []string{"login", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr login"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on logout maps to BadUsage",
+			args:           []string{"logout", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr logout"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on publish maps to BadUsage",
+			args:           []string{"publish", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr publish"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown root command maps to BadUsage",
+			args:           []string{"foo"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "foo" for "pvtr"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown root command preserves typo suggestions",
+			args:           []string{"doctr"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "Did you mean this?",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "mutually exclusive flag group on list maps to BadUsage",
+			args:           []string{"list", "--all", "--installed"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "were all set",
+			wantUsageOut:   true,
+		},
+		{
+			name: "missing required flag maps to BadUsage",
+			args: []string{"reqcmd"},
+			addCmd: func() *cobra.Command {
+				cmd := &cobra.Command{
+					Use: "reqcmd",
+					RunE: func(_ *cobra.Command, _ []string) error {
+						return nil
+					},
+				}
+				cmd.Flags().String("target", "", "required flag")
+				_ = cmd.MarkFlagRequired("target")
+				return cmd
+			}(),
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `required flag(s) "target" not set`,
+			wantUsageOut:   true,
+		},
+		{
+			name: "SDK ExitCodeError BadUsage propagates code and respects Usage",
+			args: []string{"sdk-bad-usage"},
+			addCmd: &cobra.Command{
+				Use: "sdk-bad-usage",
+				RunE: func(_ *cobra.Command, _ []string) error {
+					return &harness.ExitCodeError{
+						Code: int(command.BadUsage),
+						Err:  errors.New("sdk bad usage"),
+					}
+				},
+			},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "sdk bad usage",
+			wantUsageOut:   true,
+		},
+		{
+			name: "SDK ExitCodeError with SilenceUsage suppresses usage",
+			args: []string{"sdk-bad-usage-silent"},
+			addCmd: &cobra.Command{
+				Use:          "sdk-bad-usage-silent",
+				SilenceUsage: true,
+				RunE: func(_ *cobra.Command, _ []string) error {
+					return &harness.ExitCodeError{
+						Code: int(command.BadUsage),
+						Err:  errors.New("sdk silent bad usage"),
+					}
+				},
+			},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "sdk silent bad usage",
+			wantUsageOut:   false,
+		},
+		{
+			name: "SDK ExitCodeError InternalError propagates code 3",
+			args: []string{"sdk-internal"},
+			addCmd: &cobra.Command{
+				Use:          "sdk-internal",
+				SilenceUsage: true,
+				RunE: func(_ *cobra.Command, _ []string) error {
+					return &harness.ExitCodeError{
+						Code: int(command.InternalError),
+						Err:  errors.New("sdk internal failure"),
+					}
+				},
+			},
+			wantCode:       int(command.InternalError),
+			wantErrContain: "sdk internal failure",
+			wantUsageOut:   false,
+		},
+		{
+			name: "wrapped SDK ExitCodeError propagates code 3",
+			args: []string{"sdk-wrapped"},
+			addCmd: &cobra.Command{
+				Use:          "sdk-wrapped",
+				SilenceUsage: true,
+				RunE: func(_ *cobra.Command, _ []string) error {
+					return fmt.Errorf("outer context: %w", &harness.ExitCodeError{
+						Code: int(command.InternalError),
+						Err:  errors.New("wrapped sdk failure"),
+					})
+				},
+			},
+			wantCode:       int(command.InternalError),
+			wantErrContain: "wrapped sdk failure",
+			wantUsageOut:   false,
 		},
 		{
 			name: "generic non-typed execution error exits 1",
@@ -461,6 +653,80 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
 		}
 	})
+
+	t.Run("bare root command displays help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Available Commands:") {
+			t.Errorf("expected help output on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("config parent command displays help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{"config"})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Usage:") {
+			t.Errorf("expected help output on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
+}
+
+func TestBadUsageArgs_PreservesSDKExitCodeError(t *testing.T) {
+	sdkErr := &harness.ExitCodeError{
+		Code: int(command.InternalError),
+		Err:  errors.New("sdk validator internal failure"),
+	}
+	wrapped := badUsageArgs(func(_ *cobra.Command, _ []string) error {
+		return sdkErr
+	})
+
+	err := wrapped(&cobra.Command{Use: "dummy"}, nil)
+	if !errors.Is(err, sdkErr) {
+		t.Fatalf("expected original error to be preserved, got %v", err)
+	}
+	var exitErr *exitCodeError
+	if errors.As(err, &exitErr) {
+		t.Errorf("expected SDK ExitCodeError not to be re-wrapped as exitCodeError, got %+v", exitErr)
+	}
+	if code := harness.ExitCode(err); code != int(command.InternalError) {
+		t.Errorf("harness.ExitCode(err) = %d, want %d", code, int(command.InternalError))
+	}
 }
 
 func TestCLI_ReuseDoesNotLeakSilenceFlags(t *testing.T) {

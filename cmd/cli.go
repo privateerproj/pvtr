@@ -71,6 +71,7 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	c.addLoginCmds()
 	c.addBenchmarkCmd()
 	c.addDoctorCmd()
+	wrapCommandArgs(c.rootCmd)
 
 	return c
 }
@@ -89,28 +90,55 @@ func (c *CLI) execute() int {
 		return int(command.TestPass)
 	}
 
-	// Match only pvtr's own exitCodeError, not wrapped foreign errors
-	// such as *exec.ExitError that also implement ExitCode() int.
+	// Match only pvtr's exitCodeError, the SDK's harness.ExitCodeError, or
+	// Cobra command/flag validation failures—not foreign errors such as
+	// *exec.ExitError that also implement ExitCode() int.
 	var exitErr *exitCodeError
-	isExitCodeError := errors.As(err, &exitErr)
+	var sdkExitErr *harness.ExitCodeError
+	var code int
+	var silent, printUsage bool
+
+	switch {
+	case errors.As(err, &exitErr):
+		code = exitErr.ExitCode()
+		silent = exitErr.isSilent()
+		printUsage = code == int(command.BadUsage) && !silent
+	case errors.As(err, &sdkExitErr):
+		code = harness.ExitCode(err)
+		printUsage = code == int(command.BadUsage) && (executedCmd == nil || !executedCmd.SilenceUsage)
+	case isRootLookupError(executedCmd, c.rootCmd) || isCobraFlagValidationError(executedCmd, err):
+		code = int(command.BadUsage)
+		printUsage = true
+	default:
+		code = int(command.TestFail)
+	}
 
 	// Root silences Cobra's automatic printing for NewCLI so execute() owns the
 	// output policy centrally without mutating per-command Silence* flags.
-	if c.rootCmd.SilenceErrors && (!isExitCodeError || !exitErr.isSilent()) {
+	if c.rootCmd.SilenceErrors && !silent {
 		target := executedCmd
 		if target == nil {
 			target = c.rootCmd
 		}
 		target.PrintErrln(target.ErrPrefix(), err.Error())
-		if isExitCodeError && exitErr.ExitCode() == int(command.BadUsage) {
+		if printUsage {
 			target.Println(target.UsageString())
 		}
 	}
 
-	if isExitCodeError {
-		return exitErr.ExitCode()
+	return code
+}
+
+// wrapCommandArgs wraps every registered subcommand's existing Args validator
+// with badUsageArgs so positional-argument errors across both pvtr and SDK
+// commands exit with command.BadUsage.
+func wrapCommandArgs(cmd *cobra.Command) {
+	for _, sub := range cmd.Commands() {
+		if sub.Args != nil {
+			sub.Args = badUsageArgs(sub.Args)
+		}
+		wrapCommandArgs(sub)
 	}
-	return int(command.TestFail)
 }
 
 // badUsageArgs wraps a Cobra positional argument validator so any validation
@@ -118,10 +146,36 @@ func (c *CLI) execute() int {
 func badUsageArgs(fn cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := fn(cmd, args); err != nil {
+			var sdkErr *harness.ExitCodeError
+			if errors.As(err, &sdkErr) {
+				return err
+			}
 			return newBadUsageError(err)
 		}
 		return nil
 	}
+}
+
+// isRootLookupError reports whether err came from Cobra failing to match a
+// subcommand on the non-runnable root command (e.g. `pvtr foo`).
+func isRootLookupError(executedCmd, rootCmd *cobra.Command) bool {
+	return executedCmd == rootCmd && !rootCmd.Runnable()
+}
+
+// isCobraFlagValidationError reports whether err came from Cobra's
+// required-flag or flag-group validation (e.g. `pvtr list --all --installed`),
+// which runs after PersistentPreRun without invoking FlagErrorFunc.
+func isCobraFlagValidationError(cmd *cobra.Command, err error) bool {
+	if cmd == nil || err == nil {
+		return false
+	}
+	if vErr := cmd.ValidateRequiredFlags(); vErr != nil && err.Error() == vErr.Error() {
+		return true
+	}
+	if vErr := cmd.ValidateFlagGroups(); vErr != nil && err.Error() == vErr.Error() {
+		return true
+	}
+	return false
 }
 
 // setupCloseHandler creates a signal listener on a new goroutine which will notify
