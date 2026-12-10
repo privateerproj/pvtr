@@ -36,6 +36,10 @@ const defaultHubURL = "https://hub.grc.store"
 // doctorHubTimeout bounds the hub reachability check.
 const doctorHubTimeout = 10 * time.Second
 
+// errWriteAccessNotChecked is what canCreateIn returns on a platform where it
+// cannot tell, without writing, whether a directory accepts new files.
+var errWriteAccessNotChecked = errors.New("write access not checked on this platform")
+
 // doctorHTTPClient is the client the hub check uses; tests replace it.
 var doctorHTTPClient = &http.Client{Timeout: doctorHubTimeout}
 
@@ -73,6 +77,9 @@ func (c *CLI) addDoctorCmd() {
   plugins          the installed plugins pvtr env lists, from plugins.json
   write-directory  the results directory can be created and written to
   hub              grc.store answers, for pvtr install and list --installable
+
+On Windows, whether a directory accepts writes cannot be told without
+writing, so binaries-path and write-directory say it was not checked.
 
 Nothing is installed or changed. A warning is worth fixing but does not stop
 pvtr from working, such as having no config yet. Exits with status 1 when any
@@ -237,7 +244,13 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 		check.Fix = "move the file aside, or point --binaries-path at a directory"
 		return check
 	}
-	if err := canCreateIn(binDir); err != nil {
+	err = canCreateIn(binDir)
+	switch {
+	case errors.Is(err, errWriteAccessNotChecked):
+		check.Status = doctorOK
+		check.Detail = binDir + " (write access not checked on this platform)"
+		return check
+	case err != nil:
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%s is not writable: %v", binDir, err)
 		check.Fix = "pvtr install writes plugins here; fix its permissions or choose another --binaries-path"
@@ -307,17 +320,20 @@ func doctorCheckWriteDirectory() doctorCheck {
 		}
 		existing = parent
 	}
-	if err := canCreateIn(existing); err != nil {
+	err := canCreateIn(existing)
+	if err != nil && !errors.Is(err, errWriteAccessNotChecked) {
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("results go to %s, but %s is not writable: %v", dir, existing, err)
 		check.Fix = "fix its permissions, or set write-directory (-w) to a writable directory"
 		return check
 	}
 	check.Status = doctorOK
-	if existing == dir {
-		check.Detail = dir
-	} else {
-		check.Detail = dir + " (created on the first run)"
+	check.Detail = dir
+	if existing != dir {
+		check.Detail += " (created on the first run)"
+	}
+	if err != nil {
+		check.Detail += " (write access not checked on this platform)"
 	}
 	return check
 }

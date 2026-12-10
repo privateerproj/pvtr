@@ -2,21 +2,12 @@
 
 package cmd
 
-import (
-	"errors"
-	"os"
-)
-
-// canCreateIn reports whether dir looks writable without writing to it. On
-// Windows that is only the read-only attribute; ACLs are not checked, so a
-// directory that passes may still refuse a write.
-func canCreateIn(dir string) error {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	if info.Mode().Perm()&0o200 == 0 {
-		return errors.New("the directory is read-only")
-	}
-	return nil
+// canCreateIn cannot tell on Windows whether dir accepts new files without
+// writing to it. The read-only attribute is no guide: Windows ignores it on
+// directories, and Explorer sets it on customized folders such as Documents
+// and Desktop, which accept writes. Access is decided by ACLs, which only a
+// write would test, and doctor writes nothing. So it reports
+// errWriteAccessNotChecked, and the checks say so instead of failing.
+func canCreateIn(string) error {
+	return errWriteAccessNotChecked
 }
