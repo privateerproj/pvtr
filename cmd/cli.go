@@ -55,6 +55,7 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	_ = viper.BindPFlag("binaries-path", c.rootCmd.PersistentFlags().Lookup("binaries-path"))
 
 	c.addRunCmd()
+	c.addPlanCmd()
 	c.addEnvCmd()
 	c.addInitCmd()
 	c.addVersionCmd()
@@ -79,13 +80,13 @@ func (c *CLI) Execute() {
 
 func (c *CLI) execute() int {
 	if err := c.rootCmd.Execute(); err != nil {
-		// Match only pvtr's own internalError, not wrapped foreign errors
-		// such as *exec.ExitError that also implement ExitCode() int.
+		// Honor typed CLI and SDK harness errors. A wrapped subprocess
+		// exit error uses the generic command failure code.
 		var ie *internalError
 		if errors.As(err, &ie) {
 			return ie.ExitCode()
 		}
-		return int(command.TestFail)
+		return harness.ExitCode(err)
 	}
 	return int(command.TestPass)
 }

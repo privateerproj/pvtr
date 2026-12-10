@@ -1,0 +1,31 @@
+title: Plan fixture policy
+metadata:
+  id: plan-policy
+  type: ControlCatalog
+  gemara-version: v1.0.0
+  description: A catalog with distinct applicability levels and a missing step.
+  author:
+    id: pvtr-tests
+    name: pvtr tests
+    type: Human
+controls:
+  - id: REVIEW
+    title: Default branch reviews
+    objective: Protect changes to the default branch.
+    assessment-requirements:
+      - id: REVIEW.1
+        text: The default branch requires one review.
+        applicability: [pilot]
+      - id: REVIEW.2
+        text: The default branch requires two reviews.
+        applicability: [production]
+  - id: LOG
+    title: Audit logging
+    objective: Retain a record of changes.
+    assessment-requirements:
+      - id: LOG.1
+        text: Record changes to the repository.
+        applicability: [pilot, production]
+      - id: LOG.2
+        text: Review audit events periodically.
+        applicability: [production]

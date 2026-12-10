@@ -128,6 +128,9 @@ pvtr init --plugin openssf/github-repo --catalog osps-baseline --applicability m
 
 Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a plugin that is not installed, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step.
 
+Use [`pvtr plan` and `pvtr plan compare`](docs/plan.md) to preview what an
+assessment would evaluate and compare that scope against a saved baseline.
+
 ### Step 6: Run and Read the Results
 
 ```bash
