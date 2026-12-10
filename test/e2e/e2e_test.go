@@ -400,18 +400,22 @@ func TestLocalPlugin(t *testing.T) {
 		}
 	})
 
-	// Last, because it removes the installed binary.
+	// Last, because it removes the installed binary. pvtr checks the binary
+	// before starting it, so a missing one is a setup problem (BadUsage) with a
+	// reinstall hint, not an RPC failure.
 	t.Run("run fails when the installed binary is gone", func(t *testing.T) {
 		if err := os.Remove(filepath.Join(e.bin, "local", exe(pluginName))); err != nil {
 			t.Fatal(err)
 		}
 		cfg := e.config(t, "json", target{name: "myTarget", vars: map[string]string{"outcome": "pass"}})
 		r := e.pvtr(t, "run", "-c", cfg)
-		if r.code != internalError {
-			t.Fatalf("want exit %d:\n%s", internalError, r)
+		if r.code != badUsage {
+			t.Fatalf("want exit %d:\n%s", badUsage, r)
 		}
-		if !strings.Contains(r.stderr, "internal error while initializing mytarget RPC client") {
-			t.Errorf("stderr does not explain the missing binary:\n%s", r)
+		for _, want := range []string{"refusing to run mytarget", "binary is missing", "reinstall it"} {
+			if !strings.Contains(r.stderr, want) {
+				t.Errorf("stderr does not explain the missing binary (want %q):\n%s", want, r)
+			}
 		}
 	})
 }
@@ -543,9 +547,17 @@ func pinModules(t *testing.T, e *env, dir string) {
 // unreachable hub.
 func (e *env) pvtr(t *testing.T, args ...string) result {
 	t.Helper()
-	cmd := exec.Command(e.binary, append([]string{"--hub-url", unreachableHub, "--binaries-path", e.bin}, args...)...)
+	return e.run(t, nil, append([]string{"--hub-url", unreachableHub}, args...)...)
+}
+
+// run runs pvtr in the sandbox with args as given, so the test decides where
+// the hub URL comes from, and with extraEnv (NAME=value entries) added to the
+// sandbox's environment.
+func (e *env) run(t *testing.T, extraEnv []string, args ...string) result {
+	t.Helper()
+	cmd := exec.Command(e.binary, append([]string{"--binaries-path", e.bin}, args...)...)
 	cmd.Dir = e.work
-	cmd.Env = e.environ
+	cmd.Env = append(slices.Clone(e.environ), extraEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
