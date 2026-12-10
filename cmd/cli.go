@@ -65,6 +65,7 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	c.addPublishCmd()
 	c.addLoginCmds()
 	c.addBenchmarkCmd()
+	c.addDoctorCmd()
 
 	return c
 }
