@@ -224,6 +224,8 @@ download_release() {
         || fail "Failed to download a checksums file from $base_url; refusing to install an unverified binary."
 
     if [[ "$verify_attestation" == true ]]; then
+        [[ "$source_digest" =~ ^[0-9a-fA-F]{40}$ ]] \
+            || fail "Invalid or empty source digest '${source_digest}'; refusing to install."
         gh attestation verify "$tmp_dir/checksums.txt" --repo "$REPO" \
             --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml \
             --source-digest "$source_digest" \

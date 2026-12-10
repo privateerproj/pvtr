@@ -103,7 +103,7 @@ if [[ "$1" == "api" && "$2" == *"/releases/latest" ]]; then
     exit 0
 fi
 if [[ "$1" == "api" && "$2" == *"/commits/"* ]]; then
-    printf '%s\n' "${MOCK_GH_COMMIT_SHA:-abc123def456}"
+    printf '%s\n' "${MOCK_GH_COMMIT_SHA-0123456789abcdef0123456789abcdef01234567}"
     exit 0
 fi
 exit "${MOCK_GH_EXIT:-0}"
@@ -169,7 +169,7 @@ setup() {
     MOCK_GH_EXIT=0
     MOCK_GH_AUTH_EXIT=0
     MOCK_GH_LATEST_TAG=v0.23.2
-    MOCK_GH_COMMIT_SHA=abc123def456
+    MOCK_GH_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567
     SHELL=/bin/bash
     PVTR_VERSION=""
     SANDBOX_STDIN=/dev/null
@@ -191,7 +191,7 @@ test_attestation_flag_verifies_and_installs() {
     assert_contains "$(cat "$MOCK_GH_LOG")" "attestation verify"
     assert_contains "$(cat "$MOCK_GH_LOG")" "--repo privateerproj/pvtr"
     assert_contains "$(cat "$MOCK_GH_LOG")" "--signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml"
-    assert_contains "$(cat "$MOCK_GH_LOG")" "--source-digest abc123def456"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--source-digest 0123456789abcdef0123456789abcdef01234567"
     assert_contains "$(cat "$MOCK_URL_LOG")" "/releases/download/v0.23.2/"
 }
 
@@ -261,6 +261,19 @@ test_attestation_flag_rejects_older_version() {
     fi
     assert_contains "$output" "only supported for v0.23.2 and later"
     [[ ! -s "$MOCK_URL_LOG" ]] || fail "should not download anything for unsupported version"
+}
+
+test_attestation_flag_fails_on_empty_source_digest() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_COMMIT_SHA=""
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when source_digest is empty"
+    fi
+    assert_contains "$output" "Invalid or empty source digest"
+    [[ ! -e "$work_dir/bin/pvtr" ]] || fail "binary should not be installed when source_digest is empty"
 }
 
 test_detects_linux_arm64_from_aarch64() {
@@ -1036,6 +1049,7 @@ test_attestation_flag_fails_when_gh_verify_fails
 test_attestation_flag_requires_gh
 test_attestation_flag_requires_gh_auth
 test_attestation_flag_rejects_older_version
+test_attestation_flag_fails_on_empty_source_digest
 test_default_does_not_run_gh_attestation
 
 echo "All install.sh tests passed."
