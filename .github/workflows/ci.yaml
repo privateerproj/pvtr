@@ -111,6 +111,49 @@ jobs:
           args: release --snapshot --clean --skip=publish,sign,announce
       - name: Verify Snapshot Artifacts
         run: |
+          echo "Quality Gate: checking test coverage is above threshold ..."
+          echo "Threshold             : $TESTCOVERAGE_THRESHOLD %"
+          totalCoverage=$(go tool cover -func=coverage.out | grep total | grep -Eo '[0-9]+\.[0-9]+')
+          echo "Current test coverage : $totalCoverage %"
+          if (( $(echo "$totalCoverage $TESTCOVERAGE_THRESHOLD" | awk '{print ($1 > $2)}') )); then
+              echo "OK"
+          else
+              echo "Current test coverage is below threshold. Please add more unit tests or adjust threshold to a lower value."
+              echo "Failed"
+              exit 1
+          fi
+
+  container-smoke:
+    name: Container Smoke Test
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # Clone the repository
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build container image
+        run: |
+          docker build -t pvtr:smoke .
+      - name: Verify image runs as non-root user
+        run: |
+          UID_CHECK=$(docker run --rm pvtr:smoke id -u)
+          echo "Container runtime UID: $UID_CHECK"
+          if [ "$UID_CHECK" = "0" ]; then
+            echo "Error: Container unexpectedly ran as root (UID 0)"
+            exit 1
+          fi
+          test "$UID_CHECK" = "10001"
+      - name: Verify CLI execution in container
+        run: |
+          docker run --rm pvtr:smoke pvtr --help
+          docker run --rm pvtr:smoke pvtr version
+          docker run --rm pvtr:smoke sh -c 'mkdir -p ~/.privateer/bin evaluation_results && pvtr env && test ! -w /usr/local/bin/pvtr'
           test -f dist/checksums.txt
           test -f dist/pvtr_Darwin_all.tar.gz
           test -f dist/pvtr_Linux_x86_64.tar.gz
