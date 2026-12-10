@@ -10,10 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -342,19 +342,24 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	check := doctorCheck{Name: "hub"}
 	ctx, cancel := context.WithTimeout(ctx, doctorHubTimeout)
 	defer cancel()
-	shown := displayHubURL(hubURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
-	if err != nil {
+	shown, ok := displayHubURL(hubURL)
+	var req *http.Request
+	var err error
+	if ok {
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
+	}
+	if !ok || err != nil {
+		// The URL is not echoed: it can carry a password or token, and
+		// whatever fails to parse cannot be reliably redacted.
 		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("%s is not a valid hub URL", shown)
+		check.Detail = "the hub URL is not a valid http or https URL"
 		check.Fix = "check --hub-url, hub-url in your config file, or PVTR_HUB_URL"
 		return check
 	}
 	resp, err := doctorHTTPClient.Do(req)
 	if err != nil {
 		check.Status = doctorWarn
-		// The client's error names the URL with any password already stripped.
-		check.Detail = fmt.Sprintf("cannot reach %s: %v", shown, err)
+		check.Detail = fmt.Sprintf("cannot reach %s: %s", shown, doctorErrorText(err))
 		check.Fix = "pvtr install needs the hub; check your network or proxy, or the hub URL (--hub-url, config hub-url, PVTR_HUB_URL). Installed plugins still run"
 		return check
 	}
@@ -374,14 +379,41 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	return check
 }
 
-// displayHubURL is the hub URL as doctor prints it: with any password in it
-// redacted, so it stays out of CI logs, or quoted when it does not parse.
-func displayHubURL(hubURL string) string {
+// displayHubURL is the hub URL as doctor prints it: only its scheme and host.
+// The rest can hold a credential (a user name, password, or query token), and
+// the URL can come from a config.yml in the current directory, so nothing
+// else of it reaches the output or CI logs. ok is false when the URL does not
+// parse as an http or https URL with a host; doctor then prints none of it.
+func displayHubURL(hubURL string) (shown string, ok bool) {
 	u, err := url.Parse(hubURL)
-	if err != nil {
-		return strconv.Quote(hubURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", false
 	}
-	return u.Redacted()
+	return printableText(u.Scheme + "://" + u.Host), true
+}
+
+// doctorErrorText is err as doctor prints it. A *url.Error is unwrapped,
+// since it repeats the request URL with any user name or query token in it,
+// and runes that are not printable are dropped, since the rest can quote what
+// a server sent, such as the names in a TLS certificate, which could carry
+// terminal escape sequences.
+func doctorErrorText(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+	return printableText(err.Error())
+}
+
+// printableText drops every rune unicode.IsPrint rejects, such as escape and
+// other control characters.
+func printableText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, s)
 }
 
 // writeDoctorReport prints one aligned line per check, with the fix under

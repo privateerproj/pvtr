@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -358,14 +359,19 @@ func TestDoctorCheckHub(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	expectDoctorCheck(t, doctorCheckHub(context.Background(), srv.URL+"/ok"), doctorOK, srv.URL+"/ok")
+	// Only the scheme and host are shown; a path can hold a token.
+	ok := doctorCheckHub(context.Background(), srv.URL+"/ok")
+	expectDoctorCheck(t, ok, doctorOK, srv.URL)
+	if ok.Detail != srv.URL {
+		t.Errorf("detail = %q, want only %q", ok.Detail, srv.URL)
+	}
 	expectDoctorCheck(t, doctorCheckHub(context.Background(), srv.URL+"/down"), doctorWarn, "answered 502 Bad Gateway")
 	unreachable := doctorCheckHub(context.Background(), "http://127.0.0.1:1")
 	expectDoctorCheck(t, unreachable, doctorWarn, "cannot reach http://127.0.0.1:1")
 	if !strings.Contains(unreachable.Fix, "Installed plugins still run") {
 		t.Errorf("unexpected fix %q", unreachable.Fix)
 	}
-	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://bad host"), doctorFail, "is not a valid hub URL")
+	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://bad host"), doctorFail, "the hub URL is not a valid http or https URL")
 }
 
 // A hub's reason phrase is never printed, so a hostile hub cannot put escape
@@ -394,15 +400,80 @@ func TestDoctorCheckHub_PrintsOnlySafeText(t *testing.T) {
 	if strings.ContainsAny(check.Detail, "\x1b\x07") || strings.Contains(check.Detail, "gone") {
 		t.Errorf("the hub's reason phrase reached the output: %q", check.Detail)
 	}
-	if strings.Contains(check.Detail, "s3cret") || !strings.Contains(check.Detail, "ci-user:xxxxx@") {
-		t.Errorf("expected the password redacted, got %q", check.Detail)
+	if strings.Contains(check.Detail, "s3cret") || strings.Contains(check.Detail, "ci-user") {
+		t.Errorf("the credentials reached the output: %q", check.Detail)
+	}
+	if want := "http://" + ln.Addr().String() + " answered"; !strings.HasPrefix(check.Detail, want) {
+		t.Errorf("expected only the scheme and host, got %q", check.Detail)
 	}
 
 	unreachable := doctorCheckHub(context.Background(), "http://ci-user:s3cret@127.0.0.1:1")
-	if strings.Contains(unreachable.Detail, "s3cret") {
-		t.Errorf("the password reached the unreachable detail: %q", unreachable.Detail)
+	if strings.Contains(unreachable.Detail, "s3cret") || strings.Contains(unreachable.Detail, "ci-user") {
+		t.Errorf("the credentials reached the unreachable detail: %q", unreachable.Detail)
 	}
 }
+
+// TestDoctorCheckHub_NeverPrintsCredentials covers each place a hub URL can
+// carry a secret, and a URL that does not parse, which cannot be redacted and
+// so must not be printed at all.
+func TestDoctorCheckHub_NeverPrintsCredentials(t *testing.T) {
+	failing := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("connection refused")
+	})}
+	orig := doctorHTTPClient
+	doctorHTTPClient = failing
+	t.Cleanup(func() { doctorHTTPClient = orig })
+
+	cases := []struct {
+		name, hubURL, secret, wantDetail string
+	}{
+		{"password", "https://ci-user:s3cret@hub.example", "s3cret", "cannot reach https://hub.example: "},
+		{"user name token", "https://ghp_tokenvalue@hub.example", "ghp_tokenvalue", "cannot reach https://hub.example: "},
+		{"query token", "https://hub.example/api?token=s3cret", "s3cret", "cannot reach https://hub.example: "},
+		{"path", "https://hub.example/t/s3cret", "s3cret", "cannot reach https://hub.example: "},
+		{"unparseable with password", "http://ci-user:s3cret@bad host", "s3cret", "the hub URL is not a valid http or https URL"},
+		{"control character", "https://ci-user:s3cret@hub.example\x7f", "s3cret", "the hub URL is not a valid http or https URL"},
+		{"no scheme", "ci-user:s3cret@hub.example", "s3cret", "the hub URL is not a valid http or https URL"},
+		{"other scheme", "ftp://ci-user:s3cret@hub.example", "s3cret", "the hub URL is not a valid http or https URL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			check := doctorCheckHub(context.Background(), tc.hubURL)
+			for _, text := range []string{check.Detail, check.Fix} {
+				if strings.Contains(text, tc.secret) {
+					t.Errorf("the secret reached the output: %q", text)
+				}
+			}
+			if !strings.HasPrefix(check.Detail, tc.wantDetail) {
+				t.Errorf("detail = %q, want prefix %q", check.Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
+// TestDoctorCheckHub_DropsEscapesFromErrors checks a client error that quotes
+// what a server sent, such as a certificate's names, cannot put terminal
+// escape sequences in the output.
+func TestDoctorCheckHub_DropsEscapesFromErrors(t *testing.T) {
+	orig := doctorHTTPClient
+	doctorHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("x509: certificate is valid for \x1b]0;pwned\x07\x1b[2Jevil.example, not hub.example")
+	})}
+	t.Cleanup(func() { doctorHTTPClient = orig })
+
+	check := doctorCheckHub(context.Background(), "https://hub.example")
+	expectDoctorCheck(t, check, doctorWarn, "cannot reach https://hub.example: x509: certificate is valid for")
+	if strings.ContainsAny(check.Detail, "\x1b\x07") {
+		t.Errorf("escape bytes reached the output: %q", check.Detail)
+	}
+	if !strings.Contains(check.Detail, "evil.example, not hub.example") {
+		t.Errorf("expected the printable part of the error kept, got %q", check.Detail)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestDoctorHubURL(t *testing.T) {
 	// NewCLI binds hub-url to a flag with a default; start clean so an
