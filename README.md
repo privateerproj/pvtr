@@ -138,7 +138,7 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
-To accept a known finding for a limited time, see [waivers](docs/waivers.md).
+To share a run as a page, see [reports](docs/reports.md). To accept a known finding for a limited time, see [waivers](docs/waivers.md).
 
 ## Contributing
 

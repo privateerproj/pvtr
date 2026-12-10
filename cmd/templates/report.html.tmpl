@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>{{.Title}}</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --panel: #f6f8fa;
+    --text: #1f2328;
+    --muted: #59636e;
+    --border: #d1d9e0;
+    --failed: #b42318;
+    --unknown: #93370d;
+    --needs-review: #8a6100;
+    --not-run: #59636e;
+    --passed: #1a7f37;
+    --not-applicable: #6e7781;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --text: #e6edf3;
+      --muted: #9198a1;
+      --border: #30363d;
+      --failed: #ff7b72;
+      --unknown: #ffa657;
+      --needs-review: #e3b341;
+      --not-run: #9198a1;
+      --passed: #3fb950;
+      --not-applicable: #8b949e;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0 auto;
+    max-width: 70rem;
+    padding: 1.5rem;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  h1 { margin: 0 0 .25rem; font-size: 1.6rem; }
+  h2 { margin: 2rem 0 .5rem; font-size: 1.2rem; }
+  .muted { color: var(--muted); }
+  .failed { color: var(--failed); }
+  .unknown { color: var(--unknown); }
+  .needs-review { color: var(--needs-review); }
+  .not-run { color: var(--not-run); }
+  .passed { color: var(--passed); }
+  .not-applicable { color: var(--not-applicable); }
+  .badge {
+    display: inline-block;
+    padding: 0 .5rem;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    font-size: .8rem;
+    white-space: nowrap;
+  }
+  .totals { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; padding: 0; list-style: none; }
+  .totals li {
+    min-width: 8rem;
+    padding: .5rem .75rem;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .totals strong { display: block; font-size: 1.5rem; }
+  .filters {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .75rem;
+    padding: .75rem 0;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+  input, select {
+    padding: .35rem .5rem;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font: inherit;
+  }
+  input[type="search"] { flex: 1; min-width: 12rem; }
+  details {
+    margin: .4rem 0;
+    padding: .5rem .75rem;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  summary { cursor: pointer; }
+  table { width: 100%; margin-top: .5rem; border-collapse: collapse; font-size: .9rem; }
+  th, td { padding: .35rem .5rem; text-align: left; vertical-align: top; border-top: 1px solid var(--border); }
+  td { overflow-wrap: anywhere; }
+  .warning { padding: .5rem .75rem; border: 1px solid var(--failed); border-radius: 8px; color: var(--failed); }
+  @media print { .filters { display: none; } details { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{.Title}}</h1>
+  <p class="muted">Generated {{.Generated.Format "2006-01-02 15:04 MST"}} · Overall
+    <span class="badge {{class .Overall}}">{{.Overall}}</span></p>
+</header>
+
+<ul class="totals">
+{{- range .Totals}}
+  <li class="{{class .Result}}"><strong>{{.Count}}</strong>{{.Result}}</li>
+{{- end}}
+</ul>
+
+{{- if .Common}}
+<h2>Failing in more than one target</h2>
+<table>
+  <tr><th>Control</th><th>Targets</th></tr>
+  {{- range .Common}}
+  <tr><td>{{.Control}} <span class="muted">{{.Name}}</span></td><td>{{join .Targets ", "}}</td></tr>
+  {{- end}}
+</table>
+{{- end}}
+
+<div class="filters" role="search">
+  <input type="search" id="search" placeholder="Filter by control or message" aria-label="Filter by control or message">
+  <select id="result" aria-label="Filter by result">
+    <option value="">All results</option>
+    {{- range .Totals}}
+    <option value="{{class .Result}}">{{.Result}}</option>
+    {{- end}}
+  </select>
+  <select id="target" aria-label="Filter by target">
+    <option value="">All targets</option>
+    {{- range .Targets}}
+    <option value="{{.Name}}">{{.Name}}</option>
+    {{- end}}
+  </select>
+</div>
+
+<main>
+{{- range .Targets}}
+<section data-target="{{.Name}}">
+  <h2>{{.Name}} <span class="badge {{class .Overall}}">{{.Overall}}</span></h2>
+  <p class="muted">{{.Plugin}} {{.PluginVersion}} · results written {{.Written.Format "2006-01-02 15:04 MST"}}</p>
+  {{- if .Corrupted}}
+  <p class="warning">The run could not undo its changes to this target. Check it by hand.</p>
+  {{- end}}
+  {{- range .Controls}}
+  <details data-result="{{class .Result}}">
+    <summary>
+      <span class="badge {{class .Result}}">{{.Result}}</span>
+      <strong>{{.Control}}</strong> {{.Name}}
+      {{- if .Waived}} <span class="badge muted">{{.Waived}}: {{join .Waivers ", "}}</span>{{end}}
+    </summary>
+    <p>{{.Message}}</p>
+    {{- if .Assessments}}
+    <table>
+      <tr><th>Requirement</th><th>Result</th><th>Message</th><th>Recommendation</th></tr>
+      {{- range .Assessments}}
+      <tr><td>{{.Requirement}}</td><td class="{{class .Result}}">{{.Result}}</td><td>{{.Message}}</td><td>{{.Recommendation}}</td></tr>
+      {{- end}}
+    </table>
+    {{- end}}
+  </details>
+  {{- else}}
+  <p class="muted">Nothing to list.</p>
+  {{- end}}
+</section>
+{{- end}}
+</main>
+<p id="empty" class="muted" hidden>Nothing matches these filters.</p>
+
+<script>
+(function () {
+  var search = document.getElementById("search");
+  var result = document.getElementById("result");
+  var target = document.getElementById("target");
+  var empty = document.getElementById("empty");
+
+  function apply() {
+    var text = search.value.trim().toLowerCase();
+    var shown = 0;
+    document.querySelectorAll("section[data-target]").forEach(function (section) {
+      var wanted = !target.value || section.dataset.target === target.value;
+      var visible = 0;
+      section.querySelectorAll("details").forEach(function (item) {
+        var match = (!result.value || item.dataset.result === result.value) &&
+          (!text || item.textContent.toLowerCase().indexOf(text) !== -1);
+        item.hidden = !match;
+        if (match) { visible += 1; }
+      });
+      section.hidden = !wanted || ((text !== "" || result.value !== "") && visible === 0);
+      if (!section.hidden) { shown += 1; }
+    });
+    empty.hidden = shown > 0;
+  }
+
+  [search, result, target].forEach(function (control) {
+    control.addEventListener("input", apply);
+  });
+})();
+</script>
+</body>
+</html>
