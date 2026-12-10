@@ -55,13 +55,13 @@ results are. Use pvtr waiver check to fail a build.`,
 
 			format, err := reportFormat(format, output)
 			if err != nil {
-				return err
+				return newBadUsageError(err)
 			}
 			opts := reportOptions{title: title, now: waiverNow()}
 			for _, status := range statuses {
 				results, ok := reportStatuses[status]
 				if !ok {
-					return fmt.Errorf("invalid --status %q: use one of %s", status, strings.Join(slices.Sorted(maps.Keys(reportStatuses)), ", "))
+					return newUsageError("invalid --status %q: use one of %s", status, strings.Join(slices.Sorted(maps.Keys(reportStatuses)), ", "))
 				}
 				opts.only = append(opts.only, results...)
 			}

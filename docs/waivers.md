@@ -95,6 +95,7 @@ pvtr waiver check
 | 0 | Every finding is waived, or there are none |
 | 1 | A finding is unwaived, a waiver expired, or a target is corrupted |
 | 3 | The results or the waiver file could not be read |
+| 4 | A flag or argument is invalid |
 
 `check` reads `yaml`, `json` and `gemara` output. SARIF has no control results,
 so a SARIF-only run is an error rather than a pass.

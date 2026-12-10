@@ -168,7 +168,8 @@ func TestDiscoverPluginNames_ReadsManifest(t *testing.T) {
 	}}`)
 
 	result := discoverPluginNames(hclog.NewNullLogger(), tmpDir)
-	want := "local/myplugin@local, ossf/pvtr-github-repo-scanner@v0.2.0"
+	// github-repo is named in the manifest and was not written, so it is missing.
+	want := "local/myplugin@local, ossf/pvtr-github-repo-scanner@v0.2.0 (missing)"
 	if result != want {
 		t.Errorf("got %q, want %q", result, want)
 	}
@@ -445,7 +446,7 @@ func TestEnvCmd_OutputFailureReturnsError(t *testing.T) {
 			if strings.Contains(stderr.String(), "Usage:") {
 				t.Errorf("expected no usage help for an output failure, got:\n%s", stderr.String())
 			}
-			var ie *internalError
+			var ie *exitCodeError
 			if !errors.As(err, &ie) || ie.ExitCode() != int(command.InternalError) {
 				t.Errorf("expected InternalError exit code (%d), got err: %v", int(command.InternalError), err)
 			}
@@ -488,6 +489,15 @@ func TestEnvCmd_JSON(t *testing.T) {
 		"a/one@v1":{"name":"a/one","version":"v1","binaryPath":"a/one"}
 	}}`)
 	viper.Set("binaries-path", pluginsDir)
+	for _, rel := range []string{"a/one", "b/two"} {
+		full := filepath.Join(pluginsDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o755); err != nil {
+			t.Fatalf("write binary: %v", err)
+		}
+	}
 
 	_, got := runEnvJSON(t, "env", "--json")
 
@@ -730,4 +740,116 @@ func TestPluginInfo_String(t *testing.T) {
 	if got := (pluginInfo{Name: "a/one"}).String(); got != "a/one" {
 		t.Errorf("got %q, want %q", got, "a/one")
 	}
+	if got := (pluginInfo{Name: "a/one", Version: "v1", Missing: true}).String(); got != "a/one@v1 (missing)" {
+		t.Errorf("got %q, want %q", got, "a/one@v1 (missing)")
+	}
+}
+
+func TestDiscoverPlugins_MissingBinary(t *testing.T) {
+	t.Run("deleted file is still listed and marked missing", func(t *testing.T) {
+		dir := t.TempDir()
+		present := filepath.Join(dir, "one")
+		if err := os.WriteFile(present, []byte("x"), 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		writeManifest(t, dir, `{"plugins":{
+			"a/one@v1":{"name":"a/one","version":"v1","binaryPath":"one"},
+			"b/two@v2":{"name":"b/two","version":"v2","binaryPath":"two"}
+		}}`)
+
+		got := discoverPlugins(hclog.NewNullLogger(), dir)
+		want := []pluginInfo{
+			{Name: "a/one", Version: "v1"},
+			{Name: "b/two", Version: "v2", Missing: true},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("plugin %d: got %+v, want %+v", i, got[i], want[i])
+			}
+		}
+		if text := discoverPluginNames(hclog.NewNullLogger(), dir); text != "a/one@v1, b/two@v2 (missing)" {
+			t.Errorf("got %q", text)
+		}
+	})
+
+	t.Run("no binaryPath stays listed", func(t *testing.T) {
+		dir := t.TempDir()
+		writeManifest(t, dir, `{"plugins":[{"name":"a/one","version":"v1"}]}`)
+		got := discoverPlugins(hclog.NewNullLogger(), dir)
+		if len(got) != 1 || got[0].Missing {
+			t.Fatalf("got %+v, want one plugin that is not missing", got)
+		}
+	})
+
+	t.Run("directory is not the binary", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "one"), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		writeManifest(t, dir, `{"plugins":{"a/one@v1":{"name":"a/one","version":"v1","binaryPath":"one"}}}`)
+		got := discoverPlugins(hclog.NewNullLogger(), dir)
+		if len(got) != 1 || !got[0].Missing {
+			t.Fatalf("got %+v, want the directory marked missing", got)
+		}
+	})
+
+	t.Run("parent path is a file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "one"), []byte("x"), 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		writeManifest(t, dir, `{"plugins":{"a/one@v1":{"name":"a/one","version":"v1","binaryPath":"one/plugin"}}}`)
+		got := discoverPlugins(hclog.NewNullLogger(), dir)
+		if len(got) != 1 || !got[0].Missing {
+			t.Fatalf("got %+v, want a file-parent path marked missing", got)
+		}
+	})
+
+	t.Run("a path outside the plugins directory is missing", func(t *testing.T) {
+		dir := t.TempDir()
+		abs := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(abs, []byte("x"), 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		quoted, err := json.Marshal(abs)
+		if err != nil {
+			t.Fatalf("marshal path: %v", err)
+		}
+		writeManifest(t, dir, `{"plugins":{
+			"a/one@v1":{"name":"a/one","version":"v1","binaryPath":`+string(quoted)+`}
+		}}`)
+		got := discoverPlugins(hclog.NewNullLogger(), dir)
+		if len(got) != 1 || !got[0].Missing {
+			t.Fatalf("got %+v, want the absolute path marked missing even though the file exists", got)
+		}
+	})
+
+	t.Run("the last duplicate wins", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "one"), []byte("x"), 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		writeManifest(t, dir, `{"plugins":[
+			{"name":"a/one","version":"v1","binaryPath":"gone"},
+			{"name":"a/one","version":"v1","binaryPath":"one"},
+			{"name":"b/two","version":"v2","binaryPath":"one"},
+			{"name":"b/two","version":"v2","binaryPath":"gone"}
+		]}`)
+		got := discoverPlugins(hclog.NewNullLogger(), dir)
+		want := []pluginInfo{
+			{Name: "a/one", Version: "v1"},
+			{Name: "b/two", Version: "v2", Missing: true},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("plugin %d: got %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
 }

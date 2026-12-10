@@ -3,12 +3,13 @@ package cmd
 import (
 	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/privateerproj/privateer-sdk/command"
 )
 
 func sampleRuns() []targetRun {
@@ -199,11 +200,10 @@ func TestReportCommand(t *testing.T) {
 		t.Errorf("model = %+v", model)
 	}
 
-	var internal *internalError
-	if _, err := runPvtr(t, "report", t.TempDir()); !errors.As(err, &internal) {
+	if _, err := runPvtr(t, "report", t.TempDir()); exitCodeOf(err) != int(command.InternalError) {
 		t.Errorf("empty results: %v", err)
 	}
-	if _, err := runPvtr(t, "report", dir, "--waivers", filepath.Join(dir, "none.yml")); !errors.As(err, &internal) {
+	if _, err := runPvtr(t, "report", dir, "--waivers", filepath.Join(dir, "none.yml")); exitCodeOf(err) != int(command.InternalError) {
 		t.Errorf("missing waivers: %v", err)
 	}
 	if _, err := runPvtr(t, "report", dir, "--status", "bad"); err == nil || !strings.Contains(err.Error(), "invalid --status") {

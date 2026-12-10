@@ -78,5 +78,5 @@ Every value is escaped for its format: HTML is rendered with Go's
 `html/template`, Markdown control characters are escaped, and CSV cells that a
 spreadsheet would run as formulas are quoted.
 
-`pvtr report` exits 0 whatever the results are, and 3 when it cannot read the
+`pvtr report` exits 0 whatever the results are, 4 for an invalid flag, and 3 when it cannot read the
 results or the waiver file. To fail a build, use `pvtr waiver check`.
