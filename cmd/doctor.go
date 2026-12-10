@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 )
 
@@ -28,10 +29,6 @@ const (
 	doctorFail = "fail"
 	doctorSkip = "skip"
 )
-
-// defaultHubURL is the hub pvtr talks to when none of --hub-url, hub-url in
-// the config file, or PVTR_HUB_URL is set, as in the SDK.
-const defaultHubURL = "https://hub.grc.store"
 
 // doctorHubTimeout bounds the hub reachability check.
 const doctorHubTimeout = 10 * time.Second
@@ -139,7 +136,7 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 	if offline {
 		checks = append(checks, doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"})
 	} else {
-		checks = append(checks, doctorCheckHub(ctx, doctorHubURL()))
+		checks = append(checks, doctorCheckHub(ctx, harness.HubURL()))
 	}
 
 	report := doctorReport{Version: c.buildVersion, Checks: checks, Healthy: true}
@@ -336,19 +333,6 @@ func doctorCheckWriteDirectory() doctorCheck {
 		check.Detail += " (write access not checked on this platform)"
 	}
 	return check
-}
-
-// doctorHubURL resolves the hub the way the SDK does: --hub-url or hub-url in
-// the config file, then PVTR_HUB_URL, then grc.store.
-func doctorHubURL() string {
-	base := viper.GetString("hub-url")
-	if base == "" {
-		base = os.Getenv("PVTR_HUB_URL")
-	}
-	if base == "" {
-		base = defaultHubURL
-	}
-	return strings.TrimRight(base, "/")
 }
 
 // doctorCheckHub checks the hub answers its anonymous plugin listing, which pvtr
