@@ -265,7 +265,9 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 
 // doctorCheckPlugins lists the installed plugins the way pvtr env does, from
 // plugins.json in the plugins directory, and fails when that file does not
-// parse, since pvtr then finds no installed plugin at all.
+// parse, since pvtr then finds no installed plugin at all. A missing binary
+// stays in that list, marked the same way env marks it, and this check warns.
+// Whether the binary matches the digest recorded at install is plugin-binaries.
 func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error) doctorCheck {
 	check := doctorCheck{Name: "plugins"}
 	path := filepath.Join(binDir, pluginManifestFile)
@@ -275,15 +277,24 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 		check.Fix = "pvtr cannot find any installed plugin until it parses; restore it from a backup, or move it aside and reinstall your plugins"
 		return check
 	}
-	plugins := installedPlugins(manifest)
+	plugins := installedPlugins(binDir, manifest)
 	if len(plugins) == 0 {
 		check.Status = doctorWarn
 		check.Detail = "no plugins installed"
 		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>"
 		return check
 	}
+	list := fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
+	for _, p := range plugins {
+		if p.Missing {
+			check.Status = doctorWarn
+			check.Detail = list
+			check.Fix = "reinstall each missing plugin; plugin-binaries and pvtr verify report the same check"
+			return check
+		}
+	}
 	check.Status = doctorOK
-	check.Detail = fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
+	check.Detail = list
 	return check
 }
 

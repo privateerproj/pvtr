@@ -2,6 +2,12 @@
 
 Work with the pvtr config file.
 
+## Usage
+
+```text
+pvtr config [flags]
+```
+
 ## Commands
 
 - [pvtr config validate](pvtr_config_validate.md): Check the config file for problems before running it.

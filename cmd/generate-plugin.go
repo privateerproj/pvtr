@@ -1,8 +1,6 @@
 package cmd
 
 import (
-	"os"
-
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -21,12 +19,13 @@ func (c *CLI) addGenPluginCmd() {
 		Use:   "generate-plugin",
 		Args:  cobra.NoArgs,
 		Short: "Generate a new plugin",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			c.logger.Trace("generate-plugin called")
 			exitCode := generatePluginFn(c)
-			if exitCode != 0 {
-				os.Exit(exitCode)
+			if exitCode == 0 {
+				return nil
 			}
+			return newSilentExitError(exitCode)
 		},
 	}
 
