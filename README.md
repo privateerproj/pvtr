@@ -138,6 +138,8 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
+To list, add or change targets without editing the file, see [managing targets](docs/targets.md).
+
 ## Contributing
 
 We welcome contributions! See our [Contributing Guidelines](https://github.com/privateerproj/pvtr?tab=contributing-ov-file) for details.
