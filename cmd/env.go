@@ -195,6 +195,14 @@ func discoverPlugins(logger interface{ Error(string, ...interface{}) }, pluginsD
 		logger.Error("error reading plugin manifest", "dir", pluginsDir, "error", err)
 		return []pluginInfo{}
 	}
+	return installedPlugins(plugins)
+}
+
+// installedPlugins turns manifest entries into the list `pvtr env` reports:
+// entries without a name are skipped, and the rest are de-duplicated and
+// sorted by name then version. It returns an empty, non-nil slice when there
+// are none.
+func installedPlugins(plugins []manifestPlugin) []pluginInfo {
 	seen := make(map[pluginInfo]bool)
 	out := []pluginInfo{}
 	for _, p := range plugins {
