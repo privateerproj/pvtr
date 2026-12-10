@@ -33,6 +33,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 		"login",
 		"logout",
 		"benchmark",
+		"doctor",
 	}
 
 	registered := make(map[string]bool)

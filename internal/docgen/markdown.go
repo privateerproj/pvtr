@@ -217,14 +217,22 @@ func splitParagraphs(text string) []string {
 }
 
 // preformatted reports whether a help paragraph depends on its line breaks:
-// any indented line, or a line that starts like a list item, a shell prompt or
-// a pvtr invocation.
+// any indented line or list item, or a paragraph that opens like a shell
+// prompt or a pvtr invocation. Only the opening line is checked for those two,
+// because a wrapped sentence can carry "pvtr" to the start of a later line, as
+// in "...does not stop\npvtr from working".
 func preformatted(para string) bool {
-	for _, line := range strings.Split(para, "\n") {
+	lines := strings.Split(para, "\n")
+	for _, prefix := range []string{"$ ", "pvtr "} {
+		if strings.HasPrefix(lines[0], prefix) {
+			return true
+		}
+	}
+	for _, line := range lines {
 		if line != strings.TrimLeft(line, " \t") {
 			return true
 		}
-		for _, prefix := range []string{"- ", "* ", "$ ", "pvtr "} {
+		for _, prefix := range []string{"- ", "* "} {
 			if strings.HasPrefix(line, prefix) {
 				return true
 			}

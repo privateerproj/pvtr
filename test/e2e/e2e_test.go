@@ -368,18 +368,22 @@ func TestLocalPlugin(t *testing.T) {
 		}
 	})
 
-	// Last, because it removes the installed binary.
+	// Last, because it removes the installed binary. pvtr checks the binary
+	// before starting it, so a missing one is a setup problem (BadUsage) with a
+	// reinstall hint, not an RPC failure.
 	t.Run("run fails when the installed binary is gone", func(t *testing.T) {
 		if err := os.Remove(filepath.Join(e.bin, "local", exe(pluginName))); err != nil {
 			t.Fatal(err)
 		}
 		cfg := e.config(t, "json", target{name: "myTarget", vars: map[string]string{"outcome": "pass"}})
 		r := e.pvtr(t, "run", "-c", cfg)
-		if r.code != internalError {
-			t.Fatalf("want exit %d:\n%s", internalError, r)
+		if r.code != badUsage {
+			t.Fatalf("want exit %d:\n%s", badUsage, r)
 		}
-		if !strings.Contains(r.stderr, "internal error while initializing mytarget RPC client") {
-			t.Errorf("stderr does not explain the missing binary:\n%s", r)
+		for _, want := range []string{"refusing to run mytarget", "binary is missing", "reinstall it"} {
+			if !strings.Contains(r.stderr, want) {
+				t.Errorf("stderr does not explain the missing binary (want %q):\n%s", want, r)
+			}
 		}
 	})
 }
