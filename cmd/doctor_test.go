@@ -230,13 +230,16 @@ func TestDoctorCheckPlugins(t *testing.T) {
 		manifest, err := loadManifestPlugins(binDir)
 		expectDoctorCheck(t, doctorCheckPlugins(binDir, manifest, err), doctorFail, "cannot read")
 	})
-	t.Run("a missing binary is listed", func(t *testing.T) {
+	t.Run("a missing binary warns", func(t *testing.T) {
 		binDir := doctorEnv(t)
 		plugin := doctorGrcPlugin("acme/a", "1.0.0")
 		doctorInstall(t, binDir, []manifestPlugin{plugin}, plugin.BinaryPath)
 		manifest, err := loadManifestPlugins(binDir)
 		check := doctorCheckPlugins(binDir, manifest, err)
-		expectDoctorCheck(t, check, doctorOK, "acme/a@1.0.0 (missing)")
+		expectDoctorCheck(t, check, doctorWarn, "acme/a@1.0.0 (missing)")
+		if !strings.Contains(check.Fix, "reinstall") {
+			t.Errorf("fix %q", check.Fix)
+		}
 	})
 	t.Run("lists what pvtr env lists", func(t *testing.T) {
 		binDir := doctorEnv(t)

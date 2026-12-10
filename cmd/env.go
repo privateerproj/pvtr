@@ -249,10 +249,10 @@ func installedPlugins(pluginsDir string, plugins []manifestPlugin) []pluginInfo 
 }
 
 // binaryState reports whether binaryPath is a regular file under pluginsDir.
-// The SDK records binaryPath relative to that directory and always joins, and
-// it rejects a path that is not local (absolute, or containing ".."). Those
-// paths are absent here too, so env does not report a plugin present that
-// pvtr run cannot open.
+// The SDK records binaryPath relative to that directory and always joins.
+// pvtr verify rejects a path that is not local (absolute, or containing "..");
+// those paths are absent here too. pvtr run does a plain join, so a path such
+// as ../x can still open under run while env reports it missing.
 //
 // exists is true only for a regular file. absent is true when that path is not
 // a file: it is not local, it does not exist, a parent path is a file, or
