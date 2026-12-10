@@ -7,6 +7,7 @@ pvtr root command.
 - [pvtr benchmark](pvtr_benchmark.md): Time a plugin's payload retrieval and every step, and print a cost breakdown.
 - [pvtr completion](pvtr_completion.md): Generate the autocompletion script for the specified shell
 - [pvtr config](pvtr_config.md): Work with the pvtr config file.
+- [pvtr doctor](pvtr_doctor.md): Check that pvtr is set up to install and run plugins.
 - [pvtr env](pvtr_env.md): Display runtime environment details.
 - [pvtr generate-plugin](pvtr_generate-plugin.md): Generate a new plugin
 - [pvtr init](pvtr_init.md): Write a starter config file.
