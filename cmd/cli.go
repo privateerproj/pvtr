@@ -71,6 +71,9 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	c.addLoginCmds()
 	c.addBenchmarkCmd()
 	c.addDoctorCmd()
+	c.rootCmd.InitDefaultHelpCmd()
+	c.rootCmd.InitDefaultCompletionCmd()
+	wrapCompletionOutput(c.rootCmd)
 	wrapCommandArgs(c.rootCmd)
 
 	return c
@@ -106,7 +109,7 @@ func (c *CLI) execute() int {
 	case errors.As(err, &sdkExitErr):
 		code = harness.ExitCode(err)
 		printUsage = code == int(command.BadUsage) && (executedCmd == nil || !executedCmd.SilenceUsage)
-	case isRootLookupError(executedCmd, c.rootCmd) || isCobraFlagValidationError(executedCmd, err):
+	case isRootLookupError(executedCmd, c.rootCmd):
 		code = int(command.BadUsage)
 		printUsage = true
 	default:
@@ -129,15 +132,92 @@ func (c *CLI) execute() int {
 	return code
 }
 
-// wrapCommandArgs wraps every registered subcommand's existing Args validator
-// with badUsageArgs so positional-argument errors across both pvtr and SDK
-// commands exit with command.BadUsage.
+// wrapCompletionOutput rebinds Cobra's default completion shell subcommands
+// to resolve cmd.OutOrStdout() at execution time rather than keeping the
+// writer captured when InitDefaultCompletionCmd runs during NewCLI.
+func wrapCompletionOutput(root *cobra.Command) {
+	var compCmd *cobra.Command
+	for _, sub := range root.Commands() {
+		if sub.Name() == "completion" {
+			compCmd = sub
+			break
+		}
+	}
+	if compCmd == nil {
+		return
+	}
+
+	generators := map[string]func(*cobra.Command, bool) error{
+		"bash": func(c *cobra.Command, noDesc bool) error {
+			return c.Root().GenBashCompletionV2(c.OutOrStdout(), !noDesc)
+		},
+		"zsh": func(c *cobra.Command, noDesc bool) error {
+			if noDesc {
+				return c.Root().GenZshCompletionNoDesc(c.OutOrStdout())
+			}
+			return c.Root().GenZshCompletion(c.OutOrStdout())
+		},
+		"fish": func(c *cobra.Command, noDesc bool) error {
+			return c.Root().GenFishCompletion(c.OutOrStdout(), !noDesc)
+		},
+		"powershell": func(c *cobra.Command, noDesc bool) error {
+			if noDesc {
+				return c.Root().GenPowerShellCompletion(c.OutOrStdout())
+			}
+			return c.Root().GenPowerShellCompletionWithDesc(c.OutOrStdout())
+		},
+	}
+
+	for _, sub := range compCmd.Commands() {
+		gen, ok := generators[sub.Name()]
+		if !ok {
+			continue
+		}
+		sub.RunE = func(cmd *cobra.Command, _ []string) error {
+			noDesc, _ := cmd.Flags().GetBool("no-descriptions")
+			return gen(cmd, noDesc)
+		}
+	}
+}
+
+// wrapCommandArgs recursively wraps every registered subcommand's Args
+// validator with badUsageArgs and chains PreRunE validation on runnable
+// commands so required-flag and flag-group errors exit with command.BadUsage.
 func wrapCommandArgs(cmd *cobra.Command) {
 	for _, sub := range cmd.Commands() {
-		if sub.Args != nil {
-			sub.Args = badUsageArgs(sub.Args)
-		}
+		wrapCommandValidation(sub)
 		wrapCommandArgs(sub)
+	}
+}
+
+func wrapCommandValidation(cmd *cobra.Command) {
+	if cmd.Args != nil {
+		cmd.Args = badUsageArgs(cmd.Args)
+	}
+	if !cmd.Runnable() {
+		return
+	}
+
+	origPreRun := cmd.PreRun
+	origPreRunE := cmd.PreRunE
+	// Cobra ignores PreRun once PreRunE is set, so preserve PreRun inside PreRunE
+	// and clear it before attaching validation.
+	cmd.PreRun = nil
+	cmd.PreRunE = func(c *cobra.Command, args []string) error {
+		if origPreRunE != nil {
+			if err := origPreRunE(c, args); err != nil {
+				return err
+			}
+		} else if origPreRun != nil {
+			origPreRun(c, args)
+		}
+		if err := c.ValidateRequiredFlags(); err != nil {
+			return newBadUsageError(err)
+		}
+		if err := c.ValidateFlagGroups(); err != nil {
+			return newBadUsageError(err)
+		}
+		return nil
 	}
 }
 
@@ -160,22 +240,6 @@ func badUsageArgs(fn cobra.PositionalArgs) cobra.PositionalArgs {
 // subcommand on the non-runnable root command (e.g. `pvtr foo`).
 func isRootLookupError(executedCmd, rootCmd *cobra.Command) bool {
 	return executedCmd == rootCmd && !rootCmd.Runnable()
-}
-
-// isCobraFlagValidationError reports whether err came from Cobra's
-// required-flag or flag-group validation (e.g. `pvtr list --all --installed`),
-// which runs after PersistentPreRun without invoking FlagErrorFunc.
-func isCobraFlagValidationError(cmd *cobra.Command, err error) bool {
-	if cmd == nil || err == nil {
-		return false
-	}
-	if vErr := cmd.ValidateRequiredFlags(); vErr != nil && err.Error() == vErr.Error() {
-		return true
-	}
-	if vErr := cmd.ValidateFlagGroups(); vErr != nil && err.Error() == vErr.Error() {
-		return true
-	}
-	return false
 }
 
 // setupCloseHandler creates a signal listener on a new goroutine which will notify

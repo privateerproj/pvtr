@@ -36,6 +36,8 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 		"logout",
 		"benchmark",
 		"doctor",
+		"help",
+		"completion",
 	}
 
 	registered := make(map[string]bool)
@@ -433,6 +435,34 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			wantUsageOut:   true,
 		},
 		{
+			name:           "unexpected positional argument on completion bash maps to BadUsage",
+			args:           []string{"completion", "bash", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr completion bash"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on completion zsh maps to BadUsage",
+			args:           []string{"completion", "zsh", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr completion zsh"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on completion fish maps to BadUsage",
+			args:           []string{"completion", "fish", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr completion fish"`,
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unexpected positional argument on completion powershell maps to BadUsage",
+			args:           []string{"completion", "powershell", "extra"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: `unknown command "extra" for "pvtr completion powershell"`,
+			wantUsageOut:   true,
+		},
+		{
 			name:           "unknown root command maps to BadUsage",
 			args:           []string{"foo"},
 			wantCode:       int(command.BadUsage),
@@ -584,6 +614,7 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 			if tc.addCmd != nil {
 				c.rootCmd.AddCommand(tc.addCmd)
+				wrapCommandValidation(tc.addCmd)
 			}
 			c.rootCmd.SetOut(&outBuf)
 			c.rootCmd.SetErr(&errBuf)
@@ -703,6 +734,260 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 		}
 		if errBuf.Len() != 0 {
 			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("bare completion command displays help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{"completion"})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Available Commands:") {
+			t.Errorf("expected completion help on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
+
+	for _, shellCase := range []struct {
+		args        []string
+		wantContain string
+	}{
+		{args: []string{"completion", "bash"}, wantContain: "__start_pvtr"},
+		{args: []string{"completion", "bash", "--no-descriptions"}, wantContain: "__start_pvtr"},
+		{args: []string{"completion", "zsh"}, wantContain: "#compdef pvtr"},
+		{args: []string{"completion", "fish"}, wantContain: "complete -c pvtr"},
+		{args: []string{"completion", "powershell"}, wantContain: "Register-ArgumentCompleter"},
+	} {
+		t.Run("successful "+strings.Join(shellCase.args, " "), func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			var outBuf, errBuf bytes.Buffer
+			c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+			c.rootCmd.SetOut(&outBuf)
+			c.rootCmd.SetErr(&errBuf)
+			c.rootCmd.SetArgs(shellCase.args)
+
+			if got := c.execute(); got != int(command.TestPass) {
+				t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+			}
+			if !strings.Contains(outBuf.String(), shellCase.wantContain) {
+				t.Errorf("expected stdout to contain %q, got %q", shellCase.wantContain, outBuf.String())
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("expected empty stderr, got %q", errBuf.String())
+			}
+		})
+	}
+
+	t.Run("bare help command displays help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{"help"})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Available Commands:") {
+			t.Errorf("expected help output on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("help for existing subcommand displays subcommand help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{"help", "version"})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "pvtr version [flags]") {
+			t.Errorf("expected version help output on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
+}
+
+func TestWrapCommandValidation_PreservesPreRunHooksAndOrder(t *testing.T) {
+	setupCLI := func(t *testing.T, sub *cobra.Command) (*CLI, *bytes.Buffer, *bytes.Buffer) {
+		t.Helper()
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.AddCommand(sub)
+		wrapCommandValidation(sub)
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		return c, &outBuf, &errBuf
+	}
+
+	t.Run("preserves PreRun order and still validates required flags", func(t *testing.T) {
+		newWithPreRun := func(order *[]string) *cobra.Command {
+			cmd := &cobra.Command{
+				Use: "with-prerun",
+				PreRun: func(_ *cobra.Command, _ []string) {
+					*order = append(*order, "PreRun")
+				},
+				RunE: func(_ *cobra.Command, _ []string) error {
+					*order = append(*order, "RunE")
+					return nil
+				},
+			}
+			cmd.Flags().String("target", "", "required flag")
+			_ = cmd.MarkFlagRequired("target")
+			return cmd
+		}
+
+		var order []string
+		c, outBuf, errBuf := setupCLI(t, newWithPreRun(&order))
+		c.rootCmd.SetArgs([]string{"with-prerun", "--target", "ok"})
+		if code := c.execute(); code != int(command.TestPass) {
+			t.Fatalf("execute() = %d, want %d (out=%q err=%q)", code, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if strings.Join(order, ",") != "PreRun,RunE" {
+			t.Errorf("execution order = %v, want [PreRun RunE]", order)
+		}
+
+		order = nil
+		c2, outBuf2, errBuf2 := setupCLI(t, newWithPreRun(&order))
+		c2.rootCmd.SetArgs([]string{"with-prerun"})
+		if code := c2.execute(); code != int(command.BadUsage) {
+			t.Fatalf("missing flag execute() = %d, want %d (out=%q err=%q)", code, int(command.BadUsage), outBuf2.String(), errBuf2.String())
+		}
+		if strings.Join(order, ",") != "PreRun" {
+			t.Errorf("expected PreRun to run before ValidateRequiredFlags, got order %v", order)
+		}
+		if !strings.Contains(errBuf2.String(), `required flag(s) "target" not set`) {
+			t.Errorf("expected required flag error on stderr, got %q", errBuf2.String())
+		}
+		if !strings.Contains(outBuf2.String(), "Usage:") {
+			t.Errorf("expected usage output on stdout, got %q", outBuf2.String())
+		}
+	})
+
+	t.Run("preserves PreRunE order and propagates non-BadUsage errors", func(t *testing.T) {
+		var order []string
+		shouldFail := false
+		sub := &cobra.Command{
+			Use: "with-prerune",
+			PreRunE: func(_ *cobra.Command, _ []string) error {
+				order = append(order, "PreRunE")
+				if shouldFail {
+					return errors.New("hook failed")
+				}
+				return nil
+			},
+			RunE: func(_ *cobra.Command, _ []string) error {
+				order = append(order, "RunE")
+				return nil
+			},
+		}
+
+		c, outBuf, errBuf := setupCLI(t, sub)
+		c.rootCmd.SetArgs([]string{"with-prerune"})
+		if code := c.execute(); code != int(command.TestPass) {
+			t.Fatalf("success execute() = %d, want %d (out=%q err=%q)", code, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if strings.Join(order, ",") != "PreRunE,RunE" {
+			t.Errorf("execution order = %v, want [PreRunE RunE]", order)
+		}
+
+		order = nil
+		shouldFail = true
+		outBuf.Reset()
+		errBuf.Reset()
+		c.rootCmd.SetArgs([]string{"with-prerune"})
+		if code := c.execute(); code != int(command.TestFail) {
+			t.Fatalf("execute() = %d, want %d (out=%q err=%q)", code, int(command.TestFail), outBuf.String(), errBuf.String())
+		}
+		if strings.Join(order, ",") != "PreRunE" {
+			t.Errorf("execution order = %v, want [PreRunE]", order)
+		}
+		if !strings.Contains(errBuf.String(), "hook failed") {
+			t.Errorf("expected hook error on stderr, got %q", errBuf.String())
+		}
+		if strings.Contains(outBuf.String(), "Usage:") || strings.Contains(errBuf.String(), "Usage:") {
+			t.Errorf("expected no usage output for generic hook error, got out=%q err=%q", outBuf.String(), errBuf.String())
+		}
+	})
+
+	t.Run("propagates SDK ExitCodeError from PreRunE", func(t *testing.T) {
+		sub := &cobra.Command{
+			Use:          "with-prerune-sdk",
+			SilenceUsage: true,
+			PreRunE: func(_ *cobra.Command, _ []string) error {
+				return &harness.ExitCodeError{
+					Code: int(command.InternalError),
+					Err:  errors.New("sdk prerun failure"),
+				}
+			},
+			RunE: func(_ *cobra.Command, _ []string) error {
+				return nil
+			},
+		}
+
+		c, outBuf, errBuf := setupCLI(t, sub)
+		c.rootCmd.SetArgs([]string{"with-prerune-sdk"})
+		if code := c.execute(); code != int(command.InternalError) {
+			t.Fatalf("execute() = %d, want %d (out=%q err=%q)", code, int(command.InternalError), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "sdk prerun failure") {
+			t.Errorf("expected SDK PreRunE error on stderr, got %q", errBuf.String())
+		}
+		if strings.Contains(outBuf.String(), "Usage:") || strings.Contains(errBuf.String(), "Usage:") {
+			t.Errorf("expected no usage output when SilenceUsage is true, got out=%q err=%q", outBuf.String(), errBuf.String())
 		}
 	})
 }
