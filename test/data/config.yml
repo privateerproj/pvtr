@@ -2,14 +2,14 @@ loglevel: trace
 write-directory: evaluation_results
 write: true
 output: yaml
-services:
-  privateer:
+targets:
+  pvtr:
     plugin: openssf/github-repo
     policy:
       catalogs:
         - osps-baseline
       applicability:
-        - Maturity Level 1
+        - maturity-1
     vars:
       owner: privateerproj
       repo: pvtr
