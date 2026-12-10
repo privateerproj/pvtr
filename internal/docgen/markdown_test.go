@@ -1,0 +1,216 @@
+package docgen
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+// testTree is a small command tree with the shapes the renderer handles: a
+// group, a runnable leaf with flags and examples, a hidden command and an
+// alias.
+func testTree() *cobra.Command {
+	root := &cobra.Command{Use: "pvtr", Short: "Run checks"}
+	root.PersistentFlags().String("hub-url", "https://hub.example", "Hub `URL`")
+
+	cfg := &cobra.Command{Use: "config", Short: "Work with the config file"}
+	validate := &cobra.Command{
+		Use:     "validate [path]",
+		Short:   "Check the config | report problems",
+		Aliases: []string{"check"},
+		Long: "Check <namespace>/<plugin_id> entries, see https://docs.example/config.\n\n" +
+			"Steps:\n  pvtr config validate\n  pvtr run\n\n" +
+			"#### Linux:\n\nDone.",
+		Example: "  pvtr config validate\n  pvtr config validate ./config.yml",
+		Run:     func(*cobra.Command, []string) {},
+	}
+	validate.Flags().Bool("strict", false, "Fail on warnings")
+	hidden := &cobra.Command{Use: "secret", Hidden: true, Run: func(*cobra.Command, []string) {}}
+	cfg.AddCommand(validate, hidden)
+	root.AddCommand(cfg)
+	return root
+}
+
+func pageByName(t *testing.T, pages []Page, name string) string {
+	t.Helper()
+	for _, p := range pages {
+		if p.Name == name {
+			return string(p.Content)
+		}
+	}
+	t.Fatalf("no page %s", name)
+	return ""
+}
+
+func TestMarkdownPages_NamesAndOrder(t *testing.T) {
+	var names []string
+	for _, p := range MarkdownPages(testTree()) {
+		names = append(names, p.Name)
+	}
+	want := []string{IndexFile, "pvtr.md", "pvtr_config.md", "pvtr_config_validate.md"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("pages = %v, want %v", names, want)
+	}
+}
+
+func TestMarkdownPages_LeafPage(t *testing.T) {
+	page := pageByName(t, MarkdownPages(testTree()), "pvtr_config_validate.md")
+	for _, want := range []string{
+		"# pvtr config validate\n\nCheck the config | report problems.\n",
+		"## Usage\n\n```text\npvtr config validate [path] [flags]\n```\n",
+		`Check \<namespace\>/\<plugin_id\> entries, see <https://docs.example/config>.`,
+		"```text\nSteps:\n  pvtr config validate\n  pvtr run\n```\n",
+		"\nLinux:\n",
+		"## Aliases\n\n```text\nvalidate, check\n```\n",
+		"## Examples\n\n```text\npvtr config validate\npvtr config validate ./config.yml\n```\n",
+		"## Flags\n\n```text\n      --strict[=true|false]",
+		"## Flags inherited from parent commands\n\n```text\n      --hub-url URL",
+		"- [pvtr config](pvtr_config.md): Work with the config file\n",
+		"- [Command reference](README.md)\n",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("expected %q in:\n%s", want, page)
+		}
+	}
+	if strings.Contains(page, "####") {
+		t.Errorf("a help-text heading became a Markdown heading:\n%s", page)
+	}
+	if strings.Contains(page, "\t") {
+		t.Errorf("the page holds a hard tab:\n%s", page)
+	}
+	if !strings.HasSuffix(page, "\n") || strings.HasSuffix(page, "\n\n") {
+		t.Errorf("expected the page to end with exactly one newline:\n%q", page[len(page)-20:])
+	}
+}
+
+func TestMarkdownPages_GroupPageListsVisibleChildren(t *testing.T) {
+	page := pageByName(t, MarkdownPages(testTree()), "pvtr_config.md")
+	if !strings.Contains(page, "## Commands\n\n- [pvtr config validate](pvtr_config_validate.md): Check the config | report problems\n") {
+		t.Errorf("expected the validate subcommand listed in:\n%s", page)
+	}
+	if strings.Contains(page, "secret") {
+		t.Errorf("a hidden command was listed:\n%s", page)
+	}
+	if strings.Contains(page, "## Usage") {
+		t.Errorf("a command that cannot run should have no usage line:\n%s", page)
+	}
+}
+
+func TestMarkdownPages_Index(t *testing.T) {
+	index := pageByName(t, MarkdownPages(testTree()), IndexFile)
+	for _, want := range []string{
+		"# pvtr command reference\n",
+		"`make docs`",
+		"| [pvtr config validate](pvtr_config_validate.md) | Check the config \\| report problems |\n",
+	} {
+		if !strings.Contains(index, want) {
+			t.Errorf("expected %q in:\n%s", want, index)
+		}
+	}
+	if strings.Contains(index, "secret") {
+		t.Errorf("the index lists a hidden command:\n%s", index)
+	}
+}
+
+func TestEscapeText(t *testing.T) {
+	cases := map[string]string{
+		"plain words":                           "plain words",
+		"<namespace>/<plugin_id>":               `\<namespace\>/\<plugin_id\>`,
+		"a *star* and [link]":                   `a \*star\* and \[link\]`,
+		`back\slash`:                            `back\\slash`,
+		"keeps `code` as code":                  "keeps `code` as code",
+		"see https://hub.grc.store.":            "see <https://hub.grc.store>.",
+		"(https://a.example/x?y=1), then":       "(<https://a.example/x?y=1>), then",
+		"two http://a.example http://b.example": "two <http://a.example> <http://b.example>",
+	}
+	for in, want := range cases {
+		if got := escapeText(in); got != want {
+			t.Errorf("escapeText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPreformatted(t *testing.T) {
+	cases := map[string]bool{
+		"A sentence\nthat wraps.":     false,
+		"Steps:\n  indented":          true,
+		"- a list item":               true,
+		"$ pvtr run":                  true,
+		"pvtr install acme/plugin":    true,
+		"\tsource <(pvtr completion)": true,
+		"pvtr run\npvtr list":         true,
+		// A wrapped sentence that puts "pvtr" at the start of a later line
+		// is still prose, as in pvtr doctor's help.
+		"A warning does not stop\npvtr from working.": false,
+	}
+	for in, want := range cases {
+		if got := preformatted(in); got != want {
+			t.Errorf("preformatted(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestDedent(t *testing.T) {
+	in := "    pvtr run\n      --target x\n\n    pvtr list  "
+	want := "pvtr run\n  --target x\n\npvtr list"
+	if got := dedent(in); got != want {
+		t.Errorf("dedent = %q, want %q", got, want)
+	}
+	if got := dedent("\tsource x"); got != "source x" {
+		t.Errorf("expected a tab dedented, got %q", got)
+	}
+}
+
+func TestWriteCodeBlock_LengthensFence(t *testing.T) {
+	var b bytes.Buffer
+	writeCodeBlock(&b, "has ``` inside")
+	if got := b.String(); got != "````text\nhas ``` inside\n````\n\n" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSentence(t *testing.T) {
+	for in, want := range map[string]string{
+		"Run checks":  "Run checks.",
+		"Run checks.": "Run checks.",
+		"Ready?":      "Ready?",
+		"  padded  ":  "padded.",
+		"":            "",
+	} {
+		if got := sentence(in); got != want {
+			t.Errorf("sentence(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestWriteMarkdown_ReplacesOnlyMarkdown(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cli")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(dir, "pvtr_removed.md")
+	keep := filepath.Join(dir, "image.png")
+	for _, f := range []string{stale, keep} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteMarkdown(testTree(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("a page for a removed command was kept: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("a file the generator does not own was removed: %v", err)
+	}
+	for _, name := range []string{IndexFile, "pvtr_config_validate.md"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("expected %s written: %v", name, err)
+		}
+	}
+}
