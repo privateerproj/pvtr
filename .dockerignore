@@ -1,0 +1,25 @@
+# Build outputs and test binaries
+pvtr
+pvtr.exe
+pvtr-*
+dist/
+*.test
+
+# Test and coverage artifacts
+coverage.out
+evaluation_results/
+test_config.yml
+test_plugins/
+**/generated-plugin/
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+
+# Temporary files
+*.log
+tmp/
+.worktrees/
+TODO.md
+NEW_ISSUES.md
