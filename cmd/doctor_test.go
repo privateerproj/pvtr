@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -228,6 +229,17 @@ func TestDoctorCheckPlugins(t *testing.T) {
 		writeManifest(t, binDir, "not json")
 		manifest, err := loadManifestPlugins(binDir)
 		expectDoctorCheck(t, doctorCheckPlugins(binDir, manifest, err), doctorFail, "cannot read")
+	})
+	t.Run("a missing binary warns", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		plugin := doctorGrcPlugin("acme/a", "1.0.0")
+		doctorInstall(t, binDir, []manifestPlugin{plugin}, plugin.BinaryPath)
+		manifest, err := loadManifestPlugins(binDir)
+		check := doctorCheckPlugins(binDir, manifest, err)
+		expectDoctorCheck(t, check, doctorWarn, "acme/a@1.0.0 (missing)")
+		if !strings.Contains(check.Fix, "reinstall") {
+			t.Errorf("fix %q", check.Fix)
+		}
 	})
 	t.Run("lists what pvtr env lists", func(t *testing.T) {
 		binDir := doctorEnv(t)
@@ -475,25 +487,6 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestDoctorHubURL(t *testing.T) {
-	// NewCLI binds hub-url to a flag with a default; start clean so an
-	// earlier test's binding cannot hide the env var.
-	viper.Reset()
-	t.Cleanup(viper.Reset)
-	t.Setenv("PVTR_HUB_URL", "")
-	if got := doctorHubURL(); got != defaultHubURL {
-		t.Errorf("default = %q", got)
-	}
-	t.Setenv("PVTR_HUB_URL", "https://env.example/")
-	if got := doctorHubURL(); got != "https://env.example" {
-		t.Errorf("env = %q", got)
-	}
-	viper.Set("hub-url", "https://flag.example")
-	if got := doctorHubURL(); got != "https://flag.example" {
-		t.Errorf("flag = %q", got)
-	}
-}
-
 func TestDoctorCheckPvtrBinary(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -550,7 +543,13 @@ func TestDoctorCmd_Healthy(t *testing.T) {
 	binDir := doctorEnv(t)
 	doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
 	doctorConfig(t, "policy:\n  catalogs: [c]\n  applicability: [x]\ntargets:\n  a:\n    plugin: acme/a\n")
+	// Count the probes, so the test fails if doctor stops asking the hub
+	// that hub-url names, rather than passing on a probe of grc.store.
+	var probes atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/plugins" {
+			probes.Add(1)
+		}
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	defer srv.Close()
@@ -560,7 +559,10 @@ func TestDoctorCmd_Healthy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected a healthy setup to pass, got %v\n%s", err, out)
 	}
-	for _, want := range []string{"pvtr 1.2.3", "(1 target checked)", "[ok]   hub", " 0 failed"} {
+	if got := probes.Load(); got != 1 {
+		t.Errorf("the hub-url server got %d probes of /v1/plugins, want 1", got)
+	}
+	for _, want := range []string{"pvtr 1.2.3", "(1 target checked)", "[ok]   hub             " + srv.URL, " 0 failed"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in:\n%s", want, out)
 		}
@@ -588,8 +590,9 @@ func TestDoctorCmd_FailureExitsNonZero(t *testing.T) {
 		"fix: fix each finding above; pvtr config validate reports the same list",
 		"[fail] plugins",
 		"cannot read " + filepath.Join(binDir, pluginManifestFile),
+		"[skip] plugin-binaries skipped (plugins.json does not parse)",
 		"[skip] hub             skipped (--offline)",
-		", 2 failed, 1 skipped.",
+		", 2 failed, 2 skipped.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in:\n%s", want, out)
@@ -611,14 +614,14 @@ func TestDoctorCmd_JSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, out)
 	}
-	if !report.Healthy || report.Version != "1.2.3" || len(report.Checks) != 6 {
+	if !report.Healthy || report.Version != "1.2.3" || len(report.Checks) != 7 {
 		t.Errorf("unexpected report: %+v", report)
 	}
 	names := make([]string, len(report.Checks))
 	for i, c := range report.Checks {
 		names[i] = c.Name
 	}
-	if got := strings.Join(names, ","); got != "pvtr,config,binaries-path,plugins,write-directory,hub" {
+	if got := strings.Join(names, ","); got != "pvtr,config,binaries-path,plugins,plugin-binaries,write-directory,hub" {
 		t.Errorf("checks = %s", got)
 	}
 }

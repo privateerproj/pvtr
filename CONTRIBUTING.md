@@ -117,6 +117,8 @@ TESTCOVERAGE_THRESHOLD=85 make testcov
 
 The end to end test builds pvtr, generates a plugin from the real templates, installs it with `install --local` and runs it. It needs a checkout of the templates and is skipped without one. See [docs/e2e-test.md](docs/e2e-test.md).
 
+The hub tests in the same package run pvtr against a fake grc.store hub and registry, with no network, and check that installs it cannot back with a signed index are refused without writing anything. They run with `make test`. See [Hub tests](docs/e2e-test.md#hub-tests).
+
 ---
 
 ## Project Structure
@@ -125,8 +127,9 @@ The end to end test builds pvtr, generates a plugin from the real templates, ins
 pvtr/
 ├── .github/
 │   └── workflows/      # CI configurations
-├── cmd/                # CLI commands (run, list, generate-plugin, install, publish, login/logout, benchmark, env, version)
-├── test/               # Test data and fixtures
+├── cmd/                # CLI commands (run, list, generate-plugin, init, doctor, config, etc.)
+├── docs/               # Additional project documentation
+├── test/               # Test data, fixtures, and shell/e2e integration tests
 ├── main.go             # Application entry point
 ├── main_test.go        # Top-level tests
 ├── go.mod              # Go module definition
