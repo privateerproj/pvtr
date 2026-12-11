@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // TemplatesEnv names the plugin-generator-templates checkout to generate from.
@@ -284,6 +286,42 @@ func TestLocalPlugin(t *testing.T) {
 		for _, id := range []string{"E2E.C01.TR01", "E2E.C02.TR01"} {
 			if got := failing.requirement(t, id).Result; got != "Failed" {
 				t.Errorf("failing target %s = %q, want Failed: the extended group applies", id, got)
+			}
+		}
+	})
+
+	t.Run("config schema accepts the configs this test runs", func(t *testing.T) {
+		r := e.pvtr(t, "config", "schema")
+		if r.code != testPass {
+			t.Fatalf("want exit %d:\n%s", testPass, r)
+		}
+		doc, err := jsonschema.UnmarshalJSON(strings.NewReader(r.stdout))
+		if err != nil {
+			t.Fatalf("schema is not JSON: %v", err)
+		}
+		compiler := jsonschema.NewCompiler()
+		if err := compiler.AddResource("urn:pvtr:config-schema", doc); err != nil {
+			t.Fatal(err)
+		}
+		schema, err := compiler.Compile("urn:pvtr:config-schema")
+		if err != nil {
+			t.Fatalf("schema does not compile: %v", err)
+		}
+		for name, cfg := range map[string]string{
+			"one target":  e.config(t, "json", target{name: "myTarget", vars: map[string]string{"outcome": "pass"}}),
+			"two targets": e.config(t, "sarif", target{name: "a", vars: map[string]string{"outcome": "pass"}}, target{name: "b", applicability: []string{"default", "extended"}}),
+			"gemara":      e.config(t, "gemara", target{name: "myTarget", catalog: catalogID}),
+		} {
+			data, err := os.ReadFile(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(inst); err != nil {
+				t.Errorf("%s: the schema rejects a config pvtr runs: %v\n%s", name, err, data)
 			}
 		}
 	})
