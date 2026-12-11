@@ -165,12 +165,7 @@ make testcov
 
 ### Available Make Targets
 
-- `make binary` - Build the binary
-- `make test` - Run tests and vet checks
-- `make testcov` - Run tests with coverage report
-- `make tidy` - Clean up go.mod dependencies
-- `make release` - Build release binaries for all platforms
-- `make build` - Alias for `tidy test binary`
+See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does.
 
 ### Project Structure
 
