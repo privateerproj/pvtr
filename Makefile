@@ -35,7 +35,7 @@ BUILD_LINUX_ARM64=$(call BUILD_TARGET,linux,arm64,pvtr-linux-arm64)
 BUILD_MAC_AMD64=$(call BUILD_TARGET,darwin,amd64,pvtr-darwin-amd64)
 BUILD_MAC_ARM64=$(call BUILD_TARGET,darwin,arm64,pvtr-darwin-arm64)
 
-.PHONY: build test test-e2e testcov release binary tidy test-cov clean release-candidate release-nix release-nix-amd64 release-nix-arm64 release-win release-win-amd64 release-win-arm64 release-mac release-mac-amd64 release-mac-arm64 todo
+.PHONY: build test test-race test-e2e testcov release binary tidy test-cov clean release-candidate release-nix release-nix-amd64 release-nix-arm64 release-win release-win-amd64 release-win-arm64 release-mac release-mac-amd64 release-mac-arm64 todo
 
 build: tidy test binary
 testcov: test test-cov
@@ -55,6 +55,10 @@ else
 endif
 	@go vet ./...
 	@go test ./...
+
+test-race:
+	@echo "  >  Running tests with race detector ..."
+	@go test -race ./...
 
 # Needs PVTR_E2E_TEMPLATES set to a plugin-generator-templates checkout; see
 # docs/e2e-test.md. Without it the test is skipped.

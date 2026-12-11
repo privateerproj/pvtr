@@ -106,7 +106,7 @@ func TestHub_InstallRefusals(t *testing.T) {
 			name: "a hub that advertises no registry",
 			setup: func(h *fakeHub) {
 				h.publish("acme", "scanner", "1.2.0", h.indexDigest())
-				h.noRegistry = true
+				h.setNoRegistry(true)
 			},
 			arg:  "acme/scanner",
 			want: "did not advertise registry_url",
@@ -129,10 +129,10 @@ func TestHub_InstallRefusals(t *testing.T) {
 			// record that is not for the plugin it asked about.
 			name: "a hub record for a different plugin",
 			setup: func(h *fakeHub) {
-				h.plugins["acme/scanner"] = pluginRecord{
+				h.setPlugin("acme/scanner", pluginRecord{
 					Namespace: "local", PluginID: "scanner", LatestVersion: "1.2.0",
 					Releases: []pluginRelease{{Version: "1.2.0", IndexDigest: h.indexDigest()}},
-				}
+				})
 			},
 			arg:  "acme/scanner",
 			want: `grc.store answered for a different plugin: requested acme/scanner, got "local/scanner"`,
