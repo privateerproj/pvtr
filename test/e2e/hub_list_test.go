@@ -38,7 +38,7 @@ func TestHub_ListInstallable(t *testing.T) {
 	t.Run("skips an entry with no coordinate", func(t *testing.T) {
 		h := newFakeHub(t)
 		h.publish("acme", "scanner", "1.2.0", h.indexDigest())
-		h.listing = append(h.listing, listingItem{LatestVersion: "1.0.0"})
+		h.addListing(listingItem{LatestVersion: "1.0.0"})
 
 		r := e.run(t, nil, "--hub-url", h.URL(), "list", "--installable")
 		if r.code != testPass {
@@ -62,7 +62,7 @@ func TestHub_ListInstallable(t *testing.T) {
 
 	t.Run("fails when the hub returns an error", func(t *testing.T) {
 		h := newFakeHub(t)
-		h.listingStatus = 500
+		h.setListingStatus(500)
 		r := e.run(t, nil, "--hub-url", h.URL(), "list", "--installable")
 		if r.code == testPass {
 			t.Fatalf("list --installable passed against a failing hub:\n%s", r)

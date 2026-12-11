@@ -84,6 +84,7 @@ jobs:
           TESTCOVERAGE_THRESHOLD: 80
         run: |
           make test
+          make test-race
           make test-cov
 
   goreleaser-snapshot:

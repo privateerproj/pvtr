@@ -106,7 +106,7 @@ func TestHub_InstallRefusals(t *testing.T) {
 			name: "a hub that advertises no registry",
 			setup: func(h *fakeHub) {
 				h.publish("acme", "scanner", "1.2.0", h.indexDigest())
-				h.noRegistry = true
+				h.setNoRegistry(true)
 			},
 			arg:  "acme/scanner",
 			want: "did not advertise registry_url",
