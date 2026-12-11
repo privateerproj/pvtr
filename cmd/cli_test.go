@@ -22,7 +22,14 @@ import (
 	"github.com/privateerproj/privateer-sdk/command/harness"
 )
 
+// Every test below that calls NewCLI must t.Cleanup(viper.Reset): NewCLI
+// binds its persistent flags (hub-url, binaries-path, ...) into the GLOBAL
+// viper. Without cleanup, a later test sees hub-url resolve to the default
+// production hub instead of its PVTR_HUB_URL override — which breaks
+// order-independent execution (go test -shuffle) and silently makes the
+// network-dependent hub tests flaky.
 func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	expectedCommands := []string{
@@ -59,6 +66,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 }
 
 func TestNewCLI_LoggerIsNonNil(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 	if c.logger == nil {
 		t.Fatal("expected logger to be non-nil after NewCLI, got nil")
@@ -67,6 +75,7 @@ func TestNewCLI_LoggerIsNonNil(t *testing.T) {
 }
 
 func TestNewCLI_WriterIsNonNil(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 	if c.writer == nil {
 		t.Fatal("expected writer to be non-nil after NewCLI, got nil")
@@ -77,6 +86,7 @@ func TestNewCLI_WriterIsNonNil(t *testing.T) {
 	}
 }
 func TestRunCmd_DoesNotPanicWithoutPersistentPreRun(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	originalRunFn := runFn
@@ -102,6 +112,7 @@ func TestRunCmd_DoesNotPanicWithoutPersistentPreRun(t *testing.T) {
 // this repo, so nothing here fails to compile if the call is dropped — hence
 // this check.
 func TestNewCLI_RegistersHarnessFlags(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	for _, name := range []string{"hub-url", "autoinstall"} {
