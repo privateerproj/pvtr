@@ -2,6 +2,7 @@
 pvtr
 pvtr.exe
 pvtr-*
+bin/
 dist/
 *.test
 
@@ -12,9 +13,14 @@ test_config.yml
 test_plugins/
 **/generated-plugin/
 
-# Editor and OS files
+# Local config and secrets (root-anchored so test/data/config.yml stays included)
+config*.yml
+.env*
+
+# Editor, AI, and OS files
 .vscode/
 .idea/
+.claude/
 .DS_Store
 
 # Temporary files

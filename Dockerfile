@@ -13,13 +13,8 @@ RUN make test binary
 
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
-RUN addgroup -S pvtr && adduser -S -G pvtr -h /home/pvtr pvtr
-
 WORKDIR /app
 
 COPY --from=build /app/pvtr /app/pvtr
 
-USER pvtr
-
-ENTRYPOINT ["/app/pvtr"]
-CMD ["--help"]
+CMD ["/app/pvtr", "--help"]
