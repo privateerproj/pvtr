@@ -88,9 +88,10 @@ This runs `tidy → test → binary` in sequence and produces a `pvtr` binary in
 
 ### Utilities
 
-| Target      | Description                                                        |
-| ----------- | ------------------------------------------------------------------ |
-| `make todo` | Interactively append a to-do item to `TODO.md`. Prompts for input. |
+| Target       | Description                                                        |
+| ------------ | ------------------------------------------------------------------ |
+| `make clean` | Remove the built `pvtr` binaries and `coverage.out`.               |
+| `make todo`  | Interactively append a to-do item to `TODO.md`. Prompts for input. |
 
 ---
 
