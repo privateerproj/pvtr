@@ -690,3 +690,21 @@ func TestInitCmd_DefaultBinariesPath(t *testing.T) {
 		t.Errorf("expected the plugin from ~/.privateer/bin, got %+v", cfg.Targets)
 	}
 }
+
+func TestInitPathError(t *testing.T) {
+	ok := []string{"config.yml", "config.yaml", "ci/config.YML", "-"}
+	for _, path := range ok {
+		if err := initPathError(path); err != nil {
+			t.Errorf("initPathError(%q) = %v, want nil", path, err)
+		}
+	}
+	for _, path := range []string{"starter.json", "config.toml", "config"} {
+		err := initPathError(path)
+		if err == nil {
+			t.Fatalf("initPathError(%q) = nil, want an error: the loader picks the parser from the extension (#525)", path)
+		}
+		if !strings.Contains(err.Error(), ".yml or .yaml") || !strings.Contains(err.Error(), "pvtr init -") {
+			t.Errorf("initPathError(%q) = %q, want it to name .yml/.yaml and `pvtr init -`", path, err)
+		}
+	}
+}

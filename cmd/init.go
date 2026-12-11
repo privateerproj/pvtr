@@ -69,6 +69,9 @@ by hand; see the plugin's README.`,
 			if len(args) == 1 {
 				path = args[0]
 			}
+			if err := initPathError(path); err != nil {
+				return err
+			}
 			plugins, _ := cmd.Flags().GetStringSlice("plugin")
 			catalogs, _ := cmd.Flags().GetStringSlice("catalog")
 			applicability, _ := cmd.Flags().GetStringSlice("applicability")
@@ -112,6 +115,21 @@ by hand; see the plugin's README.`,
 	initCmd.Flags().Bool("force", false, "Overwrite the config file if it already exists")
 
 	c.rootCmd.AddCommand(initCmd)
+}
+
+// initPathError rejects a path whose extension the config loader cannot read
+// back: `pvtr init` only writes YAML, and the loader picks the parser from the
+// filename, so a .json or .toml starter is written and then refused
+// (privateerproj/pvtr#525). "-" prints to stdout and has no extension.
+func initPathError(path string) error {
+	if path == initStdoutPath {
+		return nil
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".yml", ".yaml":
+		return nil
+	}
+	return fmt.Errorf("pvtr init writes YAML, so %s needs a .yml or .yaml extension; use `pvtr init -` to print YAML instead", path)
 }
 
 // initPluginRefs picks the plugins to write targets for: the requested ones
