@@ -14,7 +14,7 @@ func TestHub_Search(t *testing.T) {
 
 	t.Run("filters by keyword and ranks exact plugin ID first", func(t *testing.T) {
 		h := newFakeHub(t)
-		h.publish("openssf", "github-repo", "1.2.0", h.indexDigest())
+		h.publish("acme", "my-repo-check", "0.4.0", h.indexDigest())
 		h.publish("acme", "repo", "2.0.0", h.indexDigest())
 		h.publish("acme", "k8s-audit", "0.5.0", h.indexDigest())
 
@@ -26,9 +26,9 @@ func TestHub_Search(t *testing.T) {
 			t.Errorf("did not expect non-matching plugin in output:\n%s", r)
 		}
 		exactIdx := strings.Index(r.stdout, "acme/repo")
-		subIdx := strings.Index(r.stdout, "openssf/github-repo")
+		subIdx := strings.Index(r.stdout, "acme/my-repo-check")
 		if exactIdx < 0 || subIdx < 0 || exactIdx > subIdx {
-			t.Errorf("expected exact match acme/repo before openssf/github-repo:\n%s", r)
+			t.Errorf("expected exact match acme/repo before alphabetically earlier acme/my-repo-check:\n%s", r)
 		}
 		if !h.sawPrefix("/v1/plugins") {
 			t.Errorf("hub listing was never requested: %v", h.seen())

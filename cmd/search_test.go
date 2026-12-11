@@ -134,9 +134,9 @@ func TestSearchCmd_ListsFiltersRanksAndShowsInstalled(t *testing.T) {
 			t.Errorf("did not expect non-matching plugin in output:\n%s", stdout)
 		}
 		exactIdx := strings.Index(stdout, "acme/repo")
-		subIdx := strings.Index(stdout, "openssf/github-repo")
+		subIdx := strings.Index(stdout, "acme/my-repo-check")
 		if exactIdx < 0 || subIdx < 0 || exactIdx > subIdx {
-			t.Errorf("expected exact plugin ID match acme/repo before openssf/github-repo, got:\n%s", stdout)
+			t.Errorf("expected exact plugin ID match acme/repo before alphabetically earlier acme/my-repo-check, got:\n%s", stdout)
 		}
 	})
 
