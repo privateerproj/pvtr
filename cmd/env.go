@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -78,19 +79,27 @@ type envConfig struct {
 	Status string `json:"status"`
 }
 
-// pluginInfo is one installed plugin as recorded in the manifest.
+// pluginInfo is one plugin recorded in the manifest. Missing is true when the
+// entry names a binaryPath that is not a file on disk. It is omitted from JSON
+// when false so existing consumers see the same object they do today.
 type pluginInfo struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	Missing bool   `json:"missing,omitempty"`
 }
 
 // String formats the plugin as "name@version", or just "name" when the
-// manifest entry has no version.
+// manifest entry has no version. A missing binary keeps that name and adds
+// " (missing)", the same parenthetical style as the config status.
 func (p pluginInfo) String() string {
-	if p.Version == "" {
-		return p.Name
+	s := p.Name
+	if p.Version != "" {
+		s += "@" + p.Version
 	}
-	return p.Name + "@" + p.Version
+	if p.Missing {
+		s += " (missing)"
+	}
+	return s
 }
 
 // collectEnvInfo gathers the details `pvtr env` reports, independent of how
@@ -195,17 +204,35 @@ func discoverPlugins(logger interface{ Error(string, ...interface{}) }, pluginsD
 		logger.Error("error reading plugin manifest", "dir", pluginsDir, "error", err)
 		return []pluginInfo{}
 	}
-	seen := make(map[pluginInfo]bool)
-	out := []pluginInfo{}
+	return installedPlugins(pluginsDir, plugins)
+}
+
+// installedPlugins turns manifest entries into the list `pvtr env` reports:
+// entries without a name are skipped, and the rest are de-duplicated and
+// sorted by name then version. A binaryPath that is not a file under
+// pluginsDir is reported missing. An entry that records no binaryPath is left
+// unchanged, because older manifests omit it and there is nothing to stat.
+// When the same name and version appear twice, the last entry wins, which is
+// what the SDK does when it loads a legacy array manifest. It returns an
+// empty, non-nil slice when there are none.
+func installedPlugins(pluginsDir string, plugins []manifestPlugin) []pluginInfo {
+	type id struct{ name, version string }
+	seen := make(map[id]pluginInfo)
 	for _, p := range plugins {
 		if p.Name == "" {
 			continue
 		}
 		info := pluginInfo{Name: p.Name, Version: p.Version}
-		if seen[info] {
-			continue
+		if p.BinaryPath != "" {
+			exists, absent := binaryState(pluginsDir, p.BinaryPath)
+			info.Missing = absent && !exists
 		}
-		seen[info] = true
+		// A later duplicate replaces the earlier one, so [present, gone]
+		// is missing and [gone, present] is not.
+		seen[id{p.Name, p.Version}] = info
+	}
+	out := make([]pluginInfo, 0, len(seen))
+	for _, info := range seen {
 		out = append(out, info)
 	}
 	// Sort on the (name, version) pair, not the joined "name@version": '-' and
@@ -219,6 +246,33 @@ func discoverPlugins(logger interface{ Error(string, ...interface{}) }, pluginsD
 		return out[i].Version < out[j].Version
 	})
 	return out
+}
+
+// binaryState reports whether binaryPath is a regular file under pluginsDir.
+// The SDK records binaryPath relative to that directory and always joins.
+// pvtr verify rejects a path that is not local (absolute, or containing "..");
+// those paths are absent here too. pvtr run does a plain join, so a path such
+// as ../x can still open under run while env reports it missing.
+//
+// exists is true only for a regular file. absent is true when that path is not
+// a file: it is not local, it does not exist, a parent path is a file, or
+// something other than a file is there. Any other stat error (for example
+// permission denied) is neither, so the plugin is not called missing.
+func binaryState(pluginsDir, binaryPath string) (exists, absent bool) {
+	if !filepath.IsLocal(binaryPath) {
+		return false, true
+	}
+	info, err := os.Stat(filepath.Join(pluginsDir, binaryPath))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return false, true
+		}
+		return false, false
+	}
+	if info.Mode().IsRegular() {
+		return true, false
+	}
+	return false, true
 }
 
 // loadManifestPlugins reads the manifest, accepting both the current map

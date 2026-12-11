@@ -1,0 +1,546 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/command"
+	"github.com/privateerproj/privateer-sdk/command/harness"
+	"github.com/privateerproj/privateer-sdk/config"
+)
+
+// Doctor check statuses. The values are part of `pvtr doctor --json` output.
+const (
+	doctorOK   = "ok"
+	doctorWarn = "warn"
+	doctorFail = "fail"
+	doctorSkip = "skip"
+)
+
+// doctorHubTimeout bounds the hub reachability check.
+const doctorHubTimeout = 10 * time.Second
+
+// errWriteAccessNotChecked is what canCreateIn returns on a platform where it
+// cannot tell, without writing, whether a directory accepts new files.
+var errWriteAccessNotChecked = errors.New("write access not checked on this platform")
+
+// doctorHTTPClient is the client the hub check uses; tests replace it.
+var doctorHTTPClient = &http.Client{Timeout: doctorHubTimeout}
+
+// doctorCheck is the result of one check.
+type doctorCheck struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+	// Findings lists the problems behind a warn or fail when a check finds
+	// several, such as the config check's findings from pvtr config validate.
+	Findings []string `json:"findings,omitempty"`
+	// Fix says how to resolve a warn or fail.
+	Fix string `json:"fix,omitempty"`
+}
+
+// doctorReport is everything `pvtr doctor` found.
+type doctorReport struct {
+	Version string        `json:"version"`
+	Checks  []doctorCheck `json:"checks"`
+	// Healthy is false when any check failed. Warnings do not count.
+	Healthy bool `json:"healthy"`
+}
+
+func (c *CLI) addDoctorCmd() {
+	var jsonOut, offline bool
+	doctorCmd := &cobra.Command{
+		Use:   "doctor",
+		Args:  cobra.NoArgs,
+		Short: "Check that pvtr is set up to install and run plugins.",
+		Long: `Run a series of checks on the pvtr setup and print a fix for each problem:
+
+  pvtr             which pvtr binary is running, and whether another one comes first on PATH
+  config           the checks of pvtr config validate, on the config pvtr run would use
+  binaries-path    the plugins directory exists and is writable
+  plugins          the installed plugins pvtr env lists, from plugins.json
+  plugin-binaries  every installed version's binary matches the digest recorded at install
+  write-directory  the results directory can be created and written to
+  hub              grc.store answers, for pvtr install and list --installable
+
+On Windows, whether a directory accepts writes cannot be told without
+writing, so binaries-path and write-directory say it was not checked.
+
+Nothing is installed or changed. A warning is worth fixing but does not stop
+pvtr from working, such as having no config yet. Exits with status 1 when any
+check fails, so it also works as a CI step.`,
+		Example: `  pvtr doctor
+  pvtr doctor --offline
+  pvtr doctor --json`,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			report := c.runDoctor(cmd.Context(), offline)
+			if jsonOut {
+				if err := writeJSON(c.writer, report); err != nil {
+					return err
+				}
+			} else {
+				writeDoctorReport(c.writer, report)
+				if err := c.writer.Flush(); err != nil {
+					return err
+				}
+			}
+			if !report.Healthy {
+				failed := 0
+				for _, check := range report.Checks {
+					if check.Status == doctorFail {
+						failed++
+					}
+				}
+				if failed == 1 {
+					return errors.New("1 check failed")
+				}
+				return fmt.Errorf("%d checks failed", failed)
+			}
+			return nil
+		},
+	}
+	doctorCmd.Flags().BoolVar(&jsonOut, "json", false, "Print the checks as JSON")
+	doctorCmd.Flags().BoolVar(&offline, "offline", false, "Skip the grc.store reachability check")
+	c.rootCmd.AddCommand(doctorCmd)
+}
+
+// runDoctor runs every check in order. It reads the config pvtr loaded in
+// persistentPreRun (command.ReadConfig), so it sees what pvtr run would.
+func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	binDir := config.GetBinariesPath()
+	manifest, manifestErr := loadManifestPlugins(binDir)
+
+	checks := []doctorCheck{
+		doctorCheckPvtrBinary(),
+		doctorCheckConfig(),
+		doctorCheckBinariesPath(binDir),
+		doctorCheckPlugins(binDir, manifest, manifestErr),
+		doctorCheckPluginBinaries(manifest, manifestErr),
+		doctorCheckWriteDirectory(),
+	}
+	if offline {
+		checks = append(checks, doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"})
+	} else {
+		checks = append(checks, doctorCheckHub(ctx, harness.HubURL()))
+	}
+
+	report := doctorReport{Version: c.buildVersion, Checks: checks, Healthy: true}
+	for _, check := range checks {
+		if check.Status == doctorFail {
+			report.Healthy = false
+		}
+	}
+	return report
+}
+
+// doctorCheckPvtrBinary reports the running binary, and warns when the first pvtr
+// on PATH is a different binary, since a shell would run that one instead.
+func doctorCheckPvtrBinary() doctorCheck {
+	check := doctorCheck{Name: "pvtr", Status: doctorOK}
+	self, err := os.Executable()
+	if err != nil {
+		check.Status = doctorWarn
+		check.Detail = fmt.Sprintf("cannot tell which binary is running: %v", err)
+		return check
+	}
+	check.Detail = self
+	onPath, err := exec.LookPath("pvtr")
+	switch {
+	case err != nil:
+		check.Status = doctorWarn
+		check.Detail = self + " (no pvtr on PATH)"
+		check.Fix = fmt.Sprintf("add %s to PATH", filepath.Dir(self))
+	case !sameFile(self, onPath):
+		check.Status = doctorWarn
+		check.Detail = fmt.Sprintf("%s, but %s comes first on PATH", self, onPath)
+		check.Fix = fmt.Sprintf("remove or reorder %s so the pvtr you expect runs", filepath.Dir(onPath))
+	}
+	return check
+}
+
+// sameFile reports whether a and b are the same file once symlinks are
+// resolved, as for a Homebrew install.
+func sameFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	if aerr != nil || berr != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return os.SameFile(ai, bi)
+}
+
+// doctorCheckConfig runs the checks of pvtr config validate on the config pvtr
+// run would use, on the same targets, and reports their findings. Errors
+// fail the check and warnings warn. Having no config file yet is only a
+// warning: pvtr install and the other commands work without one.
+func doctorCheckConfig() doctorCheck {
+	check := doctorCheck{Name: "config"}
+	if viper.ConfigFileUsed() == "" {
+		check.Status = doctorWarn
+		check.Detail = "no config file found"
+		check.Fix = "pvtr run needs one: pass --config, or create ./config.yml or ~/.privateer/config.yml"
+		return check
+	}
+	report := validateConfig(validationTarget(""))
+	for _, f := range report.Findings {
+		line := f.Severity + ": "
+		if f.Scope != "" {
+			line += f.Scope + ": "
+		}
+		check.Findings = append(check.Findings, line+f.Message)
+	}
+	errs, warns := report.count(severityError), report.count(severityWarning)
+	switch {
+	case errs > 0:
+		check.Status = doctorFail
+	case warns > 0:
+		check.Status = doctorWarn
+	default:
+		check.Status = doctorOK
+		check.Detail = fmt.Sprintf("%s (%s checked)", report.ConfigFile, plural(len(report.Targets), "target"))
+		return check
+	}
+	check.Detail = fmt.Sprintf("%s: %s, %s", report.ConfigFile, plural(errs, "error"), plural(warns, "warning"))
+	check.Fix = "fix each finding above; pvtr config validate reports the same list"
+	return check
+}
+
+// doctorCheckBinariesPath checks the plugins directory exists and is writable,
+// which pvtr install needs. A missing directory is created on first install.
+func doctorCheckBinariesPath(binDir string) doctorCheck {
+	check := doctorCheck{Name: "binaries-path"}
+	info, err := os.Stat(binDir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		check.Status = doctorWarn
+		check.Detail = fmt.Sprintf("%s does not exist yet", binDir)
+		check.Fix = "it is created on the first pvtr install"
+		return check
+	case err != nil:
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("cannot read %s: %v", binDir, err)
+		return check
+	case !info.IsDir():
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("%s is not a directory", binDir)
+		check.Fix = "move the file aside, or point --binaries-path at a directory"
+		return check
+	}
+	err = canCreateIn(binDir)
+	switch {
+	case errors.Is(err, errWriteAccessNotChecked):
+		check.Status = doctorOK
+		check.Detail = binDir + " (write access not checked on this platform)"
+		return check
+	case err != nil:
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("%s is not writable: %v", binDir, err)
+		check.Fix = "pvtr install writes plugins here; fix its permissions or choose another --binaries-path"
+		return check
+	}
+	check.Status = doctorOK
+	check.Detail = binDir
+	return check
+}
+
+// doctorCheckPlugins lists the installed plugins the way pvtr env does, from
+// plugins.json in the plugins directory, and fails when that file does not
+// parse, since pvtr then finds no installed plugin at all. A missing binary
+// stays in that list, marked the same way env marks it, and this check warns.
+// Whether the binary matches the digest recorded at install is plugin-binaries.
+func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error) doctorCheck {
+	check := doctorCheck{Name: "plugins"}
+	path := filepath.Join(binDir, pluginManifestFile)
+	if loadErr != nil {
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("cannot read %s: %v", path, loadErr)
+		check.Fix = "pvtr cannot find any installed plugin until it parses; restore it from a backup, or move it aside and reinstall your plugins"
+		return check
+	}
+	plugins := installedPlugins(binDir, manifest)
+	if len(plugins) == 0 {
+		check.Status = doctorWarn
+		check.Detail = "no plugins installed"
+		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>"
+		return check
+	}
+	list := fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
+	for _, p := range plugins {
+		if p.Missing {
+			check.Status = doctorWarn
+			check.Detail = list
+			check.Fix = "reinstall each missing plugin; plugin-binaries and pvtr verify report the same check"
+			return check
+		}
+	}
+	check.Status = doctorOK
+	check.Detail = list
+	return check
+}
+
+// doctorCheckPluginBinaries re-checks every installed binary against the
+// digest plugins.json recorded at install, using the SDK's verify
+// (command.VerifyInstalledPlugins). Verify makes the same digest and
+// require-signed-plugins checks pvtr run makes before it starts a plugin, and
+// is stricter in two ways: it checks every installed version, not only those
+// the config selects, and it fails a binary that resolves outside
+// binaries-path, through its recorded path or a symlink, which pvtr run does
+// not check. Any result verify fails fails this check: modified, missing,
+// refused, or one it could not check. An entry with no recorded digest only
+// warns, since there is nothing to check it against. It only reads.
+func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorCheck {
+	check := doctorCheck{Name: "plugin-binaries"}
+	if loadErr != nil {
+		check.Status = doctorSkip
+		check.Detail = "skipped (plugins.json does not parse)"
+		return check
+	}
+	if len(manifest) == 0 {
+		check.Status = doctorSkip
+		check.Detail = "skipped (no plugins installed)"
+		return check
+	}
+
+	var out bytes.Buffer
+	err := command.VerifyInstalledPlugins(&out, command.VerifyOptions{JSON: true})
+	if err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+		check.Status = doctorFail
+		check.Detail = "cannot check the installed binaries: " + printableText(err.Error())
+		return check
+	}
+	var results []command.VerifyResult
+	if jerr := json.Unmarshal(out.Bytes(), &results); jerr != nil {
+		check.Status = doctorFail
+		check.Detail = "cannot read the verify report: " + printableText(jerr.Error())
+		return check
+	}
+
+	var failed, unrecorded int
+	for _, r := range results {
+		switch {
+		case r.Failed():
+			failed++
+			check.Findings = append(check.Findings, doctorVerifyFinding(r))
+		case r.Status == command.VerifyStatusUnrecorded:
+			unrecorded++
+			check.Findings = append(check.Findings, doctorVerifyFinding(r))
+		}
+	}
+	switch {
+	case failed > 0:
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("%d of %s failed verification", failed, binaries(len(results)))
+		// Most findings carry verify's own fix, which differs between grc.store
+		// and local installs. Some, such as an unsigned or unreadable binary or
+		// a symlink out of binaries-path, carry none, so give a fallback.
+		check.Fix = doctorVerifyFix
+	case unrecorded > 0:
+		check.Status = doctorWarn
+		check.Detail = fmt.Sprintf("%d of %s installed without a recorded digest", unrecorded, binaries(len(results)))
+		check.Fix = "reinstall them with this pvtr so their digests are recorded and checked"
+	default:
+		check.Status = doctorOK
+		check.Detail = binaries(len(results)) + " checked, all match plugins.json"
+	}
+	return check
+}
+
+const doctorVerifyFix = "follow the fix in each finding above; where there is none, reinstall the plugin, " +
+	"or turn off require-signed-plugins to run an unsigned local install"
+
+// binaries counts installed binaries in words: "1 binary", "3 binaries".
+func binaries(n int) string {
+	if n == 1 {
+		return "1 binary"
+	}
+	return fmt.Sprintf("%d binaries", n)
+}
+
+// doctorVerifyFinding describes one verify result that is not a clean match.
+// The message embeds names, paths and digests from plugins.json, which anyone
+// who can edit that file controls, so unprintable runes such as terminal
+// escapes and newlines are dropped, as the hub check does for what it prints.
+func doctorVerifyFinding(r command.VerifyResult) string {
+	line := fmt.Sprintf("%s@%s: %s", r.Name, r.Version, r.Status)
+	if r.Message != "" {
+		line += ": " + r.Message
+	}
+	return printableText(line)
+}
+
+// doctorCheckWriteDirectory checks pvtr run can write its results: the directory
+// is writable, or the nearest existing parent is so it can be created. Like
+// every check, it only looks: permissions are checked with canCreateIn, and
+// nothing is created.
+func doctorCheckWriteDirectory() doctorCheck {
+	check := doctorCheck{Name: "write-directory"}
+	dir := viper.GetString("write-directory")
+	if dir == "" {
+		dir = "evaluation_results"
+	}
+	existing := dir
+	for {
+		info, err := os.Stat(existing)
+		if err == nil {
+			if !info.IsDir() {
+				check.Status = doctorFail
+				check.Detail = fmt.Sprintf("%s is not a directory", existing)
+				check.Fix = "move the file aside, or set write-directory to a directory"
+				return check
+			}
+			break
+		}
+		// A file where a parent directory should be makes stat fail with
+		// ENOTDIR; keep walking up so the file itself is reported.
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			check.Status = doctorFail
+			check.Detail = fmt.Sprintf("cannot read %s: %v", existing, err)
+			return check
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			break
+		}
+		existing = parent
+	}
+	err := canCreateIn(existing)
+	if err != nil && !errors.Is(err, errWriteAccessNotChecked) {
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("results go to %s, but %s is not writable: %v", dir, existing, err)
+		check.Fix = "fix its permissions, or set write-directory (-w) to a writable directory"
+		return check
+	}
+	check.Status = doctorOK
+	check.Detail = dir
+	if existing != dir {
+		check.Detail += " (created on the first run)"
+	}
+	if err != nil {
+		check.Detail += " (write access not checked on this platform)"
+	}
+	return check
+}
+
+// doctorCheckHub checks the hub answers its anonymous plugin listing, which pvtr
+// install and list --installable need. Unreachable is a warning: running
+// installed plugins does not need the hub.
+func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
+	check := doctorCheck{Name: "hub"}
+	ctx, cancel := context.WithTimeout(ctx, doctorHubTimeout)
+	defer cancel()
+	shown, ok := displayHubURL(hubURL)
+	var req *http.Request
+	var err error
+	if ok {
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
+	}
+	if !ok || err != nil {
+		// The URL is not echoed: it can carry a password or token, and
+		// whatever fails to parse cannot be reliably redacted.
+		check.Status = doctorFail
+		check.Detail = "the hub URL is not a valid http or https URL"
+		check.Fix = "check --hub-url, hub-url in your config file, or PVTR_HUB_URL"
+		return check
+	}
+	resp, err := doctorHTTPClient.Do(req)
+	if err != nil {
+		check.Status = doctorWarn
+		check.Detail = fmt.Sprintf("cannot reach %s: %s", shown, doctorErrorText(err))
+		check.Fix = "pvtr install needs the hub; check your network or proxy, or the hub URL (--hub-url, config hub-url, PVTR_HUB_URL). Installed plugins still run"
+		return check
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		check.Status = doctorWarn
+		// resp.Status carries the server's own reason phrase, and the hub URL
+		// can come from a config.yml in the current directory, so print only
+		// the code and Go's text for it.
+		check.Detail = strings.TrimSpace(fmt.Sprintf("%s answered %d %s", shown, resp.StatusCode, http.StatusText(resp.StatusCode)))
+		check.Fix = "pvtr install needs the hub; check the hub URL (--hub-url, config hub-url, PVTR_HUB_URL), or try again later"
+		return check
+	}
+	check.Status = doctorOK
+	check.Detail = shown
+	return check
+}
+
+// displayHubURL is the hub URL as doctor prints it: only its scheme and host.
+// The rest can hold a credential (a user name, password, or query token), and
+// the URL can come from a config.yml in the current directory, so nothing
+// else of it reaches the output or CI logs. ok is false when the URL does not
+// parse as an http or https URL with a host; doctor then prints none of it.
+func displayHubURL(hubURL string) (shown string, ok bool) {
+	u, err := url.Parse(hubURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", false
+	}
+	return printableText(u.Scheme + "://" + u.Host), true
+}
+
+// doctorErrorText is err as doctor prints it. A *url.Error is unwrapped,
+// since it repeats the request URL with any user name or query token in it,
+// and runes that are not printable are dropped, since the rest can quote what
+// a server sent, such as the names in a TLS certificate, which could carry
+// terminal escape sequences.
+func doctorErrorText(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+	return printableText(err.Error())
+}
+
+// printableText drops every rune unicode.IsPrint rejects, such as escape and
+// other control characters.
+func printableText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
+// writeDoctorReport prints one aligned line per check, with the fix under
+// each warning and failure, and a summary.
+func writeDoctorReport(w io.Writer, report doctorReport) {
+	_, _ = fmt.Fprintf(w, "pvtr %s\n\n", report.Version)
+	counts := map[string]int{}
+	for _, check := range report.Checks {
+		counts[check.Status]++
+		_, _ = fmt.Fprintf(w, "[%s]\t%s\t%s\n", check.Status, check.Name, check.Detail)
+		for _, f := range check.Findings {
+			_, _ = fmt.Fprintf(w, "\t\t%s\n", f)
+		}
+		if check.Fix != "" {
+			_, _ = fmt.Fprintf(w, "\t\tfix: %s\n", check.Fix)
+		}
+	}
+	_, _ = fmt.Fprintln(w)
+	summary := fmt.Sprintf("%d ok, %s, %d failed", counts[doctorOK], plural(counts[doctorWarn], "warning"), counts[doctorFail])
+	if n := counts[doctorSkip]; n > 0 {
+		summary += fmt.Sprintf(", %d skipped", n)
+	}
+	_, _ = fmt.Fprintln(w, summary+".")
+}

@@ -95,6 +95,9 @@ func (c *CLI) addConfigCmd() {
 		Use:   "config",
 		Short: "Work with the pvtr config file.",
 		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
 
 	validateCmd := &cobra.Command{
