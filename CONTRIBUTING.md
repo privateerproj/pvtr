@@ -237,4 +237,4 @@ For significant features or breaking changes, please open an issue first to disc
 
 **[Browse all projects →](https://github.com/privateerproj)**
 
-For SDK usage, CLI command reference, and the developers guide, visit **[privateerproj.com/docs/developers/](https://privateerproj.com/docs/developers/)**.
+For SDK usage, CLI command reference, and the developers guide, visit the **[Privateer documentation library](https://privateerproj.com/library/)**.
