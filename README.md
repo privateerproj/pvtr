@@ -81,6 +81,8 @@ Plugins are published to grc.store and named by a coordinate, `<namespace>/<plug
 pvtr list --installable
 ```
 
+You can also filter plugins by keyword with `pvtr search <term>` (add `--signed` to show only signed releases, or `--json` for scripts).
+
 To scan a GitHub repo against the _Open Source Project Security Baseline_, use `openssf/github-repo` ([source](https://github.com/ossf/pvtr-github-repo-scanner)). Install it with `pvtr install openssf/github-repo`, not from the plugin's releases page. The releases download skips the signature and identity checks that `pvtr install` runs. The steps below use it as the example.
 
 ### Step 4: Install & Verify Your Plugins
