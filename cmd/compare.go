@@ -136,11 +136,11 @@ be read exits with status 3.`,
 
 			baseline, err := readRunResults(args[0], target)
 			if err != nil {
-				return &internalError{err: fmt.Errorf("baseline: %w", err)}
+				return newInternalError("baseline: %w", err)
 			}
 			current, err := readRunResults(args[1], target)
 			if err != nil {
-				return &internalError{err: fmt.Errorf("current: %w", err)}
+				return newInternalError("current: %w", err)
 			}
 			cmp := compareRuns(baseline, current)
 
