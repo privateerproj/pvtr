@@ -142,6 +142,7 @@ set, every target is checked. Exits with status 1 when there are errors.`,
 	validateCmd.Flags().String("target", "", "Only check this target (and the config as a whole)")
 
 	configCmd.AddCommand(validateCmd)
+	configCmd.AddCommand(c.newConfigShowCmd())
 	c.rootCmd.AddCommand(configCmd)
 }
 

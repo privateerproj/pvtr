@@ -128,6 +128,8 @@ pvtr init --plugin openssf/github-repo --catalog osps-baseline --applicability m
 
 Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a plugin that is not installed, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step.
 
+To see what each target will actually run with, `pvtr config show` prints its plugin and binary, output, loglevel, policy and every var after the config file, `PVTR_*` environment variables and flags are combined, and names where each value comes from. Sensitive vars are redacted; `--format json` gives the same report for scripts.
+
 ### Step 6: Run and Read the Results
 
 ```bash
