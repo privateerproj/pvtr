@@ -127,7 +127,7 @@ The hub tests in the same package run pvtr against a fake grc.store hub and regi
 pvtr/
 ├── .github/
 │   └── workflows/      # CI configurations
-├── cmd/                # CLI commands (run, list, generate-plugin, init, doctor, config, etc.)
+├── cmd/                # CLI commands (run, list, generate-plugin, install, publish, login/logout, benchmark, init, doctor, config, env, version)
 ├── docs/               # Additional project documentation
 ├── test/               # Test data, fixtures, and shell/e2e integration tests
 ├── main.go             # Application entry point
