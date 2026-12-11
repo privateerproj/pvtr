@@ -97,7 +97,7 @@ Every plugin installed this way is checked before it is written to disk: its Sig
 
 The default location for plugin binaries is `$HOME/.privateer/bin`. You may specify a different location at runtime via `--binaries-path` if you install your plugins elsewhere.
 
-To review the plugins you have installed, run `pvtr list`.
+To review the plugins you have installed, run `pvtr list`. To re-check installed plugin binaries against the digests recorded at install, run `pvtr verify` (or `pvtr verify --json` in CI).
 
 To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` or `pvtr version` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
 
