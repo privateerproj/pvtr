@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -218,8 +220,8 @@ func TestExecute(t *testing.T) {
 	c.Execute()
 
 	output := buf.String()
-	if !strings.Contains(output, "pvtr root command") {
-		t.Errorf("expected output to contain 'pvtr root command', got: %s", output)
+	if !strings.Contains(output, "pvtr is a validation framework") {
+		t.Errorf("expected output to contain 'pvtr is a validation framework', got: %s", output)
 	}
 	if !strings.Contains(output, "Available Commands:") {
 		t.Errorf("expected output to contain 'Available Commands:', got: %s", output)
@@ -1146,6 +1148,258 @@ func TestCLI_ReuseDoesNotLeakSilenceFlags(t *testing.T) {
 
 	assertReuse("run", "run", int(command.TestFail), func() { runCode = int(command.TestPass) })
 	assertReuse("generate-plugin", "generate-plugin", int(command.InternalError), func() { genCode = int(command.TestPass) })
+}
+
+type cliTestContextKey struct{}
+
+func TestExecuteWithContext_PropagatesContext(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	var buf bytes.Buffer
+	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+	c.rootCmd.SetOut(&buf)
+	c.rootCmd.SetErr(&buf)
+	c.rootCmd.SetArgs([]string{"run"})
+
+	origRunFn := runFn
+	defer func() { runFn = origRunFn }()
+
+	var receivedCtx context.Context
+	runFn = func(ctx context.Context, c *CLI) int {
+		receivedCtx = ctx
+		return 0
+	}
+
+	ctx := context.WithValue(context.Background(), cliTestContextKey{}, "cli-context-val")
+	if code := c.executeWithContext(ctx); code != int(command.TestPass) {
+		t.Fatalf("expected executeWithContext() to return %d (TestPass), got %d", int(command.TestPass), code)
+	}
+
+	if receivedCtx == nil {
+		t.Fatal("expected runFn to receive context from ExecuteContext, got nil")
+	}
+	if val, ok := receivedCtx.Value(cliTestContextKey{}).(string); !ok || val != "cli-context-val" {
+		t.Errorf("expected context value 'cli-context-val', got %v", val)
+	}
+}
+
+func TestSignalContext_CancelsOnSignal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGINT self-signaling is not supported on Windows")
+	}
+
+	ctx, stop := signalContext()
+	defer stop()
+
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatalf("failed to find current process: %v", err)
+	}
+	if err := p.Signal(syscall.SIGINT); err != nil {
+		t.Fatalf("failed to send SIGINT: %v", err)
+	}
+
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected signalContext to cancel on SIGINT")
+	}
+}
+
+func TestShouldUseSignalContext(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{
+			name: "benchmark directly",
+			args: []string{"benchmark", "myplugin"},
+			want: false,
+		},
+		{
+			name: "benchmark after short config flag",
+			args: []string{"-c", "cfg.yml", "benchmark", "myplugin"},
+			want: false,
+		},
+		{
+			name: "benchmark after long loglevel flag",
+			args: []string{"--loglevel", "debug", "benchmark", "myplugin"},
+			want: false,
+		},
+		{
+			name: "run command uses signal context",
+			args: []string{"run"},
+			want: true,
+		},
+		{
+			name: "list after config flag uses signal context",
+			args: []string{"-c", "cfg.yml", "list"},
+			want: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := c.shouldUseSignalContext(tc.args); got != tc.want {
+				t.Errorf("shouldUseSignalContext(%v) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExecute_CanceledReturnsAborted(t *testing.T) {
+	setupIsolatedEnv := func(t *testing.T) {
+		t.Helper()
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+	}
+
+	t.Run("signal context canceled returns Aborted and leaves stdout/stderr empty", func(t *testing.T) {
+		setupIsolatedEnv(t)
+		var outBuf, errBuf bytes.Buffer
+		c := newTestCLI(&outBuf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SilenceErrors = true
+		c.rootCmd.SilenceUsage = true
+		c.rootCmd.PersistentPreRun = c.persistentPreRun
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.AddCommand(&cobra.Command{
+			Use: "cancel-nil",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				return context.Canceled
+			},
+		})
+		c.rootCmd.SetArgs([]string{"cancel-nil"})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		if code := c.executeWithContext(ctx); code != int(command.Aborted) {
+			t.Errorf("expected executeWithContext() to return %d (Aborted) when ctx is canceled, got %d", int(command.Aborted), code)
+		}
+		if outBuf.String() != "" {
+			t.Errorf("expected empty stdout/usage on signal cancel, got %q", outBuf.String())
+		}
+		if errBuf.String() != "" {
+			t.Errorf("expected empty stderr on signal cancel, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("generic runtime error prints Error line without usage", func(t *testing.T) {
+		setupIsolatedEnv(t)
+		var outBuf, errBuf bytes.Buffer
+		c := newTestCLI(&outBuf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SilenceErrors = true
+		c.rootCmd.SilenceUsage = true
+		c.rootCmd.PersistentPreRun = c.persistentPreRun
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.AddCommand(&cobra.Command{
+			Use: "boom-cmd",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				return errors.New("boom")
+			},
+		})
+		c.rootCmd.SetArgs([]string{"boom-cmd"})
+
+		if code := c.executeWithContext(context.Background()); code != int(command.TestFail) {
+			t.Errorf("expected executeWithContext() to return %d (TestFail), got %d", int(command.TestFail), code)
+		}
+		if outBuf.String() != "" {
+			t.Errorf("expected no usage on runtime error, got %q", outBuf.String())
+		}
+		if got := errBuf.String(); got != "Error: boom\n" {
+			t.Errorf("expected stderr %q, got %q", "Error: boom\n", got)
+		}
+	})
+
+	t.Run("unrelated context.Canceled error with live ctx returns TestFail", func(t *testing.T) {
+		setupIsolatedEnv(t)
+		var outBuf, errBuf bytes.Buffer
+		c := newTestCLI(&outBuf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SilenceErrors = true
+		c.rootCmd.SilenceUsage = true
+		c.rootCmd.PersistentPreRun = c.persistentPreRun
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.AddCommand(&cobra.Command{
+			Use: "cancel-err",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				return context.Canceled
+			},
+		})
+		c.rootCmd.SetArgs([]string{"cancel-err"})
+
+		if code := c.executeWithContext(context.Background()); code != int(command.TestFail) {
+			t.Errorf("expected executeWithContext() to return %d (TestFail) for unrelated context.Canceled, got %d", int(command.TestFail), code)
+		}
+		if outBuf.String() != "" {
+			t.Errorf("expected no usage on runtime error, got %q", outBuf.String())
+		}
+	})
+
+	t.Run("flag parse error keeps Error before Usage", func(t *testing.T) {
+		setupIsolatedEnv(t)
+		var combined bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&combined)
+		c.rootCmd.SetErr(&combined)
+		c.rootCmd.SetArgs([]string{"list", "--bogus"})
+
+		if code := c.executeWithContext(context.Background()); code != int(command.BadUsage) {
+			t.Errorf("expected executeWithContext() to return %d (BadUsage), got %d", int(command.BadUsage), code)
+		}
+		out := combined.String()
+		errIdx := strings.Index(out, "Error: unknown flag: --bogus")
+		usageIdx := strings.Index(out, "Usage:")
+		if errIdx < 0 {
+			t.Fatalf("expected output to contain Error line, got %q", out)
+		}
+		if usageIdx < 0 {
+			t.Fatalf("expected output to contain Usage block, got %q", out)
+		}
+		if errIdx >= usageIdx {
+			t.Errorf("expected Error: (at %d) to appear before Usage: (at %d), got %q", errIdx, usageIdx, out)
+		}
+		if count := strings.Count(out, "Error:"); count != 1 {
+			t.Errorf("expected Error: to appear once, got %d in %q", count, out)
+		}
+	})
+}
+
+func TestSetupCloseHandler_CleanupIdempotent(t *testing.T) {
+	var buf bytes.Buffer
+	c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+	cleanup := c.setupCloseHandler()
+	if cleanup == nil {
+		t.Fatal("expected cleanup function to be non-nil")
+	}
+
+	// Calling cleanup stops signal notifications and closes the done channel.
+	cleanup()
+
+	// Calling cleanup a second time must be safe and idempotent (no panic on closed channel).
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("unexpected panic on second cleanup call: %v", r)
+		}
+	}()
+	cleanup()
 }
 
 func TestDefaultBinariesPath_NoHome(t *testing.T) {
