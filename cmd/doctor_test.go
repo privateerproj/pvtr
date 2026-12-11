@@ -230,6 +230,17 @@ func TestDoctorCheckPlugins(t *testing.T) {
 		manifest, err := loadManifestPlugins(binDir)
 		expectDoctorCheck(t, doctorCheckPlugins(binDir, manifest, err), doctorFail, "cannot read")
 	})
+	t.Run("a missing binary warns", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		plugin := doctorGrcPlugin("acme/a", "1.0.0")
+		doctorInstall(t, binDir, []manifestPlugin{plugin}, plugin.BinaryPath)
+		manifest, err := loadManifestPlugins(binDir)
+		check := doctorCheckPlugins(binDir, manifest, err)
+		expectDoctorCheck(t, check, doctorWarn, "acme/a@1.0.0 (missing)")
+		if !strings.Contains(check.Fix, "reinstall") {
+			t.Errorf("fix %q", check.Fix)
+		}
+	})
 	t.Run("lists what pvtr env lists", func(t *testing.T) {
 		binDir := doctorEnv(t)
 		doctorInstall(t, binDir, []manifestPlugin{
@@ -579,8 +590,9 @@ func TestDoctorCmd_FailureExitsNonZero(t *testing.T) {
 		"fix: fix each finding above; pvtr config validate reports the same list",
 		"[fail] plugins",
 		"cannot read " + filepath.Join(binDir, pluginManifestFile),
+		"[skip] plugin-binaries skipped (plugins.json does not parse)",
 		"[skip] hub             skipped (--offline)",
-		", 2 failed, 1 skipped.",
+		", 2 failed, 2 skipped.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in:\n%s", want, out)
@@ -602,14 +614,14 @@ func TestDoctorCmd_JSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, out)
 	}
-	if !report.Healthy || report.Version != "1.2.3" || len(report.Checks) != 6 {
+	if !report.Healthy || report.Version != "1.2.3" || len(report.Checks) != 7 {
 		t.Errorf("unexpected report: %+v", report)
 	}
 	names := make([]string, len(report.Checks))
 	for i, c := range report.Checks {
 		names[i] = c.Name
 	}
-	if got := strings.Join(names, ","); got != "pvtr,config,binaries-path,plugins,write-directory,hub" {
+	if got := strings.Join(names, ","); got != "pvtr,config,binaries-path,plugins,plugin-binaries,write-directory,hub" {
 		t.Errorf("checks = %s", got)
 	}
 }

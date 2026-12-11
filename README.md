@@ -174,22 +174,7 @@ make testcov
 
 ### Project Structure
 
-```bash
-pvtr/
-├── .github/
-│   └── workflows/      # CI configurations
-├── cmd/                # CLI commands (run, list, generate-plugin, etc.)
-├── docs/               # Additional project documentation
-├── test/               # Test data, fixtures, and shell/integration tests
-├── main.go             # Application entry point
-├── main_test.go        # Top-level tests
-├── go.mod              # Go module definition
-├── go.sum              # Dependency checksums
-├── Makefile            # Build and development targets
-├── .goreleaser.yaml    # Multi-platform release configuration
-├── install.sh          # Installation script
-└── Dockerfile          # Container image definition
-```
+See [Project Structure](CONTRIBUTING.md#project-structure) in the contributing guide for an overview of the repository layout.
 
 ## Security
 

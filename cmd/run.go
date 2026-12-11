@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -16,7 +15,8 @@ var runFn = func(ctx context.Context, c *CLI) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	c.setupCloseHandler()
+	cleanup := c.setupCloseHandler()
+	defer cleanup()
 	return harness.Run(ctx, c.writer, c.logger, harness.GetPlugins)
 }
 
@@ -27,12 +27,13 @@ func (c *CLI) addRunCmd() {
 		Long: `
 When everything is battoned down, it is time to run forth.`,
 		Args: cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			c.logger.Trace("run called")
 			exitCode := runFn(cmd.Context(), c)
-			if exitCode != 0 {
-				os.Exit(exitCode)
+			if exitCode == 0 {
+				return nil
 			}
+			return newSilentExitError(exitCode)
 		},
 	}
 	// Execution-specific flags (output, write-directory, etc.) live on the run

@@ -4,11 +4,13 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 
@@ -44,10 +46,24 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	}
 
 	c.rootCmd = &cobra.Command{
-		Use:              "pvtr",
-		Short:            "pvtr root command",
+		Use:   "pvtr",
+		Short: "Run security and compliance checks with plugins",
+		Long: `pvtr is a validation framework for security and compliance checks.
+It runs plugins against your targets and writes the results to files.
+
+Get started:
+  pvtr list --installable   see which plugins you can install
+  pvtr install <plugin>     install one, e.g. openssf/github-repo
+  pvtr init                 write a starter config.yml
+  pvtr config validate      check the config for problems
+  pvtr run -c config.yml    run the plugins listed in your config`,
 		PersistentPreRun: c.persistentPreRun,
+		SilenceErrors:    true,
+		SilenceUsage:     true,
 	}
+	c.rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return newBadUsageError(err)
+	})
 
 	command.SetBase(c.rootCmd)
 	harness.SetHarnessFlags(c.rootCmd)
@@ -66,11 +82,27 @@ func NewCLI(version, commitHash, builtAt string) *CLI {
 	c.addLoginCmds()
 	c.addBenchmarkCmd()
 	c.addDoctorCmd()
+	c.rootCmd.InitDefaultHelpCmd()
+	c.rootCmd.InitDefaultCompletionCmd()
+	wrapCommandArgs(c.rootCmd)
 
 	return c
 }
 
-// Execute runs the root command. This is called by main.main().
+// signalContext returns a context cancelled on SIGINT/SIGTERM and restores
+// default OS signal handling on the first signal so a second signal terminates
+// the process immediately.
+func signalContext() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	stopAfter := context.AfterFunc(ctx, stop)
+	return ctx, func() {
+		stopAfter()
+		stop()
+	}
+}
+
+// Execute runs the root command with a signal-cancelled context and exits with the resulting status code.
+// This is called by main.main().
 func (c *CLI) Execute() {
 	if code := c.execute(); code != 0 {
 		os.Exit(code)
@@ -78,29 +110,160 @@ func (c *CLI) Execute() {
 }
 
 func (c *CLI) execute() int {
-	if err := c.rootCmd.Execute(); err != nil {
-		// Match only pvtr's own internalError, not wrapped foreign errors
-		// such as *exec.ExitError that also implement ExitCode() int.
-		var ie *internalError
-		if errors.As(err, &ie) {
-			return ie.ExitCode()
-		}
-		return int(command.TestFail)
+	return c.executeWithArgs(os.Args[1:])
+}
+
+func (c *CLI) shouldUseSignalContext(args []string) bool {
+	// Skip NotifyContext for `benchmark` until the SDK threads ctx through it;
+	// otherwise the first Ctrl-C cancels a context benchmark never reads.
+	resolved, _, err := c.rootCmd.Find(args)
+	return err != nil || resolved == nil || resolved.Name() != "benchmark"
+}
+
+func (c *CLI) executeWithArgs(args []string) int {
+	if !c.shouldUseSignalContext(args) {
+		return c.executeWithContext(context.Background())
 	}
-	return int(command.TestPass)
+	ctx, stop := signalContext()
+	defer stop()
+	return c.executeWithContext(ctx)
+}
+
+func (c *CLI) executeWithContext(ctx context.Context) int {
+	executedCmd, err := c.rootCmd.ExecuteContextC(ctx)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return int(command.Aborted)
+	}
+	if err == nil {
+		return int(command.TestPass)
+	}
+
+	// Match only pvtr's exitCodeError, the SDK's harness.ExitCodeError, or
+	// Cobra command/flag validation failures—not foreign errors such as
+	// *exec.ExitError that also implement ExitCode() int.
+	var exitErr *exitCodeError
+	var sdkExitErr *harness.ExitCodeError
+	var code int
+	var silent, printUsage bool
+
+	switch {
+	case errors.As(err, &exitErr):
+		code = exitErr.ExitCode()
+		silent = exitErr.isSilent()
+		printUsage = code == int(command.BadUsage) && !silent
+	case errors.As(err, &sdkExitErr):
+		code = harness.ExitCode(err)
+		printUsage = code == int(command.BadUsage) && (executedCmd == nil || !executedCmd.SilenceUsage)
+	case isRootLookupError(executedCmd, c.rootCmd):
+		code = int(command.BadUsage)
+		printUsage = true
+	default:
+		code = int(command.TestFail)
+	}
+
+	// Root silences Cobra's automatic printing for NewCLI so execute() owns the
+	// output policy centrally without mutating per-command Silence* flags.
+	if c.rootCmd.SilenceErrors && !silent {
+		target := executedCmd
+		if target == nil {
+			target = c.rootCmd
+		}
+		target.PrintErrln(target.ErrPrefix(), err.Error())
+		if printUsage {
+			target.Println(target.UsageString())
+		}
+	}
+
+	return code
+}
+
+// wrapCommandArgs recursively wraps every registered subcommand's Args
+// validator with badUsageArgs and chains PreRunE validation on runnable
+// commands so required-flag and flag-group errors exit with command.BadUsage.
+func wrapCommandArgs(cmd *cobra.Command) {
+	for _, sub := range cmd.Commands() {
+		wrapCommandValidation(sub)
+		wrapCommandArgs(sub)
+	}
+}
+
+func wrapCommandValidation(cmd *cobra.Command) {
+	if cmd.Args != nil {
+		cmd.Args = badUsageArgs(cmd.Args)
+	}
+	if !cmd.Runnable() {
+		return
+	}
+
+	origPreRun := cmd.PreRun
+	origPreRunE := cmd.PreRunE
+	// Cobra ignores PreRun once PreRunE is set, so preserve PreRun inside PreRunE
+	// and clear it before attaching validation.
+	cmd.PreRun = nil
+	cmd.PreRunE = func(c *cobra.Command, args []string) error {
+		if origPreRunE != nil {
+			if err := origPreRunE(c, args); err != nil {
+				return err
+			}
+		} else if origPreRun != nil {
+			origPreRun(c, args)
+		}
+		if err := c.ValidateRequiredFlags(); err != nil {
+			return newBadUsageError(err)
+		}
+		if err := c.ValidateFlagGroups(); err != nil {
+			return newBadUsageError(err)
+		}
+		return nil
+	}
+}
+
+// badUsageArgs wraps a Cobra positional argument validator so any validation
+// error exits with command.BadUsage while preserving Cobra's message.
+func badUsageArgs(fn cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := fn(cmd, args); err != nil {
+			var sdkErr *harness.ExitCodeError
+			if errors.As(err, &sdkErr) {
+				return err
+			}
+			return newBadUsageError(err)
+		}
+		return nil
+	}
+}
+
+// isRootLookupError reports whether err came from Cobra failing to match a
+// subcommand on the non-runnable root command (e.g. `pvtr foo`).
+func isRootLookupError(executedCmd, rootCmd *cobra.Command) bool {
+	return executedCmd == rootCmd && !rootCmd.Runnable()
 }
 
 // setupCloseHandler creates a signal listener on a new goroutine which will notify
 // the program if it receives an interrupt from the OS (SIGINT or SIGTERM).
+// It returns a cleanup function that stops signal notifications and terminates
+// the listener goroutine.
 // Shared across subcommands that perform long-running or interruptible work.
-func (c *CLI) setupCloseHandler() {
+func (c *CLI) setupCloseHandler() func() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
 	go func() {
-		<-ch
-		c.logger.Error("Execution was aborted by user")
-		os.Exit(int(command.Aborted))
+		select {
+		case <-ch:
+			c.logger.Error("Execution was aborted by user")
+			os.Exit(int(command.Aborted))
+		case <-done:
+		}
 	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			signal.Stop(ch)
+			close(done)
+		})
+	}
 }
 
 // persistentPreRun initializes the logger and writer for use by all commands.
