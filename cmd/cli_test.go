@@ -37,6 +37,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 		"install",
 		"uninstall",
 		"verify",
+		"outdated",
 		"publish",
 		"login",
 		"logout",
