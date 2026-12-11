@@ -77,6 +77,7 @@ Get started:
 	c.addListCmd()
 	c.addSearchCmd()
 	c.addConfigCmd()
+	c.addCompareCmd()
 	c.addGenPluginCmd()
 	c.addInstallCmd()
 	c.addUninstallCmd()
