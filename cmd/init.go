@@ -93,7 +93,7 @@ by hand; see the plugin's README.`,
 			notes := cmd.OutOrStdout()
 			if path == initStdoutPath {
 				if _, err := cmd.OutOrStdout().Write(data); err != nil {
-					return fmt.Errorf("writing config: %w", err)
+					return newInternalError("writing config: %w", err)
 				}
 				// Keep stdout pure YAML so it can be redirected to a file.
 				notes = cmd.ErrOrStderr()
@@ -101,6 +101,7 @@ by hand; see the plugin's README.`,
 				if err := writeInitConfig(path, data, force); err != nil {
 					return err
 				}
+				// The config is already written; informational notes are best-effort.
 				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, pluralTargets(len(targets)), targetNames(targets))
 			}
 			if fromExample {
