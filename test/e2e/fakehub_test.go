@@ -127,6 +127,12 @@ func (h *fakeHub) setNoRegistry(v bool) {
 	h.noRegistry = v
 }
 
+func (h *fakeHub) setPlugin(coordinate string, rec pluginRecord) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.plugins[coordinate] = rec
+}
+
 // seen returns the request paths so far.
 func (h *fakeHub) seen() []string {
 	h.mu.Lock()
