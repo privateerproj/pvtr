@@ -499,7 +499,7 @@ func TestInitCmd_InstalledPluginsAndPolicyFlags(t *testing.T) {
 		"b/two@v1":{"name":"b/two","version":"v1","binaryPath":"two"},
 		"a/one@v1":{"name":"a/one","version":"v1","binaryPath":"one"}
 	}}`)
-	path := filepath.Join(t.TempDir(), "ci.yml")
+	path := filepath.Join(t.TempDir(), "ci.yaml")
 
 	stdout, _, err := runInit(t, pluginsDir, path, "--catalog", "osps-baseline", "--applicability", "maturity-1")
 	if err != nil {
@@ -632,6 +632,37 @@ func TestInitCmd_ExistingFileNeedsForce(t *testing.T) {
 	}
 	if cfg := parseGenerated(t, readFile(t, path)); cfg.Targets["x"].Plugin != "a/x" {
 		t.Errorf("expected --force to replace the file, got:\n%s", readFile(t, path))
+	}
+}
+
+func TestInitCmd_RejectsUnsupportedOutputExtensions(t *testing.T) {
+	for _, name := range []string{"config.json", "config.toml", "config", "config.YAML"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			_, _, err := runInit(t, t.TempDir(), path, "-p", "a/x")
+			if err == nil || !strings.Contains(err.Error(), "use a .yml or .yaml filename") {
+				t.Errorf("expected a YAML filename error, got: %v", err)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("expected no config file to be written, stat error: %v", err)
+			}
+		})
+	}
+}
+
+func TestInitCmd_ForceKeepsFileWithUnsupportedExtension(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	original := []byte("{}\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	_, _, err := runInit(t, t.TempDir(), path, "-p", "a/x", "--force")
+	if err == nil || !strings.Contains(err.Error(), "use a .yml or .yaml filename") {
+		t.Errorf("expected a YAML filename error, got: %v", err)
+	}
+	if got := readFile(t, path); !bytes.Equal(got, original) {
+		t.Errorf("existing file was modified: %q", got)
 	}
 }
 
