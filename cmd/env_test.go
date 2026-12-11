@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -266,6 +267,40 @@ func TestEnvCmd_ConfigStatusNotFound(t *testing.T) {
 	}
 	if !strings.Contains(output, nonExistentPath) {
 		t.Errorf("expected output to contain config path %q, got:\n%s", nonExistentPath, output)
+	}
+}
+
+func TestEnvCmd_ConfigStatusInvalid(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Setenv("PVTR_CONFIG", "")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	badPath := filepath.Join(t.TempDir(), "bad.yml")
+	if err := os.WriteFile(badPath, []byte("services: [unclosed\n"), 0644); err != nil {
+		t.Fatalf("failed to write bad config: %v", err)
+	}
+
+	var buf bytes.Buffer
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetOut(&buf)
+	c.rootCmd.SetErr(&buf)
+	c.rootCmd.SetArgs([]string{"env", "--config", badPath})
+
+	if err := c.rootCmd.Execute(); err != nil {
+		t.Fatalf("unexpected error executing env command: %v", err)
+	}
+
+	output := buf.String()
+	if !strings.Contains(output, "(invalid)") {
+		t.Errorf("expected output to contain '(invalid)', got:\n%s", output)
+	}
+	if !strings.Contains(output, badPath) {
+		t.Errorf("expected output to contain config path %q, got:\n%s", badPath, output)
 	}
 }
 

@@ -54,6 +54,7 @@ const (
 	configStatusNone     = "none"
 	configStatusFound    = "found"
 	configStatusNotFound = "not found"
+	configStatusInvalid  = "invalid"
 )
 
 // envInfo is everything `pvtr env` reports. The JSON field names are part of
@@ -112,10 +113,12 @@ func (c *CLI) collectEnvInfo() envInfo {
 	cfg := envConfig{Status: configStatusNone}
 	if configFile := viper.ConfigFileUsed(); configFile != "" {
 		cfg.Path = configFile
-		if _, err := os.Stat(configFile); err == nil {
-			cfg.Status = configStatusFound
-		} else {
+		if _, err := os.Stat(configFile); err != nil {
 			cfg.Status = configStatusNotFound
+		} else if c.configErr != nil {
+			cfg.Status = configStatusInvalid
+		} else {
+			cfg.Status = configStatusFound
 		}
 	}
 

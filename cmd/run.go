@@ -34,6 +34,9 @@ Use -l info to see each check as it runs.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c.logger.Trace("run called")
+			if c.configErr != nil {
+				return newBadUsageErrorNoUsage(c.configErr)
+			}
 			exitCode := runFn(cmd.Context(), c)
 			if exitCode == 0 {
 				return nil
