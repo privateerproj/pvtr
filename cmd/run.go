@@ -24,8 +24,13 @@ func (c *CLI) addRunCmd() {
 	runCmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run plugins that have been specified in the config.",
-		Long: `
-When everything is battoned down, it is time to run forth.`,
+		Long: `Run every target in the config with the plugin it names.
+
+pvtr reads the file passed with -c, or ./config.yml, or ~/.privateer/config.yml.
+Results are written to evaluation_results/<target>/ (change it with -w), with the run log next to them.
+
+pvtr logs at error level by default, so a run where every check passes prints nothing.
+Use -l info to see each check as it runs.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c.logger.Trace("run called")
