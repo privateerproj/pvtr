@@ -93,7 +93,7 @@ by hand; see the plugin's README.`,
 			notes := cmd.OutOrStdout()
 			if path == initStdoutPath {
 				if _, err := cmd.OutOrStdout().Write(data); err != nil {
-					return newInternalError("writing init output: %w", err)
+					return newInternalError("writing config: %w", err)
 				}
 				// Keep stdout pure YAML so it can be redirected to a file.
 				notes = cmd.ErrOrStderr()
@@ -101,18 +101,13 @@ by hand; see the plugin's README.`,
 				if err := writeInitConfig(path, data, force); err != nil {
 					return err
 				}
-				if _, err := fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, pluralTargets(len(targets)), targetNames(targets)); err != nil {
-					return newInternalError("writing init output: %w", err)
-				}
+				// The config is already written; informational notes are best-effort.
+				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, pluralTargets(len(targets)), targetNames(targets))
 			}
 			if fromExample {
-				if _, err := fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install %s\n", initExamplePlugin, initExamplePlugin); err != nil {
-					return newInternalError("writing init output: %w", err)
-				}
+				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install %s\n", initExamplePlugin, initExamplePlugin)
 			}
-			if err := printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0); err != nil {
-				return newInternalError("writing init output: %w", err)
-			}
+			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0)
 			return nil
 		},
 	}
@@ -355,7 +350,7 @@ func writeInitConfig(path string, data []byte, force bool) error {
 
 // printInitNextSteps tells the user what to fill in before running, and how
 // to check and run the config.
-func printInitNextSteps(w io.Writer, path string, placeholders bool) error {
+func printInitNextSteps(w io.Writer, path string, placeholders bool) {
 	configFlag := ""
 	if path != initStdoutPath {
 		shadow := shadowingConfig()
@@ -363,27 +358,16 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool) error {
 			configFlag = " -c " + shellQuote(path)
 		}
 		if filepath.Clean(path) == defaultInitPath && shadow != "" {
-			if _, err := fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", shadow, defaultInitPath); err != nil {
-				return err
-			}
+			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", shadow, defaultInitPath)
 		}
 	}
-	if _, err := fmt.Fprintln(w, "Next steps:"); err != nil {
-		return err
-	}
+	_, _ = fmt.Fprintln(w, "Next steps:")
 	if placeholders {
-		if _, err := fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability)."); err != nil {
-			return err
-		}
+		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
 	}
-	if _, err := fmt.Fprintln(w, "  - Add the vars each plugin needs; see its README."); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(w, "  - Check it: pvtr config validate%s\n", configFlag); err != nil {
-		return err
-	}
-	_, err := fmt.Fprintf(w, "  - Run: pvtr run%s\n", configFlag)
-	return err
+	_, _ = fmt.Fprintln(w, "  - Add the vars each plugin needs; see its README.")
+	_, _ = fmt.Fprintf(w, "  - Check it: pvtr config validate%s\n", configFlag)
+	_, _ = fmt.Fprintf(w, "  - Run: pvtr run%s\n", configFlag)
 }
 
 // shadowingConfig returns the config file in the current directory that pvtr

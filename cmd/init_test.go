@@ -612,7 +612,31 @@ func TestInitCmd_StdoutIsPureYAML(t *testing.T) {
 	}
 }
 
-func TestInitCmd_OutputFailureReturnsError(t *testing.T) {
+func TestInitCmd_StdoutWriteFailureReturnsInternalError(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Cleanup(viper.Reset)
+
+	var stderr bytes.Buffer
+	c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "hash", "date")
+	c.addInitCmd()
+	c.rootCmd.SetOut(&failingWriter{})
+	c.rootCmd.SetErr(&stderr)
+	c.rootCmd.SetArgs([]string{"init", initStdoutPath, "-p", "a/x"})
+
+	err := c.rootCmd.Execute()
+	if !errors.Is(err, errWriteFailed) {
+		t.Fatalf("expected config output error %v, got %v", errWriteFailed, err)
+	}
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.InternalError) {
+		t.Errorf("expected internal error exit code, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "writing config") {
+		t.Errorf("expected config write context, got %v", err)
+	}
+}
+
+func TestInitCmd_NotesFailureIsBestEffort(t *testing.T) {
 	for _, path := range []string{"config.yml", initStdoutPath} {
 		t.Run(path, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -630,16 +654,8 @@ func TestInitCmd_OutputFailureReturnsError(t *testing.T) {
 			}
 			c.rootCmd.SetArgs([]string{"init", path, "-p", "a/x"})
 
-			err := c.rootCmd.Execute()
-			if !errors.Is(err, errWriteFailed) {
-				t.Fatalf("expected output error %v, got %v", errWriteFailed, err)
-			}
-			var exitErr *exitCodeError
-			if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.InternalError) {
-				t.Errorf("expected internal error exit code, got %v", err)
-			}
-			if !strings.Contains(err.Error(), "writing init output") {
-				t.Errorf("expected output context, got %v", err)
+			if err := c.rootCmd.Execute(); err != nil {
+				t.Fatalf("config should succeed despite notes output failure: %v", err)
 			}
 			if path == initStdoutPath {
 				parseGenerated(t, stdout.Bytes())
