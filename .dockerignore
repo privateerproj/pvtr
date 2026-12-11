@@ -1,0 +1,33 @@
+# Build outputs and test binaries
+pvtr
+pvtr.exe
+pvtr-*
+bin/
+dist/
+*.test
+
+# Test and coverage artifacts
+coverage.out
+evaluation_results/
+test_config.yml
+test_plugins/
+**/generated-plugin/
+
+# Local config and secrets (matching .gitignore)
+config*
+**/config*
+!test/data/config.yml
+!.github/ISSUE_TEMPLATE/config.yml
+.env*
+
+# Editor, AI, and OS files
+.vscode/
+.idea/
+.claude/
+.DS_Store
+
+# Temporary files
+*.log
+tmp/
+.worktrees/
+TODO.md
