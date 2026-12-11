@@ -78,6 +78,7 @@ Get started:
 	c.addConfigCmd()
 	c.addGenPluginCmd()
 	c.addInstallCmd()
+	c.addVerifyCmd()
 	c.addPublishCmd()
 	c.addLoginCmds()
 	c.addBenchmarkCmd()
