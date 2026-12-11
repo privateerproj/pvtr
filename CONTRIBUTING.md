@@ -58,14 +58,15 @@ This runs `tidy → test → binary` in sequence and produces a `pvtr` binary in
 
 ### Core Development
 
-| Target          | Description                                                                                    |
-| --------------- | ---------------------------------------------------------------------------------------------- |
-| `make build`    | Full build: runs `tidy`, then `test`, then compiles the binary. Alias for `tidy test binary`.  |
-| `make binary`   | Compile the `pvtr` binary only (no tests, no tidy).                                            |
-| `make test`     | Run `go vet` checks and all unit tests (`go test ./...`).                                      |
-| `make testcov`  | Run tests and vet, report coverage, and enforce the >80% gate.                                 |
-| `make test-e2e` | Generate, install and run a local plugin end to end. See [docs/e2e-test.md](docs/e2e-test.md). |
-| `make tidy`     | Run `go mod tidy` to clean up module dependencies.                                             |
+| Target           | Description                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `make build`     | Full build: runs `tidy`, then `test`, then compiles the binary. Alias for `tidy test binary`.  |
+| `make binary`    | Compile the `pvtr` binary only (no tests, no tidy).                                            |
+| `make test`      | Run `go vet` checks and all unit tests (`go test ./...`).                                      |
+| `make test-race` | Run all tests with the Go race detector enabled (`go test -race ./...`).                       |
+| `make testcov`   | Run tests and vet, report coverage, and enforce the >80% gate.                                 |
+| `make test-e2e`  | Generate, install and run a local plugin end to end. See [docs/e2e-test.md](docs/e2e-test.md). |
+| `make tidy`      | Run `go mod tidy` to clean up module dependencies.                                             |
 
 ### Release Builds
 
