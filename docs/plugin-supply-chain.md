@@ -66,9 +66,9 @@ an unverified copy.
 
 After writing the binary, `pvtr install` also installs every catalog the plugin
 declares, through the same hub and registry. Each catalog's signature is
-verified against the signer identity the hub declares for that catalog, or
-accepted from any valid keyless signer when the hub declares none. Catalogs
-have no local pin.
+verified against the signer identity the hub declares for that catalog. A
+missing signer identity is rejected on first install; catalogs have no local
+pin.
 
 The verified index digest and signer identity are recorded in
 `<binaries-path>/plugins.json`. `pvtr list` does not show them, so check that
@@ -83,14 +83,15 @@ The signer identity is pinned per plugin, and the pin is chosen like this:
   this local pin wins over whatever the hub declares.
 - **First install, and the hub declares an identity:** that identity is
   enforced and becomes the pin. The hub is choosing the signer you trust.
-- **First install, and the hub declares no identity:** any valid keyless
-  signature is accepted, and its identity becomes the pin.
+- **First install, and the hub declares no identity:** the install is rejected
+  before any signed content is accepted. This prevents an untrusted hub
+  response from selecting the local trust anchor.
 
 A fresh CI runner, or any new `--binaries-path`, is always a first install. So
 in those environments, the trust decision rests with the hub you point pvtr at.
 To keep a known identity across fresh environments, carry the `plugins.json`
-from a trusted install forward with the binaries, or compare the signer
-identity in `plugins.json` with the one you expect after installing.
+from a trusted install forward with the binaries. Fresh installs must receive
+the expected identity in trusted hub metadata before signature verification.
 
 ## Air-gapped and internal-registry distribution
 

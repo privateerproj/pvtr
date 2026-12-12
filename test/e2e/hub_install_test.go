@@ -124,6 +124,17 @@ func TestHub_InstallRefusals(t *testing.T) {
 			want:  "plugin index is not signed",
 		},
 		{
+			name: "a first install with no signer identity",
+			setup: func(h *fakeHub) {
+				h.setPlugin("acme/scanner", pluginRecord{
+					Namespace: "acme", PluginID: "scanner", LatestVersion: "1.2.0",
+					Releases: []pluginRelease{{Version: "1.2.0", IndexDigest: h.indexDigest()}},
+				})
+			},
+			arg:  "acme/scanner",
+			want: "hub did not declare a signer identity",
+		},
+		{
 			// The record names the reserved local namespace, so installing it
 			// would write into the tree --local installs use. pvtr refuses any
 			// record that is not for the plugin it asked about.

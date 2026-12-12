@@ -95,7 +95,7 @@ pvtr install <namespace>/<plugin_id>[@<version>]
 
 For example, `pvtr install openssf/github-repo`.
 
-Every plugin installed this way is checked before it is written to disk: its Sigstore signature, its signer identity (pinned the first time you install it), and its full digest chain. See [Plugin Supply-Chain Security](docs/plugin-supply-chain.md) for the trust model, its first-install limits, and installing from an air-gapped or internal registry.
+Every plugin installed this way is checked before it is written to disk: its Sigstore signature, its signer identity (declared by the hub on first install and pinned thereafter), and its full digest chain. See [Plugin Supply-Chain Security](docs/plugin-supply-chain.md) for the trust model and installing from an air-gapped or internal registry.
 
 The default location for plugin binaries is `$HOME/.privateer/bin`. You may specify a different location at runtime via `--binaries-path` if you install your plugins elsewhere.
 
