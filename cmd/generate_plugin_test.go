@@ -49,6 +49,26 @@ func TestGeneratePluginCmd_Flags(t *testing.T) {
 	}
 }
 
+func TestGeneratePluginCmd_HelpNamesRequiredFlags(t *testing.T) {
+	var buf bytes.Buffer
+	c := newTestCLI(&buf, "1.0.0", "hash", "date")
+	c.addGenPluginCmd()
+
+	cmd, _, err := c.rootCmd.Find([]string{"generate-plugin"})
+	if err != nil {
+		t.Fatalf("expected to find generate-plugin command: %v", err)
+	}
+
+	for _, want := range []string{"--source-path", "--service-name", "--organization", "status 4"} {
+		if !strings.Contains(cmd.Long, want) {
+			t.Errorf("expected help text to mention %q", want)
+		}
+	}
+	if cmd.Example == "" {
+		t.Error("expected generate-plugin to have an example")
+	}
+}
+
 func TestGeneratePluginCmd_ViperBindings(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	var buf bytes.Buffer
