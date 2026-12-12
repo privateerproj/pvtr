@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -473,7 +474,9 @@ func TestValidateConfig_VarEnvOverrides(t *testing.T) {
 func validateConfigOutput(t *testing.T, target string) string {
 	t.Helper()
 	var buf bytes.Buffer
-	writeValidationReport(&buf, validateConfig(target))
+	if err := writeValidationReport(&buf, validateConfig(target)); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
 	return buf.String()
 }
 
@@ -533,7 +536,9 @@ func TestWriteValidationReport(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	writeValidationReport(&buf, report)
+	if err := writeValidationReport(&buf, report); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
 
 	want := `Config: /tmp/config.yml
 error: whole config
@@ -550,9 +555,29 @@ ok: a
 
 func TestWriteValidationReport_Valid(t *testing.T) {
 	var buf bytes.Buffer
-	writeValidationReport(&buf, validationReport{ConfigFile: "c.yml", Targets: []string{"only"}})
+	if err := writeValidationReport(&buf, validationReport{ConfigFile: "c.yml", Targets: []string{"only"}}); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
 	if want := "Config: c.yml\nok: only\nConfig is valid (1 target checked).\n"; buf.String() != want {
 		t.Errorf("got %q, want %q", buf.String(), want)
+	}
+}
+
+func TestWriteValidationReport_ReturnsWriteError(t *testing.T) {
+	report := validationReport{ConfigFile: "c.yml", Targets: []string{"only"}}
+	for _, limit := range []int{0, 20} {
+		w := &failingWriter{limit: limit}
+		if err := writeValidationReport(w, report); !errors.Is(err, errWriteFailed) {
+			t.Errorf("limit %d: expected write failure, got %v", limit, err)
+		}
+	}
+
+	w := &failOnceWriter{}
+	if err := writeValidationReport(w, report); !errors.Is(err, errWriteFailed) {
+		t.Fatalf("expected first write failure, got %v", err)
+	}
+	if w.calls != 1 {
+		t.Errorf("expected report to stop after first failed write, got %d writes", w.calls)
 	}
 }
 
@@ -600,6 +625,27 @@ func TestConfigValidateCmd_Valid(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected output to contain %q, got:\n%s", want, out)
 		}
+	}
+}
+
+func TestConfigValidateCmd_OutputFailure(t *testing.T) {
+	loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n"+validPolicy,
+		pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+	var stderr bytes.Buffer
+	c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "hash", "date")
+	c.addConfigCmd()
+	c.rootCmd.SetOut(&failingWriter{})
+	c.rootCmd.SetErr(&stderr)
+	c.rootCmd.SetArgs([]string{"config", "validate"})
+
+	err := c.rootCmd.Execute()
+	if !errors.Is(err, errWriteFailed) {
+		t.Fatalf("expected report write failure, got %v", err)
+	}
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.InternalError) {
+		t.Errorf("expected internal error exit code, got %v", err)
 	}
 }
 
