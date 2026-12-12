@@ -101,6 +101,12 @@ The default location for plugin binaries is `$HOME/.privateer/bin`. You may spec
 
 To review the plugins you have installed, run `pvtr list`.
 
+To check that installed plugin binaries still match the digests recorded at install, run `pvtr verify`.
+
+To see which installed plugins have a newer version on grc.store, run `pvtr outdated`.
+
+To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
+
 To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` or `pvtr version` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
 
 ### Step 5: Write a Config
