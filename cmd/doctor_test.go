@@ -294,7 +294,8 @@ func TestDoctorCheckWriteDirectory(t *testing.T) {
 		dir := t.TempDir()
 		viper.Set("write-directory", dir)
 		check := doctorCheckWriteDirectory()
-		if check.Status != doctorOK || check.Detail != dir {
+		// On Windows the detail also says write access was not checked.
+		if check.Status != doctorOK || !strings.HasPrefix(check.Detail, dir) {
 			t.Errorf("got %+v", check)
 		}
 	})
