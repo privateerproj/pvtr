@@ -142,6 +142,21 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
+### Exit Codes
+
+`pvtr run` and `pvtr generate-plugin` set the process exit code so CI jobs can tell the outcomes apart:
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| `0` | TestPass | Every check passed. |
+| `1` | TestFail | At least one check failed, needs review, or couldn't be determined. |
+| `2` | Aborted | The run was interrupted with Ctrl-C or SIGTERM. |
+| `3` | InternalError | A plugin or pvtr failed to run, for example a plugin reported `missing required variables`. |
+| `4` | BadUsage | The target you named isn't in the config, a plugin the config asks for isn't installed, or `generate-plugin` was missing required flags. Flag errors from the CLI itself (an unknown flag or extra argument) currently exit `1`. |
+| `5` | NoTests | Nothing ran: the config defines no targets with a plugin, or there is no readable config file. |
+
+The codes come from [privateer-sdk](https://github.com/privateerproj/privateer-sdk/blob/main/shared/exitcodes.go). When a run covers several plugins, the most severe outcome wins, in this order: `3`, `4`, `2`, `1`, `5`, `0`.
+
 ## Contributing
 
 We welcome contributions! See our [Contributing Guidelines](https://github.com/privateerproj/pvtr?tab=contributing-ov-file) for details.
