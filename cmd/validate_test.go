@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -600,6 +601,27 @@ func TestConfigValidateCmd_Valid(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected output to contain %q, got:\n%s", want, out)
 		}
+	}
+}
+
+func TestConfigValidateCmd_RejectsPluginWithoutExecuteBits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use Unix execute bits")
+	}
+	plugins := pluginsDirWith(t, map[string]string{"local/scanner@local": "local/scanner"})
+	path := filepath.Join(plugins, "local", "scanner")
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("remove execute bits: %v", err)
+	}
+	loadConfig(t, "targets:\n  scanner:\n    plugin: local/scanner\n"+validPolicy, plugins)
+
+	out, err := runConfigValidate(t)
+	if err == nil || !strings.Contains(err.Error(), "1 error") {
+		t.Fatalf("expected one validation error, got %v\n%s", err, out)
+	}
+	want := "error: targets.scanner: the binary for plugin local/scanner at " + path + " has no execute permission"
+	if !strings.Contains(out, want) {
+		t.Errorf("expected output to contain %q, got:\n%s", want, out)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -109,14 +110,14 @@ instead of stopping at the first one. It does not run any plugin.
 
 Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, a target without a plugin, a plugin that is not
-installed or whose binary is gone, an empty policy, an unknown output, a
-concurrency that is not a non-negative integer, or a value still left as a
-<placeholder>. Warnings are worth fixing but do not stop a run, such as the
-legacy services key, an unknown loglevel, or a missing plugin that autoinstall
-will install. With autoinstall on, a missing plugin is still an error when
-the installer would refuse it before reaching grc.store: a coordinate it does
-not accept (a bare name, or the reserved local/ and catalogs/ namespaces), or
-a plugins.json it cannot read.
+installed or whose binary is missing or has no execute permission on Unix, an
+empty policy, an unknown output, a concurrency that is not a non-negative
+integer, or a value still left as a <placeholder>. Warnings are worth fixing
+but do not stop a run, such as the legacy services key, an unknown loglevel, or
+a missing plugin that autoinstall will install. With autoinstall on, a missing
+plugin is still an error when the installer would refuse it before reaching
+grc.store: a coordinate it does not accept (a bare name, or the reserved
+local/ and catalogs/ namespaces), or a plugins.json it cannot read.
 
 The config is read the same way as for pvtr run: --config, else ./config.yml,
 else ~/.privateer/config.yml, with PVTR_* environment variables applied on
@@ -392,7 +393,7 @@ func envVarKey(s string) string {
 }
 
 // checkPluginInstalled resolves the plugin through the same manifest lookup
-// pvtr run uses, then checks the binary it points at is still there.
+// pvtr run uses, then checks the binary's presence and Unix execute bits.
 func checkPluginInstalled(report *validationReport, scope, plugin, version, target string) {
 	pkg := harness.NewPluginPkg(plugin, version, target)
 	if !pkg.Installed && config.AutoInstall() {
@@ -422,6 +423,8 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 		report.add(severityError, scope, "cannot read the binary for plugin %s: %v", plugin, err)
 	case info.IsDir():
 		report.add(severityError, scope, "the binary for plugin %s at %s is a directory", plugin, pkg.Path)
+	case runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0:
+		report.add(severityError, scope, "the binary for plugin %s at %s has no execute permission", plugin, pkg.Path)
 	}
 }
 
