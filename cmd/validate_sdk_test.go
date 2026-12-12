@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -343,18 +344,19 @@ func TestSDKMirror_MissingBinaryHint(t *testing.T) {
 }
 
 // validate only appends an install hint when NewPluginPkg fails because the
-// plugin is absent from plugins.json — not when verification fails or the
-// manifest cannot be read.
+// plugin is absent from plugins.json — not when verification fails, the
+// manifest cannot be read, or require-signed-plugins blocks local installation.
 func TestSDKMirror_NotInstalledClassification(t *testing.T) {
 	cases := []struct {
-		name             string
-		setup            func(t *testing.T) string
-		plugin           string
-		version          string
-		requireSigned    bool
-		wantVerification bool
-		wantManifestErr  bool
-		wantHint         bool
+		name                      string
+		setup                     func(t *testing.T) string
+		plugin                    string
+		version                   string
+		requireSigned             bool
+		verifyLocalInstallRefused bool
+		wantVerification          bool
+		wantManifestErr           bool
+		wantHint                  bool
 	}{
 		{
 			name:     "absent registry plugin",
@@ -378,6 +380,14 @@ func TestSDKMirror_NotInstalledClassification(t *testing.T) {
 			setup:    func(t *testing.T) string { return t.TempDir() },
 			plugin:   "local/missing",
 			wantHint: true,
+		},
+		{
+			name:                      "absent local plugin under require-signed-plugins",
+			setup:                     func(t *testing.T) string { return t.TempDir() },
+			plugin:                    "local/missing",
+			requireSigned:             true,
+			verifyLocalInstallRefused: true,
+			wantHint:                  false,
 		},
 		{
 			name: "refused unsigned local plugin under require-signed-plugins",
@@ -482,6 +492,33 @@ func TestSDKMirror_NotInstalledClassification(t *testing.T) {
 			if hasInstallHint != tc.wantHint {
 				t.Errorf("wantHint=%v (SDK err=%v, isVerification=%v), got:\n%s",
 					tc.wantHint, pkg.Error, errors.Is(pkg.Error, command.ErrPluginVerification), valMsg)
+			}
+			if tc.verifyLocalInstallRefused {
+				if !config.RequireSignedPlugins() {
+					t.Fatal("expected config.RequireSignedPlugins() = true")
+				}
+				localBin := filepath.Join(t.TempDir(), "missing")
+				if err := os.WriteFile(localBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+					t.Fatalf("write local binary: %v", err)
+				}
+				installCmd := harness.GetInstallCmd(func() harness.Writer {
+					return tabwriter.NewWriter(&bytes.Buffer{}, 0, 0, 1, ' ', 0)
+				})
+				installCmd.SetArgs([]string{"--local", localBin})
+				installCmd.SetOut(&bytes.Buffer{})
+				installCmd.SetErr(&bytes.Buffer{})
+				err := installCmd.ExecuteContext(context.Background())
+				if err == nil {
+					t.Fatal("expected SDK install --local to fail when require-signed-plugins is enabled")
+				}
+				for _, want := range []string{"refusing to install a local plugin binary", "require-signed-plugins is enabled"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("SDK install --local error %q does not contain %q", err.Error(), want)
+					}
+				}
+				if strings.Contains(valMsg, "--local") || strings.Contains(valMsg, "the file must be named") {
+					t.Errorf("validate must not suggest --local when SDK refuses local install:\n%s", valMsg)
+				}
 			}
 		})
 	}
