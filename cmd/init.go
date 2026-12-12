@@ -72,7 +72,7 @@ by hand; see the plugin's README.`,
 			}
 			ext := filepath.Ext(path)
 			if path != initStdoutPath && ext != ".yml" && ext != ".yaml" {
-				return fmt.Errorf("invalid output path %q: use a .yml or .yaml filename, or pass - to print YAML to stdout", path)
+				return newBadUsageError(fmt.Errorf("invalid output path %q: use a .yml or .yaml filename, or pass - to print YAML to stdout", path))
 			}
 			plugins, _ := cmd.Flags().GetStringSlice("plugin")
 			catalogs, _ := cmd.Flags().GetStringSlice("catalog")
@@ -137,10 +137,10 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			r = strings.TrimSpace(r)
 			plugin, version, pinned := strings.Cut(r, "@")
 			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
-				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
+				return nil, false, newBadUsageError(fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r))
 			}
 			if err := installCoordinateError(plugin); err != nil && !pluginInstalled(binariesPath, plugin) {
-				return nil, false, fmt.Errorf("invalid --plugin value %q: %w", r, err)
+				return nil, false, newBadUsageError(fmt.Errorf("invalid --plugin value %q: %w", r, err))
 			}
 			refs = append(refs, r)
 		}
