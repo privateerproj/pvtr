@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -891,6 +892,34 @@ func TestConfigValidateCmd_Valid(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected output to contain %q, got:\n%s", want, out)
 		}
+	}
+}
+
+func TestConfigValidateCmd_PluginExecuteBits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use Unix execute bits")
+	}
+	plugins := pluginsDirWith(t, map[string]string{"local/scanner@local": "local/scanner"})
+	path := filepath.Join(plugins, "local", "scanner")
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("remove execute bits: %v", err)
+	}
+	loadConfig(t, "targets:\n  scanner:\n    plugin: local/scanner\n"+validPolicy, plugins)
+
+	out, err := runConfigValidate(t)
+	if err == nil || !strings.Contains(err.Error(), "1 error") {
+		t.Fatalf("expected one validation error, got %v\n%s", err, out)
+	}
+	want := "error: targets.scanner: the binary for plugin local/scanner at " + path + " has no execute permission; restore execute permission or reinstall the plugin"
+	if !strings.Contains(out, want) {
+		t.Errorf("expected output to contain %q, got:\n%s", want, out)
+	}
+
+	if err := os.Chmod(path, 0o744); err != nil {
+		t.Fatalf("set owner execute bit: %v", err)
+	}
+	if out, err := runConfigValidate(t); err != nil || !strings.Contains(out, "ok: scanner") {
+		t.Errorf("expected validation to pass with only the owner execute bit set, got %v\n%s", err, out)
 	}
 }
 
