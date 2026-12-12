@@ -71,6 +71,7 @@ Get started:
 	_ = viper.BindPFlag("binaries-path", c.rootCmd.PersistentFlags().Lookup("binaries-path"))
 
 	c.addRunCmd()
+	c.addPlanCmd()
 	c.addEnvCmd()
 	c.addInitCmd()
 	c.addVersionCmd()

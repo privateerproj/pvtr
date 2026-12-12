@@ -461,11 +461,19 @@ func installCoordinateError(plugin string) error {
 // where they are written, by checkTarget and checkTopLevel.
 func checkPolicy(report *validationReport, scope, key, name string) {
 	for _, field := range []string{"catalogs", "applicability"} {
-		if len(viper.GetStringSlice(key+"."+name+".policy."+field)) == 0 &&
-			len(viper.GetStringSlice("policy."+field)) == 0 {
+		if len(targetPolicyValues(key, name, field)) == 0 {
 			report.add(severityError, scope+".policy."+field, "empty; set it on the target or at the top level")
 		}
 	}
+}
+
+// targetPolicyValues returns the target policy value, falling back to the
+// corresponding top-level list as the SDK does.
+func targetPolicyValues(key, name, field string) []string {
+	if values := viper.GetStringSlice(key + "." + name + ".policy." + field); len(values) > 0 {
+		return values
+	}
+	return viper.GetStringSlice("policy." + field)
 }
 
 // checkPlaceholders reports every string under value that is still a
