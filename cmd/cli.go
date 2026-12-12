@@ -272,15 +272,31 @@ func (c *CLI) setupCloseHandler() func() {
 
 // persistentPreRun initializes the logger and writer for use by all commands.
 func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
-	cfg := config.NewConfig(nil)
-	c.logger = cfg.Logger
+	command.ReadConfig()
+
+	if cmd != nil && cmd.Name() == "run" {
+		cfg := config.NewConfig(nil)
+		c.logger = cfg.Logger
+	} else {
+		loglevel := viper.GetString("loglevel")
+		if loglevel == "" {
+			loglevel = "Error"
+		}
+		c.logger = hclog.New(&hclog.LoggerOptions{
+			Level:  hclog.LevelFromString(loglevel),
+			Output: os.Stderr,
+		})
+		log.SetOutput(c.logger.StandardWriter(&hclog.StandardLoggerOptions{
+			InferLevels:              false,
+			InferLevelsWithTimestamp: false,
+		}))
+	}
 
 	if cmd != nil {
 		c.writer = tabwriter.NewWriter(cmd.OutOrStdout(), 1, 1, 1, ' ', 0)
 	} else if c.writer == nil {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
 	}
-	command.ReadConfig()
 }
 
 // defaultBinariesPath returns the default path where plugins are installed.

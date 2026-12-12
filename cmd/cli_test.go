@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	hclog "github.com/hashicorp/go-hclog"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -139,8 +140,31 @@ func TestPersistentPreRun(t *testing.T) {
 	if c.writer == nil {
 		t.Error("expected writer to be initialized after persistentPreRun")
 	}
+	if c.logger.GetLevel() != hclog.Debug {
+		t.Errorf("expected logger level debug, got %v", c.logger.GetLevel())
+	}
 	if val := viper.GetString("loglevel"); val != "debug" {
 		t.Errorf("expected config value 'debug' to be loaded by ReadConfig, got %q", val)
+	}
+}
+
+func TestPersistentPreRun_EnvVarWithoutConfig(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "debug")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	c := &CLI{}
+	c.persistentPreRun(nil, []string{})
+
+	if c.logger == nil {
+		t.Fatal("expected logger to be initialized after persistentPreRun")
+	}
+	if c.logger.GetLevel() != hclog.Debug {
+		t.Errorf("expected logger level debug from PVTR_LOGLEVEL without config file, got %v", c.logger.GetLevel())
 	}
 }
 
@@ -175,6 +199,59 @@ func TestPersistentPreRun_UsesCmdOutOrStdout(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "hello redirected output") {
 		t.Errorf("expected buffer to receive redirected message, got %q", buf.String())
+	}
+}
+
+func TestPersistentPreRun_NonRunSkipsTargetLogFileAndJSON(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	viper.Set("target", "mytarget")
+	viper.Set("write", true)
+	viper.Set("write-directory", tmpDir)
+	viper.Set("output", "json")
+
+	envCmd := &cobra.Command{Use: "env"}
+	c := &CLI{}
+
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create stderr pipe: %v", err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+
+	c.persistentPreRun(envCmd, []string{})
+
+	if c.logger == nil {
+		_ = w.Close()
+		t.Fatal("expected logger to be initialized after persistentPreRun")
+	}
+
+	c.logger.Error("non-json-check")
+	_ = w.Close()
+	os.Stderr = origStderr
+
+	var logBuf bytes.Buffer
+	if _, err := logBuf.ReadFrom(r); err != nil {
+		t.Fatalf("failed to read captured stderr: %v", err)
+	}
+	_ = r.Close()
+
+	logOut := strings.TrimSpace(logBuf.String())
+	if !strings.Contains(logOut, "non-json-check") {
+		t.Errorf("expected captured log output to contain 'non-json-check', got %q", logOut)
+	}
+	if strings.HasPrefix(logOut, "{") {
+		t.Errorf("expected non-run command logger not to emit JSON, got %q", logOut)
+	}
+
+	logFilePath := filepath.Join(tmpDir, "mytarget", "mytarget.log")
+	if _, err := os.Stat(logFilePath); !os.IsNotExist(err) {
+		t.Errorf("expected non-run command not to create target log file %s, but it exists", logFilePath)
 	}
 }
 
