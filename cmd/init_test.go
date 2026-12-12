@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/privateerproj/privateer-sdk/command"
+	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 	"github.com/spf13/viper"
 	yaml "go.yaml.in/yaml/v3"
@@ -133,7 +134,7 @@ func TestInitPluginRefs_RejectsWhatTheInstallerRefuses(t *testing.T) {
 			continue
 		}
 		plugin, _, _ := strings.Cut(bad, "@")
-		if want := installCoordinateError(plugin); want == nil || !strings.Contains(err.Error(), want.Error()) {
+		if want := harness.ValidateCoordinate(plugin); want == nil || !strings.Contains(err.Error(), want.Error()) {
 			t.Errorf("--plugin %q: error %q does not carry the installer rule %v", bad, err, want)
 		}
 	}

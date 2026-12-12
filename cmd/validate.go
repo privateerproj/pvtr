@@ -37,11 +37,9 @@ const (
 //   - validLogLevels: the levels hclog.LevelFromString recognizes
 //   - checkConcurrency: command.concurrencyLimit, checked in command.Run
 //   - varSetByEnv, envVarKey: config.overlayEnvVars and config.normalizeVarKey
-//   - autoinstallBlocker, installCoordinateError, installCoordinateSegment:
-//     the offline checks of the autoinstall preflight (install.FromConfig):
-//     manifest.Load and install.parseCoordinate with
-//     install.checkReservedNamespace. harness.ValidateCoordinate can replace
-//     the coordinate check once a privateer-sdk release ships it.
+//   - autoinstallBlocker: mirrors the manifest load check of the autoinstall
+//     preflight (install.FromConfig); coordinate validation calls
+//     harness.ValidateCoordinate directly.
 //   - lookupManifestPlugin, missingBinaryHint, missingPluginInstallHint: manifest
 //     entry resolution (command.PluginPkg.getBinary via manifest.FindVersion /
 //     manifest.Latest), Coordinate classification from command.reinstallHint
@@ -49,10 +47,11 @@ const (
 //     non-grc.store), and suppressing --local guidance when
 //     config.RequireSignedPlugins is true (matching install.Local); pvtr adds
 //     --local, filename, and plugin: update guidance on top of that.
-//   - checkPluginInstalled (!pkg.Installed error check), localBinaryName:
-//     command.PluginPkg.getBinary error paths (command.ErrPluginVerification /
-//     manifest.Load vs absent plugin) and install.Local's "local/" +
-//     validNameSegmentRegex naming (exact lowercase).
+//   - checkPluginInstalled (!pkg.Installed error check), localBinaryName,
+//     installCoordinateSegment: command.PluginPkg.getBinary error paths
+//     (command.ErrPluginVerification / manifest.Load vs absent plugin) and
+//     install.Local's "local/" + validNameSegmentRegex naming (exact lowercase;
+//     the SDK does not export validNameSegmentRegex).
 //
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
@@ -61,8 +60,8 @@ var (
 	validLogLevels   = []string{"trace", "debug", "info", "warn", "error", "off"}
 )
 
-// installCoordinateSegment is the shape the installer accepts for a
-// coordinate's namespace and plugin id (install.validNameSegmentRegex).
+// installCoordinateSegment mirrors install.validNameSegmentRegex (not exported
+// by the SDK) for localBinaryName's `local/<name>` check.
 var installCoordinateSegment = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 
 // placeholderPattern matches a value left as a template placeholder: one or
@@ -452,7 +451,7 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 // local/...) cannot be installed with `pvtr install <name>`, and `--local` is
 // omitted when requireSigned is true because `pvtr install --local` refuses it.
 func missingPluginInstallHint(plugin, version string, requireSigned bool) string {
-	if installCoordinateError(plugin) == nil {
+	if harness.ValidateCoordinate(plugin) == nil {
 		ref := plugin
 		if version != "" {
 			ref += "@" + version
@@ -550,32 +549,13 @@ func lookupManifestPlugin(binariesPath, plugin, version, binaryPath string) (man
 
 // autoinstallBlocker returns why pvtr run's autoinstall preflight would stop
 // on plugin before it contacts grc.store, or nil when it would try the
-// install. It repeats the preflight's offline checks (install.FromConfig): the
-// manifest must load, and the plugin must be a coordinate the installer
-// accepts (install.parseCoordinate).
+// install: the manifest must load, and the plugin must be a coordinate the
+// installer accepts (harness.ValidateCoordinate).
 func autoinstallBlocker(plugin string) error {
 	if _, err := loadManifestPlugins(config.GetBinariesPath()); err != nil {
 		return fmt.Errorf("cannot read %s in %s: %w", pluginManifestFile, config.GetBinariesPath(), err)
 	}
-	return installCoordinateError(plugin)
-}
-
-// installCoordinateError returns why the installer would refuse plugin as a
-// grc.store coordinate (install.parseCoordinate), or nil when it accepts it.
-// It makes no network call and reads no file.
-func installCoordinateError(plugin string) error {
-	namespace, id, ok := strings.Cut(strings.TrimSpace(plugin), "/")
-	switch {
-	case !ok:
-		return fmt.Errorf("%q is not a grc.store coordinate; use <namespace>/<plugin_id>", plugin)
-	case !installCoordinateSegment.MatchString(namespace):
-		return fmt.Errorf("%q has an invalid namespace %q", plugin, namespace)
-	case strings.EqualFold(namespace, "local"), strings.EqualFold(namespace, "catalogs"):
-		return fmt.Errorf("%q uses the reserved namespace %q, which grc.store installs cannot use", plugin, namespace)
-	case !installCoordinateSegment.MatchString(id):
-		return fmt.Errorf("%q has an invalid plugin id %q", plugin, id)
-	}
-	return nil
+	return harness.ValidateCoordinate(plugin)
 }
 
 // checkPolicy applies the SDK's policy rule: a target uses its own
