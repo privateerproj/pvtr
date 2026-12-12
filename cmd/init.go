@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 	"github.com/privateerproj/privateer-sdk/utils"
 	"github.com/spf13/cobra"
@@ -139,7 +140,7 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
 			}
-			if err := installCoordinateError(plugin); err != nil && !pluginInstalled(binariesPath, plugin) {
+			if err := harness.ValidateCoordinate(plugin); err != nil && !pluginInstalled(binariesPath, plugin) {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: %w", r, err)
 			}
 			refs = append(refs, r)

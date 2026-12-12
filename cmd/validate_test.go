@@ -335,8 +335,8 @@ func TestValidateConfig_AutoInstall(t *testing.T) {
 	// fails on them even with autoinstall on.
 	for name, c := range map[string]struct{ plugin, want string }{
 		"bare name":         {"scanner", "is not a grc.store coordinate"},
-		"reserved local":    {"local/foo", `reserved namespace "local"`},
-		"reserved catalogs": {"Catalogs/foo", `reserved namespace "Catalogs"`},
+		"reserved local":    {"local/foo", `namespace "local" is reserved`},
+		"reserved catalogs": {"Catalogs/foo", `namespace "Catalogs" is reserved`},
 		"invalid namespace": {"-acme/foo", "invalid namespace"},
 		"invalid plugin id": {"acme/foo/bar", "invalid plugin id"},
 		"empty plugin id":   {"acme/", "invalid plugin id"},
