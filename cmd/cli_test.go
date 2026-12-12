@@ -38,6 +38,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 		"uninstall",
 		"verify",
 		"outdated",
+		"info",
 		"publish",
 		"login",
 		"logout",
@@ -1422,3 +1423,19 @@ type foreignExitCodeError struct{ code int }
 
 func (e foreignExitCodeError) Error() string { return "child exited" }
 func (e foreignExitCodeError) ExitCode() int { return e.code }
+
+func TestNewCLI_CommandNamesAndAliasesAreUnique(t *testing.T) {
+	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+
+	// Cobra runs the first command whose name or alias matches, so a repeated
+	// name silently makes one of the commands unreachable (see #489).
+	owners := make(map[string]string)
+	for _, cmd := range c.rootCmd.Commands() {
+		for _, name := range append([]string{cmd.Name()}, cmd.Aliases...) {
+			if owner, ok := owners[name]; ok {
+				t.Errorf("%q is used by both %q and %q", name, owner, cmd.Name())
+			}
+			owners[name] = cmd.Name()
+		}
+	}
+}
