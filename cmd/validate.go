@@ -132,7 +132,9 @@ set, every target is checked. Exits with status 1 when there are errors.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, _ := cmd.Flags().GetString("target")
 			report := validateConfig(validationTarget(target))
-			writeValidationReport(cmd.OutOrStdout(), report)
+			if err := writeValidationReport(cmd.OutOrStdout(), report); err != nil {
+				return newInternalError("writing validation report: %w", err)
+			}
 			if n := report.count(severityError); n > 0 {
 				return fmt.Errorf("config is not valid: %s", plural(n, "error"))
 			}
@@ -494,32 +496,45 @@ func checkPlaceholders(report *validationReport, scope string, value any) {
 
 // writeValidationReport prints the report: the config file, each finding,
 // an "ok" line for each checked target with no findings, and a summary.
-func writeValidationReport(w io.Writer, report validationReport) {
+func writeValidationReport(w io.Writer, report validationReport) error {
+	write := func(format string, args ...any) error {
+		_, err := fmt.Fprintf(w, format, args...)
+		return err
+	}
 	if report.ConfigFile != "" {
-		_, _ = fmt.Fprintf(w, "Config: %s\n", report.ConfigFile)
+		if err := write("Config: %s\n", report.ConfigFile); err != nil {
+			return err
+		}
 	}
 	if report.Target != "" {
-		_, _ = fmt.Fprintf(w, "Target: %s\n", report.Target)
+		if err := write("Target: %s\n", report.Target); err != nil {
+			return err
+		}
 	}
 	for _, f := range report.Findings {
+		var err error
 		if f.Scope == "" {
-			_, _ = fmt.Fprintf(w, "%s: %s\n", f.Severity, f.Message)
+			err = write("%s: %s\n", f.Severity, f.Message)
 		} else {
-			_, _ = fmt.Fprintf(w, "%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+			err = write("%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	for _, name := range report.Targets {
 		if !targetHasFindings(report, name) {
-			_, _ = fmt.Fprintf(w, "ok: %s\n", name)
+			if err := write("ok: %s\n", name); err != nil {
+				return err
+			}
 		}
 	}
 
 	errs, warns := report.count(severityError), report.count(severityWarning)
 	if errs == 0 && warns == 0 {
-		_, _ = fmt.Fprintf(w, "Config is valid (%s checked).\n", plural(len(report.Targets), "target"))
-		return
+		return write("Config is valid (%s checked).\n", plural(len(report.Targets), "target"))
 	}
-	_, _ = fmt.Fprintf(w, "%s, %s.\n", plural(errs, "error"), plural(warns, "warning"))
+	return write("%s, %s.\n", plural(errs, "error"), plural(warns, "warning"))
 }
 
 // targetHasFindings reports whether any finding is about the named target,
