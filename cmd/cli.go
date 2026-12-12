@@ -6,10 +6,12 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"text/tabwriter"
@@ -29,9 +31,10 @@ type CLI struct {
 	buildGitCommitHash string
 	buildTime          string
 
-	logger  hclog.Logger
-	writer  *tabwriter.Writer
-	rootCmd *cobra.Command
+	logger    hclog.Logger
+	writer    *tabwriter.Writer
+	rootCmd   *cobra.Command
+	configErr error
 }
 
 // NewCLI creates a CLI instance with the given build metadata
@@ -155,7 +158,7 @@ func (c *CLI) executeWithContext(ctx context.Context) int {
 	case errors.As(err, &exitErr):
 		code = exitErr.ExitCode()
 		silent = exitErr.isSilent()
-		printUsage = code == int(command.BadUsage) && !silent
+		printUsage = code == int(command.BadUsage) && !silent && !exitErr.hideUsage
 	case errors.As(err, &sdkExitErr):
 		code = harness.ExitCode(err)
 		printUsage = code == int(command.BadUsage) && (executedCmd == nil || !executedCmd.SilenceUsage)
@@ -282,6 +285,25 @@ func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
 	}
 	command.ReadConfig()
+	c.configErr = checkConfigRead()
+}
+
+// checkConfigRead checks Viper's active config source after command.ReadConfig()
+// because the SDK logs and swallows read/parse errors. Missing default config
+// files (when --config is omitted) are ignored; explicit --config errors and
+// parse errors are returned so `run` can fail fast with BadUsage.
+func checkConfigRead() error {
+	if err := viper.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) && viper.GetString("config") == "" {
+			return nil
+		}
+		if cfgFile := viper.ConfigFileUsed(); cfgFile != "" && !strings.Contains(err.Error(), cfgFile) {
+			return fmt.Errorf("%s: %w", cfgFile, err)
+		}
+		return err
+	}
+	return nil
 }
 
 // defaultBinariesPath returns the default path where plugins are installed.

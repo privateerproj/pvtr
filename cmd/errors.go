@@ -10,9 +10,10 @@ import (
 // Matching *exitCodeError via errors.As in CLI.execute() avoids misreading
 // foreign errors (such as *exec.ExitError) that also implement ExitCode() int.
 type exitCodeError struct {
-	code   int
-	err    error
-	silent bool
+	code      int
+	err       error
+	silent    bool
+	hideUsage bool
 }
 
 func (e *exitCodeError) Error() string {
@@ -37,6 +38,14 @@ func newBadUsageError(err error) error {
 	return &exitCodeError{
 		code: int(command.BadUsage),
 		err:  err,
+	}
+}
+
+func newBadUsageErrorNoUsage(err error) error {
+	return &exitCodeError{
+		code:      int(command.BadUsage),
+		err:       err,
+		hideUsage: true,
 	}
 }
 
