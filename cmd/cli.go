@@ -82,6 +82,7 @@ Get started:
 	c.addUninstallCmd()
 	c.addVerifyCmd()
 	c.addOutdatedCmd()
+	c.addInfoCmd()
 	c.addPublishCmd()
 	c.addLoginCmds()
 	c.addBenchmarkCmd()

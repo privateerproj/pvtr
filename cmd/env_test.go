@@ -586,15 +586,6 @@ func TestEnvCmd_JSONMalformedManifestIsStillValidJSON(t *testing.T) {
 	}
 }
 
-func TestEnvCmd_JSONViaInfoAlias(t *testing.T) {
-	t.Cleanup(viper.Reset)
-	_, got := runEnvJSON(t, "info", "--json")
-
-	if got.Version != "1.2.3" {
-		t.Errorf("expected version 1.2.3 from `info --json`, got %q", got.Version)
-	}
-}
-
 func TestEnvCmd_RunOutputSettingDoesNotSwitchToJSON(t *testing.T) {
 	// `output` (PVTR_OUTPUT, config.yml, run -o) picks the format of run
 	// results; it must not change how env prints.
