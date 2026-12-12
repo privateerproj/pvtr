@@ -443,7 +443,7 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 	case info.IsDir():
 		report.add(severityError, scope, "the binary for plugin %s at %s is a directory", plugin, pkg.Path)
 	case runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0:
-		report.add(severityError, scope, "the binary for plugin %s at %s has no execute permission", plugin, pkg.Path)
+		report.add(severityError, scope, "the binary for plugin %s at %s has no execute permission; restore execute permission or reinstall the plugin", plugin, pkg.Path)
 	}
 }
 
