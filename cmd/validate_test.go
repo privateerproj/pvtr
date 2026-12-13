@@ -970,6 +970,24 @@ func TestConfigValidateCmd_OutputFailure(t *testing.T) {
 	}
 }
 
+func TestConfigValidateCmd_InvalidConfigOutputFailure(t *testing.T) {
+	loadConfig(t, "targets:\n  a:\n    plugin: acme/missing\n"+validPolicy, t.TempDir())
+
+	c := newTestCLIWithWriter(io.Discard, "1.0.0", "hash", "date")
+	c.addConfigCmd()
+	c.rootCmd.SetOut(&failingWriter{})
+	c.rootCmd.SetArgs([]string{"config", "validate"})
+
+	err := c.rootCmd.Execute()
+	if !errors.Is(err, errWriteFailed) {
+		t.Fatalf("expected report write failure, got %v", err)
+	}
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.InternalError) {
+		t.Errorf("expected internal error exit code, got %v", err)
+	}
+}
+
 func TestConfigValidateCmd_InvalidFailsWithoutUsage(t *testing.T) {
 	loadConfig(t, "targets:\n  a:\n    plugin: acme/missing\n"+validPolicy, t.TempDir())
 
