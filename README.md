@@ -152,6 +152,30 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
+## Docker
+
+The container runs as UID/GID 10001. Configuration and plugin data live at
+`/home/pvtr/.privateer` (not `/root/.privateer`); results are written to
+`/app/evaluation_results`. Mount the results directory so they persist after
+the container exits with `--rm`.
+
+```bash
+mkdir -p .privateer evaluation_results
+sudo chown -R 10001:10001 .privateer evaluation_results
+
+docker run --rm \
+  -v "$PWD/.privateer:/home/pvtr/.privateer" \
+  -v "$PWD/evaluation_results:/app/evaluation_results" \
+  <image> run ...
+```
+
+Docker creates missing host directories as root-owned, and `config.yml` is
+mode 0600, so a file owned by another UID (for example, 1000) is unreadable in
+the container.
+
+Arguments after the image name are forwarded to `pvtr`. For shell access, run
+`docker run --entrypoint sh <image>`.
+
 ## Contributing
 
 We welcome contributions! See our [Contributing Guidelines](https://github.com/privateerproj/pvtr?tab=contributing-ov-file) for details.

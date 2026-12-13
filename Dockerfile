@@ -15,6 +15,16 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 
 WORKDIR /app
 
-COPY --from=build /app/pvtr /app/pvtr
+RUN addgroup -S -g 10001 pvtr && \
+  adduser -S -D -u 10001 -h /home/pvtr -G pvtr pvtr && \
+  mkdir -p /home/pvtr/.privateer && \
+  chown -R pvtr:pvtr /app /home/pvtr
 
-CMD ["/app/pvtr", "--help"]
+ENV HOME=/home/pvtr
+
+COPY --from=build /app/pvtr /usr/local/bin/pvtr
+
+USER 10001:10001
+
+ENTRYPOINT ["/usr/local/bin/pvtr"]
+CMD ["--help"]
