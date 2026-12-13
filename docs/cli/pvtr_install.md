@@ -33,5 +33,5 @@ Install a plugin from grc.store by its \<namespace\>/\<plugin_id\> coordinate (o
 
 ## See also
 
-- [pvtr](pvtr.md): pvtr root command
+- [pvtr](pvtr.md): Run security and compliance checks with plugins
 - [Command reference](README.md)

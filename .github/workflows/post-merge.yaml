@@ -15,7 +15,7 @@ jobs:
     permissions:
       contents: write # BYOB badge action updates the version badge
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Checkout
@@ -24,10 +24,10 @@ jobs:
           persist-credentials: false
       - id: Fetch_tags
         run: git fetch --prune --unshallow --tags
-      - run: git describe --tags
+      - run: git describe --tags --match 'v*.*.*'
       - id: set_output_tags
         run: |
-          echo "extra_commits=$(git describe --tags)" >> "$GITHUB_OUTPUT"
+          echo "extra_commits=$(git describe --tags --match 'v*.*.*')" >> "$GITHUB_OUTPUT"
       - name: Set Badge
         uses: RubbaBoy/BYOB@24f464284c1fd32028524b59607d417a2e36fee7 # v1.3.0
         with:

@@ -10,7 +10,17 @@ pvtr run [flags]
 
 ## Description
 
-When everything is battoned down, it is time to run forth.
+Run every target in the config with the plugin it names.
+
+```text
+pvtr reads the file passed with -c, or ./config.yml, or ~/.privateer/config.yml.
+Results are written to evaluation_results/<target>/ (change it with -w), with the run log next to them.
+```
+
+```text
+pvtr logs at error level by default, so a run where every check passes prints nothing.
+Use -l info to see each check as it runs.
+```
 
 ## Flags
 
@@ -40,5 +50,5 @@ When everything is battoned down, it is time to run forth.
 
 ## See also
 
-- [pvtr](pvtr.md): pvtr root command
+- [pvtr](pvtr.md): Run security and compliance checks with plugins
 - [Command reference](README.md)

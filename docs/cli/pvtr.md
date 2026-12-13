@@ -1,6 +1,25 @@
 # pvtr
 
-pvtr root command.
+Run security and compliance checks with plugins.
+
+## Description
+
+```text
+pvtr is a validation framework for security and compliance checks.
+It runs plugins against your targets and writes the results to files.
+```
+
+```text
+Get started:
+  pvtr list --installable   see which plugins you can install
+  pvtr install <plugin>     install one, e.g. openssf/github-repo
+  pvtr verify               check installed plugin digests
+  pvtr outdated             see which installed plugins have updates
+  pvtr uninstall <plugin>   remove an installed plugin
+  pvtr init                 write a starter config.yml
+  pvtr config validate      check the config for problems
+  pvtr run -c config.yml    run the plugins listed in your config
+```
 
 ## Commands
 
@@ -10,13 +29,18 @@ pvtr root command.
 - [pvtr doctor](pvtr_doctor.md): Check that pvtr is set up to install and run plugins.
 - [pvtr env](pvtr_env.md): Display runtime environment details.
 - [pvtr generate-plugin](pvtr_generate-plugin.md): Generate a new plugin
+- [pvtr info](pvtr_info.md): Show a plugin's grc.store releases and signer next to what is installed.
 - [pvtr init](pvtr_init.md): Write a starter config file.
 - [pvtr install](pvtr_install.md): Install a verified plugin from grc.store, or a local path.
 - [pvtr list](pvtr_list.md): Consult the Charts! List all plugins that have been installed.
 - [pvtr login](pvtr_login.md): Sign in to grc.store (OIDC device grant) for `pvtr publish`.
 - [pvtr logout](pvtr_logout.md): Forget stored grc.store credentials.
+- [pvtr outdated](pvtr_outdated.md): Show installed plugins that have a newer version on grc.store.
 - [pvtr publish](pvtr_publish.md): Assemble, push, and sync a plugin's OCI index to grc.store.
 - [pvtr run](pvtr_run.md): Run plugins that have been specified in the config.
+- [pvtr search](pvtr_search.md): Find plugins published on grc.store by name.
+- [pvtr uninstall](pvtr_uninstall.md): Remove an installed plugin.
+- [pvtr verify](pvtr_verify.md): Check installed plugin binaries against the digests recorded at install.
 - [pvtr version](pvtr_version.md): Display version details.
 
 ## Flags
