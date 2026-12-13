@@ -69,6 +69,10 @@ Get started:
 		SilenceErrors:    true,
 		SilenceUsage:     true,
 	}
+	// Conventional `pvtr --version`; the version subcommand keeps the detailed
+	// output. Cobra handles the flag before PersistentPreRun, so it works even
+	// when no config can be loaded.
+	c.rootCmd.Version = version
 	c.rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return newBadUsageError(err)
 	})
