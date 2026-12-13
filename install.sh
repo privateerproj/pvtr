@@ -3,7 +3,15 @@
 set -euo pipefail
 
 REPO="privateerproj/pvtr"
-DEFAULT_INSTALL_DIR="$HOME/.privateer/bin"
+# HOME can be unset in minimal containers, cron jobs and some CI runners.
+# Expanding it here would abort under `set -u` before -h or an explicit -p is
+# handled, so use it only when it is set and refuse the default in main
+# otherwise rather than dropping a binary into an arbitrary working directory.
+if [[ -n "${HOME:-}" ]]; then
+    DEFAULT_INSTALL_DIR="$HOME/.privateer/bin"
+else
+    DEFAULT_INSTALL_DIR='$HOME/.privateer/bin'
+fi
 DEFAULT_VERSION="latest"
 
 # Set by detect_platform. A global rather than a stdout value because `fail`
@@ -277,6 +285,14 @@ update_path() {
         *":$install_dir:"* | *":$install_dir/:"*) return ;;
     esac
 
+    # Without HOME there is no safe shell config to edit; print the line to add
+    # instead of aborting the install under `set -u`.
+    if [[ -z "${HOME:-}" ]]; then
+        echo "HOME is not set, so pvtr will not update a shell config."
+        echo "To use pvtr, add $install_dir to your PATH."
+        return
+    fi
+
     case "$(basename "${SHELL:-}")" in
         bash)
             # macOS terminals start login shells, which read .bash_profile and
@@ -329,12 +345,12 @@ update_path() {
 }
 
 main() {
-    local install_dir="$DEFAULT_INSTALL_DIR" assume_yes=false
+    local install_dir="$DEFAULT_INSTALL_DIR" assume_yes=false install_dir_set=false
     local version="${PVTR_VERSION:-$DEFAULT_VERSION}"
 
     while getopts "p:v:yh" opt; do
         case "$opt" in
-            p) install_dir="$OPTARG" ;;
+            p) install_dir="$OPTARG"; install_dir_set=true ;;
             v) version="$OPTARG" ;;
             y) assume_yes=true ;;
             h)
@@ -353,6 +369,12 @@ main() {
         echo "ERROR: unexpected argument: $1" >&2
         usage >&2
         exit 1
+    fi
+
+    # The default is the only path that needs HOME; fail before downloading
+    # rather than falling back to the cwd.
+    if [[ "$install_dir_set" != true && -z "${HOME:-}" ]]; then
+        fail "HOME is not set; pass the install directory with -p, or set HOME."
     fi
 
     install_dir="$(abspath "$install_dir")"

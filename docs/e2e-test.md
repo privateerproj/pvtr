@@ -84,7 +84,7 @@ Failure paths:
 | The plugin does not provide the requested catalog | 4 |
 | The plugin's loader returns an error | 3 |
 | A step panics | 3 |
-| The installed binary was removed | 3 |
+| The installed binary was removed | 4 |
 
 Each failure also checks the error pvtr prints, and that no results file was
 written.
@@ -132,11 +132,11 @@ does for the published scanner plugin. The job fails if the test was skipped.
 
 ## Hub tests
 
-The hub tests (`test/e2e/hub_*_test.go`) run the pvtr binary against a fake
-grc.store: a local server that is both the hub and the OCI registry its
-discovery document advertises (`test/e2e/fakehub_test.go`). They need no templates checkout and no
-network, so they run with `go test ./...` and `make test`, and take a few
-seconds.
+The hub tests (`test/e2e/hub_*_test.go` and `test/e2e/search_test.go`) run
+the pvtr binary against a fake grc.store: a local server that is both the hub
+and the OCI registry its discovery document advertises
+(`test/e2e/fakehub_test.go`). They need no templates checkout and no network,
+so they run with `go test ./...` and `make test`, and take a few seconds.
 
 The fake registry never serves a signed index, so no install from it can
 succeed. That is what the tests use: every install they make must be refused,
@@ -152,6 +152,15 @@ local test cannot make, so it is not covered here.
   empty.
 * Fails, with the hub's status or address in the error, when the hub returns
   an error or cannot be reached.
+
+`search`:
+
+* Filters the hub's listing by every term, ignoring case, and lists an exact
+  plugin ID match before prefix or partial matches.
+* `--signed` lists only plugins whose latest release is signed, and `--json`
+  prints the same results as JSON for scripts and CI.
+* Fails, with the hub's status in the error and no usage text, when the hub
+  returns an error.
 
 The hub URL comes from `--hub-url`, then `PVTR_HUB_URL`, then `hub-url` in the
 config file. The tests run three fake hubs at once and check only the one that
