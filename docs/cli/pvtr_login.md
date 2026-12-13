@@ -26,5 +26,5 @@ Run an OAuth 2.0 device-authorization flow against the auth server the hub adver
 
 ## See also
 
-- [pvtr](pvtr.md): pvtr root command
+- [pvtr](pvtr.md): Run security and compliance checks with plugins
 - [Command reference](README.md)

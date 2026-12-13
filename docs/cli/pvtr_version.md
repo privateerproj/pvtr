@@ -35,5 +35,5 @@ Use --json to print all details as a JSON object for scripts and CI; --json alwa
 
 ## See also
 
-- [pvtr](pvtr.md): pvtr root command
+- [pvtr](pvtr.md): Run security and compliance checks with plugins
 - [Command reference](README.md)

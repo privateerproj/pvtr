@@ -38,5 +38,5 @@ Authenticate first with `pvtr login` (interactive device grant); in CI set PVTR_
 
 ## See also
 
-- [pvtr](pvtr.md): pvtr root command
+- [pvtr](pvtr.md): Run security and compliance checks with plugins
 - [Command reference](README.md)

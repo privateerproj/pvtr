@@ -12,7 +12,7 @@ pvtr init [path] [flags]
 
 Write a starter config file for pvtr run, with one target per plugin.
 
-The config is written to ./config.yml unless a path is given; pass "-" to print it instead. An existing file is never overwritten unless --force is set.
+The config is written to ./config.yml by default. Use a .yml or .yaml filename for a custom path, or pass "-" to print the YAML to stdout. An existing file is never overwritten unless --force is set.
 
 Targets come from --plugin when it is given, otherwise from the plugins installed in --binaries-path, otherwise from the example plugin openssf/github-repo. Set the policy with --catalog and --applicability; any left out are written as placeholders to fill in. Add the vars each plugin needs by hand; see the plugin's README.
 
@@ -48,5 +48,5 @@ pvtr init - > config.yml
 
 ## See also
 
-- [pvtr](pvtr.md): pvtr root command
+- [pvtr](pvtr.md): Run security and compliance checks with plugins
 - [Command reference](README.md)

@@ -127,7 +127,11 @@ run_in_sandbox() {
 
     (
         export PATH="$mock_bin:$PATH"
-        export HOME="$work_dir/home"
+        if [[ "${SANDBOX_UNSET_HOME:-0}" == "1" ]]; then
+            unset HOME
+        else
+            export HOME="$work_dir/home"
+        fi
         export MOCK_UNAME_S MOCK_UNAME_M MOCK_ARCHIVE_NAME MOCK_CHECKSUMS_CONTENT
         export MOCK_CHECKSUMS_NAME MOCK_ACTUAL_CHECKSUM MOCK_FAIL_CHECKSUM_DOWNLOAD
         export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG SHELL PVTR_VERSION
@@ -152,6 +156,7 @@ setup() {
     SHELL=/bin/bash
     PVTR_VERSION=""
     SANDBOX_STDIN=/dev/null
+    SANDBOX_UNSET_HOME=0
     work_dir="$(mktemp -d)"
     MOCK_URL_LOG="$work_dir/urls.txt"
 }
@@ -827,6 +832,50 @@ test_backslash_in_install_dir_matches_written_line() {
         || fail "expected config_references_dir to match literal backslash path via ENVIRON"
 }
 
+# --- missing HOME ------------------------------------------------------------
+
+# `set -u` must not abort on the top-level default before -h is handled.
+test_help_works_without_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_UNSET_HOME=1
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -h' 2>&1)" \
+        || fail "expected -h to succeed with HOME unset" "$output"
+    assert_contains "$output" "Usage: install.sh"
+}
+
+test_explicit_install_dir_works_without_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_UNSET_HOME=1
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1" -y; echo REACHED_END' "$work_dir/install" 2>&1)" \
+        || fail "expected an explicit -p install to succeed with HOME unset" "$output"
+    assert_contains "$output" "REACHED_END"
+    [[ -f "$work_dir/install/pvtr" ]] || fail "expected pvtr to be installed without HOME"
+    assert_contains "$output" "add $work_dir/install to your PATH"
+    [[ ! -e "$work_dir/home/.bashrc" ]] || fail "must not write a shell config without HOME"
+}
+
+# The default is the only case that needs HOME, so refuse it clearly before
+# downloading instead of installing into an arbitrary working directory.
+test_missing_home_without_p_fails_clearly() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_UNSET_HOME=1
+    local output
+    output="$(cd "$work_dir" && run_in_sandbox "$work_dir" 'main -y' 2>&1)" \
+        && fail "expected main to fail when HOME is unset and no -p is given"
+    assert_contains "$output" "HOME is not set"
+    assert_contains "$output" "-p"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when the default install dir is unavailable"
+    [[ ! -e "$work_dir/.privateer" ]] || fail "must not create a working-directory install dir"
+}
+
 # --- argument handling -------------------------------------------------------
 
 test_rejects_unexpected_arguments() {
@@ -922,6 +971,9 @@ test_inline_comment_in_config_still_adds_path
 test_compound_line_unrelated_statement_still_adds_path
 test_handwritten_path_forms_are_recognized
 test_backslash_in_install_dir_matches_written_line
+test_help_works_without_home
+test_explicit_install_dir_works_without_home
+test_missing_home_without_p_fails_clearly
 test_rejects_unexpected_arguments
 test_rejects_unknown_flag
 test_runs_when_piped_to_bash

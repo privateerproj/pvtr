@@ -14,12 +14,6 @@ Display the binary path, config location, plugins directory, installed plugins, 
 
 Use --json to print the same details as a JSON object for scripts and CI.
 
-## Aliases
-
-```text
-env, info
-```
-
 ## Flags
 
 ```text
@@ -40,5 +34,5 @@ env, info
 
 ## See also
 
-- [pvtr](pvtr.md): pvtr root command
+- [pvtr](pvtr.md): Run security and compliance checks with plugins
 - [Command reference](README.md)

@@ -27,5 +27,5 @@ Generate the autocompletion script for pvtr for the specified shell. See each su
 
 ## See also
 
-- [pvtr](pvtr.md): pvtr root command
+- [pvtr](pvtr.md): Run security and compliance checks with plugins
 - [Command reference](README.md)
