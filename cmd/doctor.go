@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 	"unicode"
 
@@ -91,15 +92,17 @@ check fails, so it also works as a CI step.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			report := c.runDoctor(cmd.Context(), offline)
+			var err error
 			if jsonOut {
-				if err := writeJSON(c.writer, report); err != nil {
-					return err
-				}
+				err = writeJSON(c.writer, report)
 			} else {
-				writeDoctorReport(c.writer, report)
-				if err := c.writer.Flush(); err != nil {
-					return err
-				}
+				err = writeDoctorReport(c.writer, report)
+			}
+			if err != nil {
+				// The command was invoked correctly; only the output destination
+				// failed, so report the error without printing usage help.
+				cmd.SilenceUsage = true
+				return newInternalError("writing doctor output: %w", err)
 			}
 			if !report.Healthy {
 				failed := 0
@@ -523,24 +526,25 @@ func printableText(s string) string {
 }
 
 // writeDoctorReport prints one aligned line per check, with the fix under
-// each warning and failure, and a summary.
-func writeDoctorReport(w io.Writer, report doctorReport) {
-	_, _ = fmt.Fprintf(w, "pvtr %s\n\n", report.Version)
+// each warning and failure, and a summary. It flushes w and returns the first
+// write or flush error.
+func writeDoctorReport(w *tabwriter.Writer, report doctorReport) error {
 	counts := map[string]int{}
+	lines := []string{fmt.Sprintf("pvtr %s\n\n", report.Version)}
 	for _, check := range report.Checks {
 		counts[check.Status]++
-		_, _ = fmt.Fprintf(w, "[%s]\t%s\t%s\n", check.Status, check.Name, check.Detail)
+		lines = append(lines, fmt.Sprintf("[%s]\t%s\t%s\n", check.Status, check.Name, check.Detail))
 		for _, f := range check.Findings {
-			_, _ = fmt.Fprintf(w, "\t\t%s\n", f)
+			lines = append(lines, fmt.Sprintf("\t\t%s\n", f))
 		}
 		if check.Fix != "" {
-			_, _ = fmt.Fprintf(w, "\t\tfix: %s\n", check.Fix)
+			lines = append(lines, fmt.Sprintf("\t\tfix: %s\n", check.Fix))
 		}
 	}
-	_, _ = fmt.Fprintln(w)
 	summary := fmt.Sprintf("%d ok, %s, %d failed", counts[doctorOK], plural(counts[doctorWarn], "warning"), counts[doctorFail])
 	if n := counts[doctorSkip]; n > 0 {
 		summary += fmt.Sprintf(", %d skipped", n)
 	}
-	_, _ = fmt.Fprintln(w, summary+".")
+	lines = append(lines, "\n", summary+".\n")
+	return writeOutput(w, lines...)
 }

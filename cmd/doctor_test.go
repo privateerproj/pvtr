@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/spf13/viper"
 )
 
@@ -630,5 +631,47 @@ func TestDoctorCmd_RejectsArgs(t *testing.T) {
 	doctorEnv(t)
 	if _, err := runDoctorCmd(t, "extra"); err == nil {
 		t.Error("expected an error for a positional argument")
+	}
+}
+
+func TestDoctorCmd_OutputFailureReturnsError(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  []string
+		limit int
+	}{
+		{name: "text/no bytes accepted", args: []string{"doctor", "--offline"}},
+		{name: "text/partial write", args: []string{"doctor", "--offline"}, limit: 20},
+		{name: "json/no bytes accepted", args: []string{"doctor", "--offline", "--json"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doctorEnv(t)
+
+			c := newTestCLIWithWriter(&failingWriter{limit: tt.limit}, "1.2.3", "abc", "now")
+			c.addDoctorCmd()
+
+			var stderr bytes.Buffer
+			c.rootCmd.SetErr(&stderr)
+			c.rootCmd.SetArgs(tt.args)
+
+			err := c.rootCmd.Execute()
+			if !errors.Is(err, errWriteFailed) {
+				t.Fatalf("expected error wrapping %v, got %v", errWriteFailed, err)
+			}
+			if !strings.Contains(err.Error(), "writing doctor output") {
+				t.Errorf("expected error to name the failed output, got: %v", err)
+			}
+			if !strings.Contains(stderr.String(), errWriteFailed.Error()) {
+				t.Errorf("expected the failure to be reported on stderr, got:\n%s", stderr.String())
+			}
+			if strings.Contains(stderr.String(), "Usage:") {
+				t.Errorf("expected no usage help for an output failure, got:\n%s", stderr.String())
+			}
+			var ie *exitCodeError
+			if !errors.As(err, &ie) || ie.ExitCode() != int(command.InternalError) {
+				t.Errorf("expected InternalError exit code (%d), got err: %v", int(command.InternalError), err)
+			}
+		})
 	}
 }
