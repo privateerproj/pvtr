@@ -109,6 +109,10 @@ To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
 
 To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` or `pvtr version` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
 
+To check that pvtr is set up to install and run plugins, run `pvtr doctor`.
+
+To see a plugin's grc.store releases and signer next to what is installed, run `pvtr info <namespace>/<plugin_id>`.
+
 ### Step 5: Write a Config
 
 `pvtr run` reads `./config.yml` by default, or the file you pass with `-c`. Each entry under `targets` names one thing to evaluate and the plugin that evaluates it:
