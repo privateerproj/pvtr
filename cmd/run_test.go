@@ -257,3 +257,34 @@ func TestRunCmd_UnknownFlagReturnsBadUsage(t *testing.T) {
 		t.Errorf("expected usage output on stdout, got: %q", outBuf.String())
 	}
 }
+
+func TestRunCmd_HelpExplainsConfigAndResults(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Cleanup(viper.Reset)
+
+	origRunFn := runFn
+	defer func() { runFn = origRunFn }()
+	runFn = func(context.Context, *CLI) int {
+		t.Error("runFn should not be called for --help")
+		return 0
+	}
+
+	var outBuf bytes.Buffer
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&outBuf)
+	c.rootCmd.SetArgs([]string{"run", "--help"})
+	if err := c.rootCmd.Execute(); err != nil {
+		t.Fatalf("run --help returned an error: %v", err)
+	}
+
+	output := outBuf.String()
+	for _, want := range []string{"reads the file passed with -c", "evaluation_results/<target>/", "-l info"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("expected run help to mention %q, got: %s", want, output)
+		}
+	}
+}

@@ -2,13 +2,16 @@ FROM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924f
 
 WORKDIR /app
 
+RUN apk add --no-cache make git
+
+COPY go.mod go.sum ./
+RUN go mod download
+
 COPY . .
 
-RUN apk add --no-cache make git && \
-  go mod tidy && \
-  make build
+RUN make test binary
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 WORKDIR /app
 
