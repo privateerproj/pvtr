@@ -109,6 +109,30 @@ func (h *fakeHub) publish(namespace, id, version, digest string) {
 	}
 }
 
+func (h *fakeHub) addListing(item listingItem) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.listing = append(h.listing, item)
+}
+
+func (h *fakeHub) setListingStatus(status int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.listingStatus = status
+}
+
+func (h *fakeHub) setNoRegistry(v bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.noRegistry = v
+}
+
+func (h *fakeHub) setPlugin(coordinate string, rec pluginRecord) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.plugins[coordinate] = rec
+}
+
 // seen returns the request paths so far.
 func (h *fakeHub) seen() []string {
 	h.mu.Lock()
