@@ -105,10 +105,19 @@ by hand; see the plugin's README.`,
 				// The config is already written; informational notes are best-effort.
 				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, pluralTargets(len(targets)), targetNames(targets))
 			}
-			if fromExample {
-				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install %s\n", initExamplePlugin, initExamplePlugin)
+			binariesPath := config.GetBinariesPath()
+			flag := cmd.InheritedFlags().Lookup("binaries-path")
+			if (flag == nil || !flag.Changed) && filepath.Clean(binariesPath) == filepath.Clean(defaultBinariesPath()) {
+				binariesPath = ""
 			}
-			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0)
+			binariesFlag := ""
+			if binariesPath != "" {
+				binariesFlag = " --binaries-path " + shellQuote(binariesPath)
+			}
+			if fromExample {
+				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install%s %s\n", initExamplePlugin, binariesFlag, initExamplePlugin)
+			}
+			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, binariesPath)
 			return nil
 		},
 	}
@@ -351,7 +360,12 @@ func writeInitConfig(path string, data []byte, force bool) error {
 
 // printInitNextSteps tells the user what to fill in before running, and how
 // to check and run the config.
-func printInitNextSteps(w io.Writer, path string, placeholders bool) {
+func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPath string) {
+	binariesFlag := ""
+	if binariesPath != "" {
+		binariesFlag = " --binaries-path " + shellQuote(binariesPath)
+	}
+
 	configFlag := ""
 	if path != initStdoutPath {
 		shadow := shadowingConfig()
@@ -367,8 +381,9 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool) {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
 	}
 	_, _ = fmt.Fprintln(w, "  - Add the vars each plugin needs; see its README.")
-	_, _ = fmt.Fprintf(w, "  - Check it: pvtr config validate%s\n", configFlag)
-	_, _ = fmt.Fprintf(w, "  - Run: pvtr run%s\n", configFlag)
+	commandArgs := binariesFlag + configFlag
+	_, _ = fmt.Fprintf(w, "  - Check it: pvtr config validate%s\n", commandArgs)
+	_, _ = fmt.Fprintf(w, "  - Run: pvtr run%s\n", commandArgs)
 }
 
 // shadowingConfig returns the config file in the current directory that pvtr
