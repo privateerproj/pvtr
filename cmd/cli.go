@@ -59,6 +59,7 @@ Get started:
   pvtr install <plugin>     install one, e.g. openssf/github-repo
   pvtr verify               check installed plugin digests
   pvtr outdated             see which installed plugins have updates
+  pvtr update               install the newest release of installed plugins
   pvtr uninstall <plugin>   remove an installed plugin
   pvtr doctor               check that pvtr is set up to install and run plugins
   pvtr info <plugin>        show a plugin's grc.store releases and signer
@@ -90,6 +91,7 @@ Get started:
 	c.addUninstallCmd()
 	c.addVerifyCmd()
 	c.addOutdatedCmd()
+	c.addUpdateCmd()
 	c.addInfoCmd()
 	c.addPublishCmd()
 	c.addLoginCmds()

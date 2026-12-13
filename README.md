@@ -103,7 +103,7 @@ To review the plugins you have installed, run `pvtr list`.
 
 To check that installed plugin binaries still match the digests recorded at install, run `pvtr verify`.
 
-To see which installed plugins have a newer version on grc.store, run `pvtr outdated`.
+To see which installed plugins have a newer version on grc.store, run `pvtr outdated`. To install those newer versions, run `pvtr update`, or `pvtr update --dry-run` to see what it would change first.
 
 To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
 
