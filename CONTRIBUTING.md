@@ -58,14 +58,15 @@ This runs `tidy → test → binary` in sequence and produces a `pvtr` binary in
 
 ### Core Development
 
-| Target          | Description                                                                                    |
-| --------------- | ---------------------------------------------------------------------------------------------- |
-| `make build`    | Full build: runs `tidy`, then `test`, then compiles the binary. Alias for `tidy test binary`.  |
-| `make binary`   | Compile the `pvtr` binary only (no tests, no tidy).                                            |
-| `make test`     | Run `go vet` checks and all unit tests (`go test ./...`).                                      |
-| `make testcov`  | Run tests and vet, report coverage, and enforce the >80% gate.                                 |
-| `make test-e2e` | Generate, install and run a local plugin end to end. See [docs/e2e-test.md](docs/e2e-test.md). |
-| `make tidy`     | Run `go mod tidy` to clean up module dependencies.                                             |
+| Target           | Description                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `make build`     | Full build: runs `tidy`, then `test`, then compiles the binary. Alias for `tidy test binary`.  |
+| `make binary`    | Compile the `pvtr` binary only (no tests, no tidy).                                            |
+| `make test`      | Run `go vet` checks and all unit tests (`go test ./...`).                                      |
+| `make test-race` | Run all tests with the Go race detector enabled (`go test -race ./...`).                       |
+| `make testcov`   | Run tests and vet, report coverage, and enforce the >80% gate.                                 |
+| `make test-e2e`  | Generate, install and run a local plugin end to end. See [docs/e2e-test.md](docs/e2e-test.md). |
+| `make tidy`      | Run `go mod tidy` to clean up module dependencies.                                             |
 
 ### Release Builds
 
@@ -87,9 +88,10 @@ This runs `tidy → test → binary` in sequence and produces a `pvtr` binary in
 
 ### Utilities
 
-| Target      | Description                                                        |
-| ----------- | ------------------------------------------------------------------ |
-| `make todo` | Interactively append a to-do item to `TODO.md`. Prompts for input. |
+| Target       | Description                                                        |
+| ------------ | ------------------------------------------------------------------ |
+| `make clean` | Remove the built `pvtr` binaries and `coverage.out`.               |
+| `make todo`  | Interactively append a to-do item to `TODO.md`. Prompts for input. |
 
 ---
 
@@ -127,7 +129,7 @@ The hub tests in the same package run pvtr against a fake grc.store hub and regi
 pvtr/
 ├── .github/
 │   └── workflows/      # CI configurations
-├── cmd/                # CLI commands (run, list, generate-plugin, init, doctor, config, etc.)
+├── cmd/                # CLI commands (run, list, search, generate-plugin, install, uninstall, verify, outdated, info, publish, login/logout, benchmark, init, doctor, config, env, version)
 ├── docs/               # Additional project documentation
 ├── test/               # Test data, fixtures, and shell/e2e integration tests
 ├── main.go             # Application entry point
@@ -235,4 +237,4 @@ For significant features or breaking changes, please open an issue first to disc
 
 **[Browse all projects →](https://github.com/privateerproj)**
 
-For SDK usage, CLI command reference, and the developers guide, visit **[privateerproj.com/docs/developers/](https://privateerproj.com/docs/developers/)**.
+For SDK usage, CLI command reference, and the developers guide, visit the **[Privateer documentation library](https://privateerproj.com/library/)**.

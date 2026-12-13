@@ -18,10 +18,9 @@ import (
 
 func (c *CLI) addEnvCmd() {
 	envCmd := &cobra.Command{
-		Use:     "env",
-		Aliases: []string{"info"},
-		Args:    cobra.NoArgs,
-		Short:   "Display runtime environment details.",
+		Use:   "env",
+		Args:  cobra.NoArgs,
+		Short: "Display runtime environment details.",
 		Long: `Display the binary path, config location, plugins directory, installed plugins, version, and build information.
 
 Use --json to print the same details as a JSON object for scripts and CI.`,

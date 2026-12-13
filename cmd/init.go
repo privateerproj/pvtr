@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 	"github.com/privateerproj/privateer-sdk/utils"
 	"github.com/spf13/cobra"
@@ -50,8 +51,9 @@ func (c *CLI) addInitCmd() {
 		Short: "Write a starter config file.",
 		Long: `Write a starter config file for pvtr run, with one target per plugin.
 
-The config is written to ./config.yml unless a path is given; pass "-" to print
-it instead. An existing file is never overwritten unless --force is set.
+The config is written to ./config.yml by default. Use a .yml or .yaml filename
+for a custom path, or pass "-" to print the YAML to stdout. An existing file
+is never overwritten unless --force is set.
 
 Targets come from --plugin when it is given, otherwise from the plugins
 installed in --binaries-path, otherwise from the example plugin
@@ -68,6 +70,10 @@ by hand; see the plugin's README.`,
 			path := defaultInitPath
 			if len(args) == 1 {
 				path = args[0]
+			}
+			ext := filepath.Ext(path)
+			if path != initStdoutPath && ext != ".yml" && ext != ".yaml" {
+				return fmt.Errorf("invalid output path %q: use a .yml or .yaml filename, or pass - to print YAML to stdout", path)
 			}
 			plugins, _ := cmd.Flags().GetStringSlice("plugin")
 			catalogs, _ := cmd.Flags().GetStringSlice("catalog")
@@ -88,7 +94,7 @@ by hand; see the plugin's README.`,
 			notes := cmd.OutOrStdout()
 			if path == initStdoutPath {
 				if _, err := cmd.OutOrStdout().Write(data); err != nil {
-					return fmt.Errorf("writing config: %w", err)
+					return newInternalError("writing config: %w", err)
 				}
 				// Keep stdout pure YAML so it can be redirected to a file.
 				notes = cmd.ErrOrStderr()
@@ -96,6 +102,7 @@ by hand; see the plugin's README.`,
 				if err := writeInitConfig(path, data, force); err != nil {
 					return err
 				}
+				// The config is already written; informational notes are best-effort.
 				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, pluralTargets(len(targets)), targetNames(targets))
 			}
 			if fromExample {
@@ -133,7 +140,7 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
 			}
-			if err := installCoordinateError(plugin); err != nil && !pluginInstalled(binariesPath, plugin) {
+			if err := harness.ValidateCoordinate(plugin); err != nil && !pluginInstalled(binariesPath, plugin) {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: %w", r, err)
 			}
 			refs = append(refs, r)
