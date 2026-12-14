@@ -55,4 +55,5 @@ Get started:
       --hub-url string                        grc.store hub base URL; the registry host is discovered from it (default "https://hub.grc.store")
   -l, --loglevel string                       Log level (trace, debug, info, warn, error, off) (default "error")
       --require-signed-plugins[=true|false]   Refuse local installs, and have pvtr run and `pvtr benchmark` refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+  -v, --version[=true|false]                  version for pvtr
 ```
