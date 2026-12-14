@@ -295,7 +295,11 @@ func TestDoctorCheckWriteDirectory(t *testing.T) {
 		dir := t.TempDir()
 		viper.Set("write-directory", dir)
 		check := doctorCheckWriteDirectory()
-		if check.Status != doctorOK || check.Detail != dir {
+		want := dir
+		if runtime.GOOS == "windows" {
+			want += " (write access not checked on this platform)"
+		}
+		if check.Status != doctorOK || check.Detail != want {
 			t.Errorf("got %+v", check)
 		}
 	})
