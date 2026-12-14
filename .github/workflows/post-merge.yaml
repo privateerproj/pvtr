@@ -24,10 +24,10 @@ jobs:
           persist-credentials: false
       - id: Fetch_tags
         run: git fetch --prune --unshallow --tags
-      - run: git describe --tags
+      - run: git describe --tags --match 'v*.*.*'
       - id: set_output_tags
         run: |
-          echo "extra_commits=$(git describe --tags)" >> "$GITHUB_OUTPUT"
+          echo "extra_commits=$(git describe --tags --match 'v*.*.*')" >> "$GITHUB_OUTPUT"
       - name: Set Badge
         uses: RubbaBoy/BYOB@24f464284c1fd32028524b59607d417a2e36fee7 # v1.3.0
         with:

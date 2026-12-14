@@ -2,12 +2,15 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/privateerproj/privateer-sdk/command"
+	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 	"github.com/spf13/viper"
 	yaml "go.yaml.in/yaml/v3"
@@ -131,7 +134,7 @@ func TestInitPluginRefs_RejectsWhatTheInstallerRefuses(t *testing.T) {
 			continue
 		}
 		plugin, _, _ := strings.Cut(bad, "@")
-		if want := installCoordinateError(plugin); want == nil || !strings.Contains(err.Error(), want.Error()) {
+		if want := harness.ValidateCoordinate(plugin); want == nil || !strings.Contains(err.Error(), want.Error()) {
 			t.Errorf("--plugin %q: error %q does not carry the installer rule %v", bad, err, want)
 		}
 	}
@@ -499,7 +502,7 @@ func TestInitCmd_InstalledPluginsAndPolicyFlags(t *testing.T) {
 		"b/two@v1":{"name":"b/two","version":"v1","binaryPath":"two"},
 		"a/one@v1":{"name":"a/one","version":"v1","binaryPath":"one"}
 	}}`)
-	path := filepath.Join(t.TempDir(), "ci.yml")
+	path := filepath.Join(t.TempDir(), "ci.yaml")
 
 	stdout, _, err := runInit(t, pluginsDir, path, "--catalog", "osps-baseline", "--applicability", "maturity-1")
 	if err != nil {
@@ -610,6 +613,60 @@ func TestInitCmd_StdoutIsPureYAML(t *testing.T) {
 	}
 }
 
+func TestInitCmd_StdoutWriteFailureReturnsInternalError(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Cleanup(viper.Reset)
+
+	var stderr bytes.Buffer
+	c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "hash", "date")
+	c.addInitCmd()
+	c.rootCmd.SetOut(&failingWriter{})
+	c.rootCmd.SetErr(&stderr)
+	c.rootCmd.SetArgs([]string{"init", initStdoutPath, "-p", "a/x"})
+
+	err := c.rootCmd.Execute()
+	if !errors.Is(err, errWriteFailed) {
+		t.Fatalf("expected config output error %v, got %v", errWriteFailed, err)
+	}
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.InternalError) {
+		t.Errorf("expected internal error exit code, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "writing config") {
+		t.Errorf("expected config write context, got %v", err)
+	}
+}
+
+func TestInitCmd_NotesFailureIsBestEffort(t *testing.T) {
+	for _, path := range []string{"config.yml", initStdoutPath} {
+		t.Run(path, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Cleanup(viper.Reset)
+
+			var stdout, stderr bytes.Buffer
+			c := newTestCLI(&stdout, "1.0.0", "hash", "date")
+			c.addInitCmd()
+			c.rootCmd.SetOut(&stdout)
+			c.rootCmd.SetErr(&stderr)
+			if path == initStdoutPath {
+				c.rootCmd.SetErr(&failingWriter{})
+			} else {
+				c.rootCmd.SetOut(&failingWriter{})
+			}
+			c.rootCmd.SetArgs([]string{"init", path, "-p", "a/x"})
+
+			if err := c.rootCmd.Execute(); err != nil {
+				t.Fatalf("config should succeed despite notes output failure: %v", err)
+			}
+			if path == initStdoutPath {
+				parseGenerated(t, stdout.Bytes())
+			} else {
+				parseGenerated(t, readFile(t, path))
+			}
+		})
+	}
+}
+
 func TestInitCmd_ExistingFileNeedsForce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	if err := os.WriteFile(path, []byte("keep: me\n"), 0o644); err != nil {
@@ -632,6 +689,37 @@ func TestInitCmd_ExistingFileNeedsForce(t *testing.T) {
 	}
 	if cfg := parseGenerated(t, readFile(t, path)); cfg.Targets["x"].Plugin != "a/x" {
 		t.Errorf("expected --force to replace the file, got:\n%s", readFile(t, path))
+	}
+}
+
+func TestInitCmd_RejectsUnsupportedOutputExtensions(t *testing.T) {
+	for _, name := range []string{"config.json", "config.toml", "config", "config.YAML"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			_, _, err := runInit(t, t.TempDir(), path, "-p", "a/x")
+			if err == nil || !strings.Contains(err.Error(), "use a .yml or .yaml filename") {
+				t.Errorf("expected a YAML filename error, got: %v", err)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("expected no config file to be written, stat error: %v", err)
+			}
+		})
+	}
+}
+
+func TestInitCmd_ForceKeepsFileWithUnsupportedExtension(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	original := []byte("{}\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	_, _, err := runInit(t, t.TempDir(), path, "-p", "a/x", "--force")
+	if err == nil || !strings.Contains(err.Error(), "use a .yml or .yaml filename") {
+		t.Errorf("expected a YAML filename error, got: %v", err)
+	}
+	if got := readFile(t, path); !bytes.Equal(got, original) {
+		t.Errorf("existing file was modified: %q", got)
 	}
 }
 
