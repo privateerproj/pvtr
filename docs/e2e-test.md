@@ -1,8 +1,8 @@
 # End To End Tests
 
-`test/e2e` holds two sets of tests that run the pvtr binary. The local plugin
-test below needs a templates checkout. The [hub tests](#hub-tests) run on
-every `go test ./...`.
+`test/e2e` holds tests that run the pvtr binary. The local plugin test below
+needs a templates checkout. Every other test there, including the
+[hub tests](#hub-tests), runs on every `go test ./...`.
 
 ## Local plugin test
 
@@ -129,6 +129,17 @@ builds from the unpinned templates are not saved to the cache other jobs on
 `main` restore. It is not pinned to a templates commit, so a
 template change that breaks pvtr shows up here, as the scanner integration test
 does for the published scanner plugin. The job fails if the test was skipped.
+
+## Uninstall tests
+
+`test/e2e/uninstall_test.go` installs stub files with `install --local`, so it
+needs no templates, hub or network. It checks that `uninstall`:
+
+* Removes only the named plugin's binary and `plugins.json` entry.
+* Changes nothing with `--dry-run`.
+* Refuses a plugin or version that is not installed, a local plugin named
+  without `local/`, and an empty version, leaving the directory as it was.
+* Still removes a plugin whose binary is already gone.
 
 ## Hub tests
 
