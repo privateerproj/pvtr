@@ -49,8 +49,9 @@ jobs:
             else
               echo "code=true" >> "$GITHUB_OUTPUT"
             fi
-            # The command reference is Markdown, so it is checked on its own
-            if git diff --quiet "origin/$BASE_REF...HEAD" -- docs/cli; then
+            # Generated files are checked on their own: the CI job is skipped for
+            # a PR that changes only Markdown
+            if git diff --quiet "origin/$BASE_REF...HEAD" -- docs/cli manpages completions; then
               echo "docs=false" >> "$GITHUB_OUTPUT"
             else
               echo "docs=true" >> "$GITHUB_OUTPUT"
@@ -112,14 +113,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Check docs/cli matches the commands
+      - name: Check the generated files match the commands
         run: |
           make docs
           # status, unlike diff, also reports pages that were never committed
-          if [ -n "$(git status --porcelain docs/cli)" ]; then
-            git status --short docs/cli
-            git diff docs/cli
-            echo "docs/cli is out of date; run 'make docs' and commit the result"
+          if [ -n "$(git status --porcelain docs/cli manpages completions)" ]; then
+            git status --short docs/cli manpages completions
+            git diff docs/cli manpages completions
+            echo "generated files are out of date; run 'make docs' and commit the result"
             exit 1
           fi
 

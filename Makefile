@@ -81,11 +81,11 @@ test-e2e:
 	@echo "  >  Running the local plugin end to end test ..."
 	@go test -count=1 -v ./test/e2e/
 
-# Regenerates the command reference from pvtr's commands. make test fails
-# while docs/cli is out of date, so run this after changing a command.
+# Regenerates docs/cli, manpages and completions from pvtr's commands. make
+# test fails while any is out of date, so run this after changing a command.
 docs:
-	@echo "  >  Writing the command reference to docs/cli ..."
-	@go run ./internal/docgen/gendocs -out docs/cli
+	@echo "  >  Writing the command reference, man pages and completions ..."
+	@go run ./internal/docgen/gendocs -out docs/cli -man manpages -completions completions
 
 tidy:
 	@echo "  >  Tidying go.mod ..."

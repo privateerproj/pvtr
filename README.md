@@ -203,7 +203,7 @@ make testcov
 
 ### Available Make Targets
 
-See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does. Run `make docs` after changing a command to regenerate the [command reference](docs/cli/README.md).
+See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does. Run `make docs` after changing a command to regenerate the [command reference](docs/cli/README.md), man pages and completion scripts.
 
 ### Project Structure
 

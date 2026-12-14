@@ -54,11 +54,14 @@ func WriteCompletions(root *cobra.Command, dir string) error {
 // ManSection is the man page section pvtr's pages go in: user commands.
 const ManSection = "1"
 
-// WriteMan writes a man page for every documented command into dir, named
-// like pvtr.1 and pvtr-config-validate.1. date is printed in each page's
-// header; pass the release's commit date so the pages are reproducible.
-func WriteMan(root *cobra.Command, dir string, date time.Time) error {
+// WriteMan replaces pvtr's man pages in dir with one for every documented
+// command, named like pvtr.1 and pvtr-config-validate.1. The headers carry no
+// date, so that the committed pages change only when a command does.
+func WriteMan(root *cobra.Command, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := removeManPages(root, dir); err != nil {
 		return err
 	}
 	// cobra renders help text through a Markdown converter, which would drop
@@ -72,16 +75,69 @@ func WriteMan(root *cobra.Command, dir string, date time.Time) error {
 	root.DisableAutoGenTag = true
 	defer func() { root.DisableAutoGenTag = disabled }()
 
-	return doc.GenManTreeFromOpts(root, doc.GenManTreeOptions{
+	// cobra always prints a date, today's when given none. A zero one is
+	// recognizable, and is blanked below.
+	var none time.Time
+	err := doc.GenManTreeFromOpts(root, doc.GenManTreeOptions{
 		Header: &doc.GenManHeader{
 			Section: ManSection,
-			Date:    &date,
+			Date:    &none,
 			Source:  "pvtr",
 			Manual:  "pvtr manual",
 		},
 		Path:             dir,
 		CommandSeparator: "-",
 	})
+	if err != nil {
+		return err
+	}
+	pages, err := manPages(root, dir)
+	if err != nil {
+		return err
+	}
+	dated := []byte(`"` + none.Format("Jan 2006") + `"`)
+	for _, page := range pages {
+		data, err := os.ReadFile(page)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(page, bytes.Replace(data, dated, []byte(`""`), 1), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// manPages lists root's man pages in dir: the files WriteMan owns.
+func manPages(root *cobra.Command, dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var pages []string
+	for _, entry := range entries {
+		name := entry.Name()
+		owned := name == root.Name()+"."+ManSection ||
+			(strings.HasPrefix(name, root.Name()+"-") && strings.HasSuffix(name, "."+ManSection))
+		if owned && entry.Type().IsRegular() {
+			pages = append(pages, filepath.Join(dir, name))
+		}
+	}
+	return pages, nil
+}
+
+// removeManPages deletes the pages of commands that may no longer exist.
+func removeManPages(root *cobra.Command, dir string) error {
+	pages, err := manPages(root, dir)
+	if err != nil {
+		return err
+	}
+	for _, page := range pages {
+		if err := os.Remove(page); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // manEscaper backslash-escapes the Markdown syntax help text uses literally.
@@ -152,29 +208,4 @@ func escapeMarkdownProse(text string) string {
 		lines[i] = strings.Join(parts, "`")
 	}
 	return strings.Join(lines, "\n")
-}
-
-// ParseDate reads a man page date given as YYYY-MM-DD or as an RFC 3339 time,
-// such as GoReleaser's {{ .CommitDate }}. An empty string means
-// SOURCE_DATE_EPOCH when it is set, for reproducible builds, and today
-// otherwise.
-func ParseDate(s string) (time.Time, error) {
-	if s == "" {
-		if epoch := os.Getenv("SOURCE_DATE_EPOCH"); epoch != "" {
-			var secs int64
-			if _, err := fmt.Sscan(epoch, &secs); err != nil {
-				return time.Time{}, fmt.Errorf("SOURCE_DATE_EPOCH %q is not a number of seconds", epoch)
-			}
-			return time.Unix(secs, 0).UTC(), nil
-		}
-		return time.Now().UTC(), nil
-	}
-	if t, err := time.Parse(time.DateOnly, s); err == nil {
-		return t, nil
-	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("date %q is neither YYYY-MM-DD nor RFC 3339", s)
-	}
-	return t.UTC(), nil
 }

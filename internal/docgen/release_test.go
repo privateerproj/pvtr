@@ -5,9 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -20,8 +18,6 @@ func releaseRoot(t *testing.T) *cobra.Command {
 	t.Cleanup(viper.Reset)
 	return ReferenceRoot()
 }
-
-var manDate = time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
 
 func TestWriteCompletions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "completions")
@@ -72,7 +68,7 @@ func TestWriteCompletions_ScriptsParse(t *testing.T) {
 
 func TestWriteMan(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "man")
-	if err := WriteMan(releaseRoot(t), dir, manDate); err != nil {
+	if err := WriteMan(releaseRoot(t), dir); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"pvtr.1", "pvtr-install.1", "pvtr-config-validate.1", "pvtr-completion-zsh.1"} {
@@ -89,7 +85,7 @@ func TestWriteMan(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`.TH "PVTR-INSTALL" "1" "Dec 2026" "pvtr" "pvtr manual"`,
+		`.TH "PVTR-INSTALL" "1" "" "pvtr" "pvtr manual"`,
 		"namespace",
 		"plugin_id",
 	} {
@@ -104,10 +100,10 @@ func TestWriteMan(t *testing.T) {
 
 func TestWriteMan_IsReproducible(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
-	if err := WriteMan(releaseRoot(t), a, manDate); err != nil {
+	if err := WriteMan(releaseRoot(t), a); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteMan(releaseRoot(t), b, manDate); err != nil {
+	if err := WriteMan(releaseRoot(t), b); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob(filepath.Join(a, "*.1"))
@@ -118,7 +114,7 @@ func TestWriteMan_IsReproducible(t *testing.T) {
 		x, _ := os.ReadFile(f)
 		y, err := os.ReadFile(filepath.Join(b, filepath.Base(f)))
 		if err != nil || !bytes.Equal(x, y) {
-			t.Errorf("%s differs between two runs with the same date", filepath.Base(f))
+			t.Errorf("%s differs between two runs", filepath.Base(f))
 		}
 	}
 }
@@ -134,7 +130,7 @@ func TestWriteMan_RestoresHelpText(t *testing.T) {
 	}
 	use, long := install.Use, install.Long
 
-	if err := WriteMan(root, t.TempDir(), manDate); err != nil {
+	if err := WriteMan(root, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if install.Use != use || install.Long != long {
@@ -166,32 +162,21 @@ func TestEscapeMarkdownProse(t *testing.T) {
 	}
 }
 
-func TestParseDate(t *testing.T) {
-	t.Setenv("SOURCE_DATE_EPOCH", "")
-	for in, want := range map[string]time.Time{
-		"2026-12-01":                manDate,
-		"2026-12-01T18:30:00Z":      time.Date(2026, 12, 1, 18, 30, 0, 0, time.UTC),
-		"2026-12-02T01:00:00+05:30": time.Date(2026, 12, 1, 19, 30, 0, 0, time.UTC),
-	} {
-		got, err := ParseDate(in)
-		if err != nil || !got.Equal(want) {
-			t.Errorf("ParseDate(%q) = %v, %v; want %v", in, got, err, want)
+func TestWriteMan_RemovesOnlyItsOwnStalePages(t *testing.T) {
+	dir := t.TempDir()
+	stale, keep := filepath.Join(dir, "pvtr-removed.1"), filepath.Join(dir, "other.1")
+	for _, f := range []string{stale, keep} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if _, err := ParseDate("December"); err == nil || !strings.Contains(err.Error(), "neither") {
-		t.Errorf("expected an unreadable date refused, got %v", err)
+	if err := WriteMan(releaseRoot(t), dir); err != nil {
+		t.Fatal(err)
 	}
-
-	t.Setenv("SOURCE_DATE_EPOCH", "1796083200")
-	if got, err := ParseDate(""); err != nil || !got.Equal(manDate) {
-		t.Errorf("expected SOURCE_DATE_EPOCH used, got %v, %v", got, err)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("the page of a removed command was kept: %v", err)
 	}
-	t.Setenv("SOURCE_DATE_EPOCH", "soon")
-	if _, err := ParseDate(""); err == nil {
-		t.Error("expected a non-numeric SOURCE_DATE_EPOCH refused")
-	}
-	t.Setenv("SOURCE_DATE_EPOCH", "")
-	if got, err := ParseDate(""); err != nil || time.Since(got) > time.Minute {
-		t.Errorf("expected today without SOURCE_DATE_EPOCH, got %v, %v", got, err)
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("another program's page was removed: %v", err)
 	}
 }
