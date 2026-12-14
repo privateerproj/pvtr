@@ -124,7 +124,9 @@ To see which installed plugins have a newer version on grc.store, run `pvtr outd
 
 To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
 
-To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` or `pvtr version` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
+To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
+
+Print the installed version with `pvtr --version`. Use `pvtr version` (or `pvtr version --verbose` / `--json`) for commit and build details.
 
 To check that pvtr is set up to install and run plugins, run `pvtr doctor`.
 
