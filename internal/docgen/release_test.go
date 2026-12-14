@@ -180,3 +180,40 @@ func TestWriteMan_RemovesOnlyItsOwnStalePages(t *testing.T) {
 		t.Errorf("another program's page was removed: %v", err)
 	}
 }
+
+func TestReleaseWriters_DoNotWriteThroughALink(t *testing.T) {
+	writers := map[string]struct {
+		file  string
+		write func(string) error
+	}{
+		"completion": {"pvtr.bash", func(dir string) error { return WriteCompletions(releaseRoot(t), dir) }},
+		"man page":   {"pvtr-run.1", func(dir string) error { return WriteMan(releaseRoot(t), dir) }},
+	}
+	for name, w := range writers {
+		for _, linked := range []string{"file", "directory"} {
+			t.Run(name+" "+linked, func(t *testing.T) {
+				outside, dir := t.TempDir(), filepath.Join(t.TempDir(), "out")
+				target := filepath.Join(outside, w.file)
+				if err := os.WriteFile(target, []byte("mine"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				from, to := dir, outside
+				if linked == "file" {
+					if err := os.Mkdir(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					from, to = filepath.Join(dir, w.file), target
+				}
+				if err := os.Symlink(to, from); err != nil {
+					t.Skipf("cannot create a symlink here: %v", err)
+				}
+				if err := w.write(dir); err == nil {
+					t.Fatal("expected a refusal")
+				}
+				if got, err := os.ReadFile(target); err != nil || string(got) != "mine" {
+					t.Errorf("wrote through the link: %q %v", got, err)
+				}
+			})
+		}
+	}
+}

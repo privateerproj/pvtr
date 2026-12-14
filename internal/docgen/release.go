@@ -36,8 +36,13 @@ var Completions = []Completion{
 // scripts `pvtr completion <shell>` prints, made ahead of time so a package
 // manager can install them without running pvtr.
 func WriteCompletions(root *cobra.Command, dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := makeOutputDir(dir); err != nil {
 		return err
+	}
+	for _, c := range Completions {
+		if err := checkWritable(filepath.Join(dir, c.File)); err != nil {
+			return err
+		}
 	}
 	for _, c := range Completions {
 		var b bytes.Buffer
@@ -58,7 +63,10 @@ const ManSection = "1"
 // command, named like pvtr.1 and pvtr-config-validate.1. The headers carry no
 // date, so that the committed pages change only when a command does.
 func WriteMan(root *cobra.Command, dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := makeOutputDir(dir); err != nil {
+		return err
+	}
+	if err := checkManPages(root, dir); err != nil {
 		return err
 	}
 	if err := removeManPages(root, dir); err != nil {
@@ -102,6 +110,18 @@ func WriteMan(root *cobra.Command, dir string) error {
 			return err
 		}
 		if err := os.WriteFile(page, bytes.Replace(data, dated, []byte(`""`), 1), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkManPages refuses a directory where a page's name belongs to a link or
+// other special file, before anything is removed or written.
+func checkManPages(root *cobra.Command, dir string) error {
+	for _, c := range documentedCommands(root) {
+		name := strings.ReplaceAll(c.CommandPath(), " ", "-") + "." + ManSection
+		if err := checkWritable(filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}

@@ -115,6 +115,10 @@ jobs:
           go-version-file: go.mod
       - name: Check the generated files match the commands
         run: |
+          # Run on the files as committed: this also fails on an extra file in
+          # manpages/ or completions/, which the archives' globs would ship and
+          # make docs leaves in place.
+          go test -count=1 -run Current ./internal/docgen
           make docs
           # status, unlike diff, also reports pages that were never committed
           if [ -n "$(git status --porcelain docs/cli manpages completions)" ]; then

@@ -50,7 +50,7 @@ func MarkdownPages(root *cobra.Command) []Page {
 // one where a file it would write is a link or other special file, which would
 // be written through to wherever it points.
 func WriteMarkdown(root *cobra.Command, dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := makeOutputDir(dir); err != nil {
 		return err
 	}
 	// Listed rather than globbed, so that characters such as * in dir are
@@ -70,13 +70,8 @@ func WriteMarkdown(root *cobra.Command, dir string) error {
 	}
 	pages := MarkdownPages(root)
 	for _, p := range pages {
-		path := filepath.Join(dir, p.Name)
-		switch info, err := os.Lstat(path); {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
+		if err := checkWritable(filepath.Join(dir, p.Name)); err != nil {
 			return err
-		case !info.Mode().IsRegular():
-			return fmt.Errorf("%s is not a regular file; remove it and run again", path)
 		}
 	}
 	for _, path := range stale {
@@ -121,6 +116,32 @@ func checkIndex(root *cobra.Command, dir string, hasPages bool) error {
 // IndexFile these are the files the generator owns.
 func isPageName(root *cobra.Command, name string) bool {
 	return name == root.Name()+".md" || (strings.HasPrefix(name, root.Name()+"_") && strings.HasSuffix(name, ".md"))
+}
+
+// makeOutputDir creates dir for generated files. A link there is refused: a
+// committed one would have the files written wherever it points.
+func makeOutputDir(dir string) error {
+	switch info, err := os.Lstat(dir); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case info.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("%s is a link; remove it and run again", dir)
+	}
+	return os.MkdirAll(dir, 0o755)
+}
+
+// checkWritable refuses to write over anything but a regular file, since a
+// link or other special file would be written through.
+func checkWritable(path string) error {
+	switch info, err := os.Lstat(path); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file; remove it and run again", path)
+	}
+	return nil
 }
 
 // indexHeading is the index's first line, by which the generator knows its own.
