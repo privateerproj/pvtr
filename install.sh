@@ -325,6 +325,39 @@ config_references_dir() {
     ' "$config_file"
 }
 
+# shell_quote prints s single-quoted for a POSIX shell (bash/zsh). A startup
+# file holds the install directory as data, so quoting it keeps $, backticks and
+# command substitutions in the path from expanding when the file is sourced.
+shell_quote() {
+    local s="$1" out="" char i
+    for ((i = 0; i < ${#s}; i++)); do
+        char="${s:i:1}"
+        if [[ "$char" == "'" ]]; then
+            out+="'\\''"
+        else
+            out+="$char"
+        fi
+    done
+    printf "'%s'" "$out"
+}
+
+# fish_quote prints s single-quoted for fish, where only ' and \ are special.
+# Built character by character: bash 4.2 and older (macOS /bin/bash 3.2)
+# expands the replacement in ${s//pat/repl} under different quote rules, which
+# would emit \\' for a quote and let it close the string in fish.
+fish_quote() {
+    local s="$1" out="" char i
+    for ((i = 0; i < ${#s}; i++)); do
+        char="${s:i:1}"
+        case "$char" in
+            \\) out+='\\' ;;
+            "'") out+="\\'" ;;
+            *) out+="$char" ;;
+        esac
+    done
+    printf "'%s'" "$out"
+}
+
 update_path() {
     local install_dir="$1" assume_yes="$2"
     local config_file path_line consent reply
@@ -350,15 +383,15 @@ update_path() {
             else
                 config_file="$HOME/.bashrc"
             fi
-            path_line="export PATH=\"$install_dir:\$PATH\""
+            path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         zsh)
             config_file="$HOME/.zshrc"
-            path_line="export PATH=\"$install_dir:\$PATH\""
+            path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         fish)
             config_file="$HOME/.config/fish/config.fish"
-            path_line="fish_add_path \"$install_dir\""
+            path_line="fish_add_path $(fish_quote "$install_dir")"
             ;;
         *)
             echo "To use pvtr, add $install_dir to your PATH."
@@ -366,7 +399,11 @@ update_path() {
             ;;
     esac
 
-    if config_references_dir "$config_file" "$install_dir"; then
+    # config_references_dir matches the raw directory, but the line we write
+    # holds the escaped form. Compare the exact line too, so a re-run before a
+    # shell restart does not append a duplicate when the path needs escaping.
+    if grep -Fqx -e "$path_line" "$config_file" 2>/dev/null \
+        || config_references_dir "$config_file" "$install_dir"; then
         echo "$config_file already references $install_dir. Restart your shell to use pvtr."
         return
     fi

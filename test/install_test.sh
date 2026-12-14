@@ -684,7 +684,7 @@ test_relative_install_dir_is_made_absolute() {
     local output
     output="$(cd "$work_dir" && run_in_sandbox "$work_dir" 'main -p "$1" -y' relative-bin 2>&1)"
     assert_contains "$output" "Installed $work_dir/relative-bin/pvtr"
-    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/relative-bin:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH='$work_dir/relative-bin':\"\$PATH\""
 }
 
 # A './' left in the path would leak into the PATH line printed to the user.
@@ -715,12 +715,65 @@ test_path_is_modified_with_consent() {
     trap 'rm -rf "$work_dir"' RETURN
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH='$work_dir/install':\"\$PATH\""
 
     local output
     output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" 2>&1)"
     assert_contains "$output" "already references"
     assert_equals "$(grep -c "$work_dir/install" "$work_dir/home/.bashrc")" "1"
+}
+
+# The startup line holds the directory as data: $, backticks, command
+# substitutions and quotes in the path must survive sourcing unchanged instead
+# of expanding (or running) at shell startup.
+test_path_line_escapes_shell_metacharacters() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local weird="$work_dir/inst(1) \$HOME \`echo b\` \$(echo c) 'q'"
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" > /dev/null
+
+    local resolved
+    resolved="$(HOME="$work_dir/home" bash -c 'source "$HOME/.bashrc"; printf %s "${PATH%%:*}"')"
+    assert_equals "$resolved" "$weird"
+}
+
+# fish single quotes only treat \ and ' specially, so check the exact string
+# rather than only a round trip through a bash-sourced config.
+test_fish_quote_escapes_quote_and_backslash() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    assert_equals "$(run_in_sandbox "$work_dir" 'fish_quote "$1"' "a'b\\c")" "'a\\'b\\\\c'"
+}
+
+# The written line holds the escaped directory, so the raw-directory check
+# alone would miss it and a second call would append a duplicate.
+test_update_path_twice_appends_once_with_quoted_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local weird="$work_dir/O'Brien/inst"
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" > /dev/null
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" 2>&1)"
+    assert_contains "$output" "already references"
+    assert_equals "$(grep -c '^export PATH=' "$work_dir/home/.bashrc")" "1"
+}
+
+test_fish_update_path_twice_appends_once_with_backslash_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/usr/local/bin/fish
+    local weird="$work_dir/back\\slash"
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" > /dev/null
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" 2>&1)"
+    assert_contains "$output" "already references"
+    assert_equals "$(grep -c '^fish_add_path' "$work_dir/home/.config/fish/config.fish")" "1"
 }
 
 test_prompt_accepts_yes() {
@@ -733,7 +786,7 @@ test_prompt_accepts_yes() {
 
     run_in_sandbox "$work_dir" 'is_interactive() { return 0; }; update_path "$1" false' \
         "$work_dir/install" > /dev/null 2>&1
-    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH='$work_dir/install':\"\$PATH\""
 }
 
 test_prompt_declines_on_no() {
@@ -789,7 +842,7 @@ test_bash_on_macos_uses_bash_profile() {
 
     MOCK_UNAME_S=Darwin
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.bash_profile")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bash_profile")" "export PATH='$work_dir/install':\"\$PATH\""
     [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not write .bashrc on macOS"
 }
 
@@ -798,7 +851,7 @@ test_bash_on_linux_uses_bashrc() {
     trap 'rm -rf "$work_dir"' RETURN
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH='$work_dir/install':\"\$PATH\""
     [[ ! -f "$work_dir/home/.bash_profile" ]] || fail "must not write .bash_profile on Linux"
 }
 
@@ -808,7 +861,7 @@ test_fish_gets_native_path_syntax() {
 
     SHELL=/usr/local/bin/fish
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.config/fish/config.fish")" "fish_add_path \"$work_dir/install\""
+    assert_contains "$(cat "$work_dir/home/.config/fish/config.fish")" "fish_add_path '$work_dir/install'"
 }
 
 test_zsh_uses_zshrc() {
@@ -817,7 +870,7 @@ test_zsh_uses_zshrc() {
 
     SHELL=/bin/zsh
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH='$work_dir/install':\"\$PATH\""
     [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not write .bashrc for zsh"
 }
 
@@ -870,7 +923,7 @@ test_substring_path_in_config_still_adds_path() {
     printf 'export PATH="%s/sub:%s-old:$PATH"\n' "$work_dir/install" "$work_dir/install" > "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+    assert_equals "$(grep -c "^export PATH='$work_dir/install':" "$work_dir/home/.bashrc")" "1"
 }
 
 test_non_path_reference_in_config_still_adds_path() {
@@ -881,7 +934,7 @@ test_non_path_reference_in_config_still_adds_path() {
     printf 'PVTR_BACKUP="%s"\n' "$work_dir/install" > "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+    assert_equals "$(grep -c "^export PATH='$work_dir/install':" "$work_dir/home/.bashrc")" "1"
 }
 
 test_inline_comment_in_config_still_adds_path() {
@@ -892,7 +945,7 @@ test_inline_comment_in_config_still_adds_path() {
     printf 'export FOO=1 # installed in %s\n' "$work_dir/install" > "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+    assert_equals "$(grep -c "^export PATH='$work_dir/install':" "$work_dir/home/.bashrc")" "1"
 }
 
 test_compound_line_unrelated_statement_still_adds_path() {
@@ -905,7 +958,7 @@ test_compound_line_unrelated_statement_still_adds_path() {
     printf 'case ":$PATH:" in *:"%s":*) ;; *) alias z="%s" ;; esac\n' "$work_dir/install" "$work_dir/install" >> "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+    assert_equals "$(grep -c "^export PATH='$work_dir/install':" "$work_dir/home/.bashrc")" "1"
 }
 
 test_handwritten_path_forms_are_recognized() {
@@ -1071,6 +1124,10 @@ test_relative_install_dir_is_made_absolute
 test_install_dir_is_normalized
 test_path_is_not_modified_without_consent
 test_path_is_modified_with_consent
+test_path_line_escapes_shell_metacharacters
+test_fish_quote_escapes_quote_and_backslash
+test_update_path_twice_appends_once_with_quoted_dir
+test_fish_update_path_twice_appends_once_with_backslash_dir
 test_prompt_accepts_yes
 test_prompt_declines_on_no
 test_prompt_declines_on_empty_enter
