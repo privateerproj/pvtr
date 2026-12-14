@@ -20,6 +20,26 @@ func (c *CLI) addGenPluginCmd() {
 		Use:   "generate-plugin",
 		Args:  cobra.NoArgs,
 		Short: "Generate a new plugin",
+		Long: `Generate the source code for a new plugin from a Gemara control catalog.
+
+--source-path, --service-name and --organization are required. If one is
+missing, the command exits with status 4.
+
+--source-path is a local file or a URL for the catalog the plugin will assess.
+The plugin is written to --output-dir (default generated-plugin/).
+
+Unless --local-templates is set, the plugin templates are cloned from
+github.com/privateerproj/plugin-generator-templates into a privateer-templates
+folder in the system temp directory, replacing any earlier copy.
+
+After the templates are rendered, it runs go get and go mod tidy in the output
+directory to bring the plugin's dependencies up to date.
+
+Exits with status 0 on success, 1 if some templates failed to render, and 3 on
+an I/O, fetch or parse error, or if updating the dependencies fails.`,
+		Example: `  pvtr generate-plugin -p catalog.yaml -n ECS -g my-org
+  pvtr generate-plugin -p catalog.yaml -n ECS -g my-org -o ./my-plugin
+  pvtr generate-plugin -p catalog.yaml -n ECS -g my-org --local-templates ./templates`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c.logger.Trace("generate-plugin called")
 			exitCode := generatePluginFn(c)

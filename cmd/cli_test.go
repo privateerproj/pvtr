@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	hclog "github.com/hashicorp/go-hclog"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -32,9 +33,14 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 		"init",
 		"version",
 		"list",
+		"search",
 		"config",
 		"generate-plugin",
 		"install",
+		"uninstall",
+		"verify",
+		"outdated",
+		"info",
 		"publish",
 		"login",
 		"logout",
@@ -136,8 +142,31 @@ func TestPersistentPreRun(t *testing.T) {
 	if c.writer == nil {
 		t.Error("expected writer to be initialized after persistentPreRun")
 	}
+	if c.logger.GetLevel() != hclog.Debug {
+		t.Errorf("expected logger level debug, got %v", c.logger.GetLevel())
+	}
 	if val := viper.GetString("loglevel"); val != "debug" {
 		t.Errorf("expected config value 'debug' to be loaded by ReadConfig, got %q", val)
+	}
+}
+
+func TestPersistentPreRun_EnvVarWithoutConfig(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "debug")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	c := &CLI{}
+	c.persistentPreRun(nil, []string{})
+
+	if c.logger == nil {
+		t.Fatal("expected logger to be initialized after persistentPreRun")
+	}
+	if c.logger.GetLevel() != hclog.Debug {
+		t.Errorf("expected logger level debug from PVTR_LOGLEVEL without config file, got %v", c.logger.GetLevel())
 	}
 }
 
@@ -172,6 +201,59 @@ func TestPersistentPreRun_UsesCmdOutOrStdout(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "hello redirected output") {
 		t.Errorf("expected buffer to receive redirected message, got %q", buf.String())
+	}
+}
+
+func TestPersistentPreRun_NonRunSkipsTargetLogFileAndJSON(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	viper.Set("target", "mytarget")
+	viper.Set("write", true)
+	viper.Set("write-directory", tmpDir)
+	viper.Set("output", "json")
+
+	envCmd := &cobra.Command{Use: "env"}
+	c := &CLI{}
+
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create stderr pipe: %v", err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+
+	c.persistentPreRun(envCmd, []string{})
+
+	if c.logger == nil {
+		_ = w.Close()
+		t.Fatal("expected logger to be initialized after persistentPreRun")
+	}
+
+	c.logger.Error("non-json-check")
+	_ = w.Close()
+	os.Stderr = origStderr
+
+	var logBuf bytes.Buffer
+	if _, err := logBuf.ReadFrom(r); err != nil {
+		t.Fatalf("failed to read captured stderr: %v", err)
+	}
+	_ = r.Close()
+
+	logOut := strings.TrimSpace(logBuf.String())
+	if !strings.Contains(logOut, "non-json-check") {
+		t.Errorf("expected captured log output to contain 'non-json-check', got %q", logOut)
+	}
+	if strings.HasPrefix(logOut, "{") {
+		t.Errorf("expected non-run command logger not to emit JSON, got %q", logOut)
+	}
+
+	logFilePath := filepath.Join(tmpDir, "mytarget", "mytarget.log")
+	if _, err := os.Stat(logFilePath); !os.IsNotExist(err) {
+		t.Errorf("expected non-run command not to create target log file %s, but it exists", logFilePath)
 	}
 }
 
@@ -394,6 +476,52 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			args:           []string{"install", "a", "b"},
 			wantCode:       int(command.BadUsage),
 			wantErrContain: "accepts at most 1 arg(s), received 2",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "missing positional argument on uninstall maps to BadUsage",
+			args:           []string{"uninstall"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "accepts 1 arg(s), received 0",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "too many positional arguments on uninstall maps to BadUsage",
+			args:           []string{"uninstall", "a", "b"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "accepts 1 arg(s), received 2",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "missing positional argument on info maps to BadUsage",
+			args:           []string{"info"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "accepts 1 arg(s), received 0",
+		},
+		{
+			name:           "too many positional arguments on info maps to BadUsage",
+			args:           []string{"info", "a", "b"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "accepts 1 arg(s), received 2",
+		},
+		{
+			name:           "unknown flag on verify maps to BadUsage",
+			args:           []string{"verify", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on outdated maps to BadUsage",
+			args:           []string{"outdated", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+		},
+		{
+			name:           "unknown flag on search maps to BadUsage",
+			args:           []string{"search", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
 			wantUsageOut:   true,
 		},
 		{
@@ -1419,3 +1547,19 @@ type foreignExitCodeError struct{ code int }
 
 func (e foreignExitCodeError) Error() string { return "child exited" }
 func (e foreignExitCodeError) ExitCode() int { return e.code }
+
+func TestNewCLI_CommandNamesAndAliasesAreUnique(t *testing.T) {
+	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+
+	// Cobra runs the first command whose name or alias matches, so a repeated
+	// name silently makes one of the commands unreachable (see #489).
+	owners := make(map[string]string)
+	for _, cmd := range c.rootCmd.Commands() {
+		for _, name := range append([]string{cmd.Name()}, cmd.Aliases...) {
+			if owner, ok := owners[name]; ok {
+				t.Errorf("%q is used by both %q and %q", name, owner, cmd.Name())
+			}
+			owners[name] = cmd.Name()
+		}
+	}
+}
