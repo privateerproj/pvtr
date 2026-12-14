@@ -235,4 +235,37 @@ func TestGeneratePluginCmd_UnknownFlagReturnsBadUsage(t *testing.T) {
 	if !strings.Contains(outBuf.String(), "Usage:") {
 		t.Errorf("expected usage output on stdout, got: %q", outBuf.String())
 	}
+
+}
+
+func TestGeneratePluginCmd_AllFlagViperBindings(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	var buf bytes.Buffer
+	c := newTestCLI(&buf, "1.0.0", "hash", "date")
+	c.addGenPluginCmd()
+
+	cmd, _, err := c.rootCmd.Find([]string{"generate-plugin"})
+	if err != nil {
+		t.Fatalf("expected to find generate-plugin command: %v", err)
+	}
+
+	cases := []struct {
+		flag string
+		val  string
+	}{
+		{"source-path", "catalog.yaml"},
+		{"service-name", "ECS"},
+		{"organization", "my-org"},
+		{"local-templates", "./templates"},
+		{"output-dir", "./out-plugin"},
+	}
+
+	for _, tc := range cases {
+		if err := cmd.Flags().Set(tc.flag, tc.val); err != nil {
+			t.Fatalf("setting flag %q: %v", tc.flag, err)
+		}
+		if got := viper.GetString(tc.flag); got != tc.val {
+			t.Errorf("viper.GetString(%q) = %q, want %q", tc.flag, got, tc.val)
+		}
+	}
 }
