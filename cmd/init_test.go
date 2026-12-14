@@ -474,6 +474,10 @@ func TestWriteInitConfig_Errors(t *testing.T) {
 }
 
 func TestInitCmd_DefaultPathUsesExample(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
 	t.Chdir(t.TempDir())
 
 	stdout, _, err := runInit(t, "")
@@ -811,10 +815,6 @@ func TestInitCmd_NextStepsPreserveBinariesPath(t *testing.T) {
 }
 
 func TestInitCmd_ExampleHintPreservesBinariesPath(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-
 	t.Chdir(t.TempDir())
 	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
 	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
