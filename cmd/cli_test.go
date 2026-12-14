@@ -848,6 +848,23 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 		}
 	})
 
+	t.Run("init output failure returns InternalError", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		t.Cleanup(viper.Reset)
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&failingWriter{})
+		c.rootCmd.SetErr(&errBuf)
+		c.addInitCmd()
+		c.rootCmd.SetArgs([]string{"init", initStdoutPath, "-p", "a/x"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing config") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+
 	t.Run("bare root command displays help and returns TestPass", func(t *testing.T) {
 		tmpHome := t.TempDir()
 		t.Setenv("HOME", tmpHome)
