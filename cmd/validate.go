@@ -145,7 +145,9 @@ set, every target is checked. Exits with status 1 when there are errors.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, _ := cmd.Flags().GetString("target")
 			report := validateConfig(validationTarget(target))
-			writeValidationReport(cmd.OutOrStdout(), report)
+			if err := writeValidationReport(cmd.OutOrStdout(), report); err != nil {
+				return newInternalError("writing validation report: %w", err)
+			}
 			if n := report.count(severityError); n > 0 {
 				return fmt.Errorf("config is not valid: %s", plural(n, "error"))
 			}
@@ -208,11 +210,11 @@ func validateConfig(target string) validationReport {
 		report.Target = match
 	}
 
-	// A top-level var is shared by every target, so it is reported once even
-	// when several targets see it.
+	// Shared values are reported once when several targets use them.
 	reportedVars := map[string]bool{}
+	reportedPolicy := map[string]bool{}
 	for _, name := range names {
-		checkTarget(&report, key, name)
+		checkTarget(&report, key, name, reportedPolicy)
 		checkVars(&report, key, name, reportedVars)
 	}
 	report.Targets = names
@@ -258,7 +260,6 @@ func checkTopLevel(report *validationReport) {
 	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
-	checkPlaceholders(report, "policy", viper.Get("policy"))
 }
 
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run
@@ -306,7 +307,7 @@ func targetsKeyFor(hasTargets bool) string {
 }
 
 // checkTarget checks one target the way pvtr run would resolve it.
-func checkTarget(report *validationReport, key, name string) {
+func checkTarget(report *validationReport, key, name string, reportedPolicy map[string]bool) {
 	scope := key + "." + name
 	plugin := config.GetServicePlugin(name)
 	version := config.GetServiceVersion(name)
@@ -323,7 +324,7 @@ func checkTarget(report *validationReport, key, name string) {
 		checkPluginInstalled(report, scope, plugin, version, name)
 	}
 
-	checkPolicy(report, scope, key, name)
+	checkPolicy(report, scope, key, name, reportedPolicy)
 	checkLogLevel(report, scope+".loglevel")
 	for _, field := range []string{"version", "policy"} {
 		checkPlaceholders(report, scope+"."+field, viper.Get(scope+"."+field))
@@ -558,15 +559,23 @@ func autoinstallBlocker(plugin string) error {
 	return harness.ValidateCoordinate(plugin)
 }
 
-// checkPolicy applies the SDK's policy rule: a target uses its own
-// policy.catalogs and policy.applicability, falling back to the top-level
-// ones, and a run fails if either ends up empty. Placeholders are reported
-// where they are written, by checkTarget and checkTopLevel.
-func checkPolicy(report *validationReport, scope, key, name string) {
+// checkPolicy follows the SDK's per-field target fallback. A top-level
+// placeholder matters only when a checked target uses that field.
+func checkPolicy(report *validationReport, scope, key, name string, reported map[string]bool) {
 	for _, field := range []string{"catalogs", "applicability"} {
-		if len(viper.GetStringSlice(key+"."+name+".policy."+field)) == 0 &&
-			len(viper.GetStringSlice("policy."+field)) == 0 {
+		if len(viper.GetStringSlice(key+"."+name+".policy."+field)) > 0 {
+			continue
+		}
+		globalKey := "policy." + field
+		if len(viper.GetStringSlice(globalKey)) == 0 {
 			report.add(severityError, scope+".policy."+field, "empty; set it on the target or at the top level")
+			continue
+		}
+		if !reported[field] {
+			for i, value := range viper.GetStringSlice(globalKey) {
+				checkPlaceholders(report, fmt.Sprintf("%s[%d]", globalKey, i), value)
+			}
+			reported[field] = true
 		}
 	}
 }
@@ -597,32 +606,45 @@ func checkPlaceholders(report *validationReport, scope string, value any) {
 
 // writeValidationReport prints the report: the config file, each finding,
 // an "ok" line for each checked target with no findings, and a summary.
-func writeValidationReport(w io.Writer, report validationReport) {
+func writeValidationReport(w io.Writer, report validationReport) error {
+	write := func(format string, args ...any) error {
+		_, err := fmt.Fprintf(w, format, args...)
+		return err
+	}
 	if report.ConfigFile != "" {
-		_, _ = fmt.Fprintf(w, "Config: %s\n", report.ConfigFile)
+		if err := write("Config: %s\n", report.ConfigFile); err != nil {
+			return err
+		}
 	}
 	if report.Target != "" {
-		_, _ = fmt.Fprintf(w, "Target: %s\n", report.Target)
+		if err := write("Target: %s\n", report.Target); err != nil {
+			return err
+		}
 	}
 	for _, f := range report.Findings {
+		var err error
 		if f.Scope == "" {
-			_, _ = fmt.Fprintf(w, "%s: %s\n", f.Severity, f.Message)
+			err = write("%s: %s\n", f.Severity, f.Message)
 		} else {
-			_, _ = fmt.Fprintf(w, "%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+			err = write("%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	for _, name := range report.Targets {
 		if !targetHasFindings(report, name) {
-			_, _ = fmt.Fprintf(w, "ok: %s\n", name)
+			if err := write("ok: %s\n", name); err != nil {
+				return err
+			}
 		}
 	}
 
 	errs, warns := report.count(severityError), report.count(severityWarning)
 	if errs == 0 && warns == 0 {
-		_, _ = fmt.Fprintf(w, "Config is valid (%s checked).\n", plural(len(report.Targets), "target"))
-		return
+		return write("Config is valid (%s checked).\n", plural(len(report.Targets), "target"))
 	}
-	_, _ = fmt.Fprintf(w, "%s, %s.\n", plural(errs, "error"), plural(warns, "warning"))
+	return write("%s, %s.\n", plural(errs, "error"), plural(warns, "warning"))
 }
 
 // targetHasFindings reports whether any finding is about the named target,

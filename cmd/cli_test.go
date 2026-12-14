@@ -817,6 +817,21 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 		}
 	})
 
+	t.Run("doctor output failure returns InternalError", func(t *testing.T) {
+		doctorEnv(t)
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetErr(&errBuf)
+		c.addDoctorCmd()
+		c.rootCmd.SetArgs([]string{"doctor", "--offline"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing doctor output") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+
 	t.Run("bare root command displays help and returns TestPass", func(t *testing.T) {
 		tmpHome := t.TempDir()
 		t.Setenv("HOME", tmpHome)

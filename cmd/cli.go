@@ -6,10 +6,12 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"text/tabwriter"
@@ -29,9 +31,10 @@ type CLI struct {
 	buildGitCommitHash string
 	buildTime          string
 
-	logger  hclog.Logger
-	writer  *tabwriter.Writer
-	rootCmd *cobra.Command
+	logger    hclog.Logger
+	writer    *tabwriter.Writer
+	rootCmd   *cobra.Command
+	configErr error
 }
 
 // NewCLI creates a CLI instance with the given build metadata
@@ -57,6 +60,8 @@ Get started:
   pvtr verify               check installed plugin digests
   pvtr outdated             see which installed plugins have updates
   pvtr uninstall <plugin>   remove an installed plugin
+  pvtr doctor               check that pvtr is set up to install and run plugins
+  pvtr info <plugin>        show a plugin's grc.store releases and signer
   pvtr init                 write a starter config.yml
   pvtr config validate      check the config for problems
   pvtr run -c config.yml    run the plugins listed in your config`,
@@ -64,6 +69,10 @@ Get started:
 		SilenceErrors:    true,
 		SilenceUsage:     true,
 	}
+	// Conventional `pvtr --version`; the version subcommand keeps the detailed
+	// output. Cobra handles the flag before PersistentPreRun, so it works even
+	// when no config can be loaded.
+	c.rootCmd.Version = version
 	c.rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return newBadUsageError(err)
 	})
@@ -159,7 +168,7 @@ func (c *CLI) executeWithContext(ctx context.Context) int {
 	case errors.As(err, &exitErr):
 		code = exitErr.ExitCode()
 		silent = exitErr.isSilent()
-		printUsage = code == int(command.BadUsage) && !silent
+		printUsage = code == int(command.BadUsage) && !silent && !exitErr.hideUsage
 	case errors.As(err, &sdkExitErr):
 		code = harness.ExitCode(err)
 		printUsage = code == int(command.BadUsage) && (executedCmd == nil || !executedCmd.SilenceUsage)
@@ -278,6 +287,7 @@ func (c *CLI) setupCloseHandler() func() {
 // persistentPreRun initializes the logger and writer for use by all commands.
 func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
 	command.ReadConfig()
+	c.configErr = checkConfigRead()
 
 	if cmd != nil && cmd.Name() == "run" {
 		cfg := config.NewConfig(nil)
@@ -302,6 +312,24 @@ func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
 	} else if c.writer == nil {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
 	}
+}
+
+// checkConfigRead checks Viper's active config source after command.ReadConfig()
+// because the SDK logs and swallows read/parse errors. Missing default config
+// files (when --config is omitted) are ignored; explicit --config errors and
+// parse errors are returned so `run` can fail fast with BadUsage.
+func checkConfigRead() error {
+	if err := viper.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) && viper.GetString("config") == "" {
+			return nil
+		}
+		if cfgFile := viper.ConfigFileUsed(); cfgFile != "" && !strings.Contains(err.Error(), cfgFile) {
+			return fmt.Errorf("%s: %w", cfgFile, err)
+		}
+		return err
+	}
+	return nil
 }
 
 // defaultBinariesPath returns the default path where plugins are installed.
