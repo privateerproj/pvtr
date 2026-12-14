@@ -14,7 +14,6 @@ func main() {
 	out := flag.String("out", "docs/cli", "directory to write the Markdown reference to")
 	flag.Parse()
 
-	docgen.ClearPVTREnv()
 	if err := docgen.WriteMarkdown(docgen.ReferenceRoot(), *out); err != nil {
 		fmt.Fprintf(os.Stderr, "gendocs: %v\n", err)
 		os.Exit(1)
