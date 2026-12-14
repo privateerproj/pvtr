@@ -47,6 +47,7 @@ installing. Pass flags after `--`:
 | `-v <version>` | Install a specific release, e.g. `v0.22.0`, instead of the latest |
 | `-a` | Verify release build provenance attestation with `gh` (requires GitHub CLI) |
 | `-y` | Add the install directory to `PATH` without prompting |
+| `-c` | Install tab completion for your shell (bash, zsh or fish); see [Tab completion and man pages](docs/shell-completion.md) |
 | `-h` | Print usage and exit |
 
 `PVTR_VERSION` is equivalent to `-v`; the flag wins if both are set. Pin a
@@ -64,6 +65,8 @@ Installing to a directory you do not own (such as `/usr/local/bin`) requires
 #### Option 3: Download from Releases
 
 Download the latest release from [GitHub Releases](https://github.com/privateerproj/pvtr/releases).
+Each archive also holds shell completion scripts and man pages; see
+[Tab completion and man pages](docs/shell-completion.md).
 
 #### Option 4: Build from Source
 
@@ -200,7 +203,7 @@ make testcov
 
 ### Available Make Targets
 
-See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does. Run `make docs` after changing a command to regenerate the [command reference](docs/cli/README.md).
+See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does. Run `make docs` after changing a command to regenerate the [command reference](docs/cli/README.md), man pages and completion scripts.
 
 ### Project Structure
 

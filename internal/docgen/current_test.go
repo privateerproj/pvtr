@@ -58,3 +58,37 @@ func TestReferenceIsCurrent(t *testing.T) {
 			strings.Join(problems, "\n  "))
 	}
 }
+
+// TestReleaseFilesAreCurrent fails when the committed man pages or completion
+// scripts, which releases ship as they are, no longer match the commands.
+func TestReleaseFilesAreCurrent(t *testing.T) {
+	for dir, write := range map[string]func(string) error{
+		"manpages":    func(out string) error { return WriteMan(releaseRoot(t), out) },
+		"completions": func(out string) error { return WriteCompletions(releaseRoot(t), out) },
+	} {
+		want := t.TempDir()
+		if err := write(want); err != nil {
+			t.Fatal(err)
+		}
+		committed := filepath.Join("..", "..", dir)
+		names := map[string]bool{}
+		for _, side := range []string{want, committed} {
+			entries, err := os.ReadDir(side)
+			if err != nil {
+				t.Fatalf("%s: %v; run `make docs` and commit the result", dir, err)
+			}
+			for _, entry := range entries {
+				names[entry.Name()] = true
+			}
+		}
+		for name := range names {
+			wanted, wantErr := os.ReadFile(filepath.Join(want, name))
+			got, gotErr := os.ReadFile(filepath.Join(committed, name))
+			// A Windows checkout may turn LF into CRLF; the content is the same.
+			got = bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n"))
+			if wantErr != nil || gotErr != nil || !bytes.Equal(wanted, got) {
+				t.Errorf("%s/%s does not match pvtr's commands; run `make docs` and commit the result", dir, name)
+			}
+		}
+	}
+}

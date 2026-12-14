@@ -49,8 +49,9 @@ jobs:
             else
               echo "code=true" >> "$GITHUB_OUTPUT"
             fi
-            # The command reference is Markdown, so it is checked on its own
-            if git diff --quiet "origin/$BASE_REF...HEAD" -- docs/cli; then
+            # Generated files are checked on their own: the CI job is skipped for
+            # a PR that changes only Markdown
+            if git diff --quiet "origin/$BASE_REF...HEAD" -- docs/cli manpages completions; then
               echo "docs=false" >> "$GITHUB_OUTPUT"
             else
               echo "docs=true" >> "$GITHUB_OUTPUT"
@@ -112,14 +113,18 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Check docs/cli matches the commands
+      - name: Check the generated files match the commands
         run: |
+          # Run on the files as committed: this also fails on an extra file in
+          # manpages/ or completions/, which the archives' globs would ship and
+          # make docs leaves in place.
+          go test -count=1 -run Current ./internal/docgen
           make docs
           # status, unlike diff, also reports pages that were never committed
-          if [ -n "$(git status --porcelain docs/cli)" ]; then
-            git status --short docs/cli
-            git diff docs/cli
-            echo "docs/cli is out of date; run 'make docs' and commit the result"
+          if [ -n "$(git status --porcelain docs/cli manpages completions)" ]; then
+            git status --short docs/cli manpages completions
+            git diff docs/cli manpages completions
+            echo "generated files are out of date; run 'make docs' and commit the result"
             exit 1
           fi
 
@@ -155,3 +160,27 @@ jobs:
           test -f dist/pvtr_Windows_x86_64.zip
           test -f dist/pvtr_Windows_arm64.zip
           echo "All expected release artifacts and checksums.txt were successfully generated."
+      - name: Verify Completions and Man Pages in Archives
+        run: |
+          set -euo pipefail
+          for archive in dist/pvtr_Darwin_all.tar.gz dist/pvtr_Linux_x86_64.tar.gz dist/pvtr_Linux_arm64.tar.gz; do
+            listing="$(tar -tzf "$archive")"
+            for f in completions/pvtr.bash completions/_pvtr completions/pvtr.fish completions/pvtr.ps1 manpages/pvtr.1 manpages/pvtr-run.1; do
+              grep -qx "$f" <<< "$listing" || { echo "$archive is missing $f"; exit 1; }
+            done
+          done
+          for archive in dist/pvtr_Windows_x86_64.zip dist/pvtr_Windows_arm64.zip; do
+            # A here-string, not a pipe: under pipefail, grep -q exiting early
+            # can SIGPIPE unzip and fail a check that matched.
+            grep -qx completions/pvtr.ps1 <<< "$(unzip -Z1 "$archive")" || { echo "$archive is missing completions/pvtr.ps1"; exit 1; }
+          done
+          # The bash script must parse, and each man page must start with its
+          # .TH header.
+          extracted="$RUNNER_TEMP/pvtr-archive"
+          mkdir -p "$extracted"
+          tar -xzf dist/pvtr_Linux_x86_64.tar.gz -C "$extracted"
+          bash -n "$extracted/completions/pvtr.bash"
+          for page in "$extracted"/manpages/*.1; do
+            grep -q '^\.TH "PVTR' "$page" || { echo "$page has no .TH header"; exit 1; }
+          done
+          echo "Every archive ships the completion scripts and man pages."
