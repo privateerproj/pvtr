@@ -194,6 +194,10 @@ func TestWriteMarkdown_ReplacesOnlyMarkdown(t *testing.T) {
 	}
 	stale := filepath.Join(dir, "pvtr_removed.md")
 	keep := filepath.Join(dir, "image.png")
+	index := filepath.Join(dir, IndexFile)
+	if err := os.WriteFile(index, []byte(indexHeading(testTree())+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, f := range []string{stale, keep} {
 		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
@@ -257,6 +261,60 @@ func TestWriteMarkdown_RefusesAnIndexItDidNotWrite(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil || string(got) != content {
 			t.Errorf("%s changed: %q %v", name, got, err)
+		}
+	}
+}
+
+func TestWriteMarkdown_RefusesPagesWithoutAnIndex(t *testing.T) {
+	dir := t.TempDir()
+	page := filepath.Join(dir, "pvtr_notes.md")
+	if err := os.WriteFile(page, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteMarkdown(testTree(), dir); err == nil {
+		t.Fatal("expected a refusal")
+	}
+	if got, err := os.ReadFile(page); err != nil || string(got) != "mine" {
+		t.Errorf("page changed: %q %v", got, err)
+	}
+}
+
+func TestWriteMarkdown_DoesNotWriteThroughALink(t *testing.T) {
+	for _, name := range []string{IndexFile, "pvtr.md"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := WriteMarkdown(testTree(), dir); err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(t.TempDir(), "outside.md")
+			content := indexHeading(testTree()) + "\nmine\n"
+			if err := os.WriteFile(outside, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, name)
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, link); err != nil {
+				t.Skipf("cannot create a symlink here: %v", err)
+			}
+			if err := WriteMarkdown(testTree(), dir); err == nil {
+				t.Fatal("expected a refusal")
+			}
+			if got, err := os.ReadFile(outside); err != nil || string(got) != content {
+				t.Errorf("wrote through the link: %q %v", got, err)
+			}
+		})
+	}
+}
+
+func TestIsPageName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"pvtr.md": true, "pvtr_config_validate.md": true,
+		IndexFile: false, "NOTES.md": false, "pvtrx.md": false, "pvtr_notes.txt": false,
+	} {
+		if got := isPageName(testTree(), name); got != want {
+			t.Errorf("isPageName(%q) = %t, want %t", name, got, want)
 		}
 	}
 }

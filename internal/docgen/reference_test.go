@@ -117,3 +117,12 @@ func TestPortableDefaults(t *testing.T) {
 		}
 	}
 }
+
+// The real binary always has a version, so its root help lists --version.
+func TestReferenceRoot_HasTheVersionFlag(t *testing.T) {
+	for _, p := range referencePages(t) {
+		if p.Name == "pvtr.md" && !bytes.Contains(p.Content, []byte("--version")) {
+			t.Errorf("--version is missing from:\n%s", p.Content)
+		}
+	}
+}

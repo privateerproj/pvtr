@@ -24,9 +24,12 @@ const HomePlaceholder = "~"
 // when a command runs. HOME does, through the --binaries-path default, which
 // is why it is rewritten.
 func ReferenceRoot() *cobra.Command {
-	root := cmd.NewCLI("", "", "").Root()
+	// Cobra adds --version only to a command with a version, and every built
+	// pvtr has one. The pages do not print its value.
+	root := cmd.NewCLI("edge", "", "").Root()
 	root.InitDefaultCompletionCmd()
 	initHelpFlags(root)
+	root.InitDefaultVersionFlag()
 	if home, err := os.UserHomeDir(); err == nil {
 		PortableDefaults(root, home)
 	}

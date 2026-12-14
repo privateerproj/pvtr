@@ -28,6 +28,10 @@ func TestReferenceIsCurrent(t *testing.T) {
 	have := map[string]bool{}
 	for _, path := range committed {
 		name := filepath.Base(path)
+		// The rule WriteMarkdown uses: a note kept beside the pages is not one.
+		if name != IndexFile && !isPageName(ReferenceRoot(), name) {
+			continue
+		}
 		have[name] = true
 		got, err := os.ReadFile(path)
 		if err != nil {

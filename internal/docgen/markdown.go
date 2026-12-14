@@ -43,19 +43,15 @@ func MarkdownPages(root *cobra.Command) []Page {
 // WriteMarkdown replaces the reference in dir with the one for root. Only the
 // generator's own files are touched: the index and the pages named after root,
 // so a page left by a removed or renamed command is deleted and every other
-// file is kept. It refuses a directory whose index it did not write, such as a
-// repository root, before changing anything.
+// file is kept.
+//
+// Before changing anything it refuses a directory it cannot tell is its own,
+// one whose index it did not write or that has such pages and no index, and
+// one where a file it would write is a link or other special file, which would
+// be written through to wherever it points.
 func WriteMarkdown(root *cobra.Command, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
-	}
-	index := filepath.Join(dir, IndexFile)
-	switch data, err := os.ReadFile(index); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return err
-	case !bytes.HasPrefix(data, []byte(indexHeading(root))):
-		return fmt.Errorf("%s was not written by the generator; choose another directory", index)
 	}
 	// Listed rather than globbed, so that characters such as * in dir are
 	// taken literally.
@@ -63,22 +59,68 @@ func WriteMarkdown(root *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
+	var stale []string
 	for _, entry := range entries {
-		name := entry.Name()
-		isPage := name == root.Name()+".md" || (strings.HasPrefix(name, root.Name()+"_") && strings.HasSuffix(name, ".md"))
-		if !isPage || !entry.Type().IsRegular() {
-			continue
+		if isPageName(root, entry.Name()) && entry.Type().IsRegular() {
+			stale = append(stale, filepath.Join(dir, entry.Name()))
 		}
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+	}
+	if err := checkIndex(root, dir, len(stale) > 0); err != nil {
+		return err
+	}
+	pages := MarkdownPages(root)
+	for _, p := range pages {
+		path := filepath.Join(dir, p.Name)
+		switch info, err := os.Lstat(path); {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return err
+		case !info.Mode().IsRegular():
+			return fmt.Errorf("%s is not a regular file; remove it and run again", path)
+		}
+	}
+	for _, path := range stale {
+		if err := os.Remove(path); err != nil {
 			return err
 		}
 	}
-	for _, p := range MarkdownPages(root) {
+	for _, p := range pages {
 		if err := os.WriteFile(filepath.Join(dir, p.Name), p.Content, 0o644); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkIndex refuses a directory that does not look like the generator's: the
+// index must be one it wrote, and may be absent only when there are no pages.
+func checkIndex(root *cobra.Command, dir string, hasPages bool) error {
+	index := filepath.Join(dir, IndexFile)
+	switch info, err := os.Lstat(index); {
+	case errors.Is(err, fs.ErrNotExist):
+		if hasPages {
+			return fmt.Errorf("%s has %s pages but no %s; choose another directory, or delete the pages", dir, root.Name(), IndexFile)
+		}
+		return nil
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file; remove it and run again", index)
+	}
+	data, err := os.ReadFile(index)
+	if err != nil {
+		return err
+	}
+	if !bytes.HasPrefix(data, []byte(indexHeading(root))) {
+		return fmt.Errorf("%s was not written by the generator; choose another directory", index)
+	}
+	return nil
+}
+
+// isPageName reports whether name is that of a command's page. Together with
+// IndexFile these are the files the generator owns.
+func isPageName(root *cobra.Command, name string) bool {
+	return name == root.Name()+".md" || (strings.HasPrefix(name, root.Name()+"_") && strings.HasSuffix(name, ".md"))
 }
 
 // indexHeading is the index's first line, by which the generator knows its own.
