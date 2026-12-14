@@ -679,6 +679,43 @@ func TestValidateConfig_Policy(t *testing.T) {
 	})
 }
 
+func TestValidateConfig_EffectivePolicyPlaceholders(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+
+	t.Run("overridden global catalog", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [<catalog-id>]\n  applicability: [maturity-1]\ntargets:\n"+
+			"  a:\n    plugin: acme/a\n    policy:\n      catalogs: [osps-baseline]\n", plugins)
+		expectNoFindings(t, validateConfig("a"))
+	})
+
+	t.Run("inherited global catalog", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [<catalog-id>]\n  applicability: [maturity-1]\ntargets:\n"+
+			"  a:\n    plugin: acme/a\n", plugins)
+		report := validateConfig("a")
+		expectFinding(t, report, severityError, "policy.catalogs[0]", "<catalog-id>")
+	})
+
+	t.Run("only the selected target overrides", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [<catalog-id>]\n  applicability: [maturity-1]\ntargets:\n"+
+			"  a:\n    plugin: acme/a\n    policy:\n      catalogs: [osps-baseline]\n"+
+			"  b:\n    plugin: acme/a\n", plugins)
+		expectNoFindings(t, validateConfig("a"))
+		expectFinding(t, validateConfig("b"), severityError, "policy.catalogs[0]", "<catalog-id>")
+	})
+
+	t.Run("each policy field falls back independently", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [<catalog-id>]\n  applicability: [<applicability>]\ntargets:\n"+
+			"  a:\n    plugin: acme/a\n    policy:\n      catalogs: [osps-baseline]\n", plugins)
+		report := validateConfig("a")
+		expectFinding(t, report, severityError, "policy.applicability[0]", "<applicability>")
+		for _, finding := range report.Findings {
+			if finding.Scope == "policy.catalogs[0]" {
+				t.Errorf("overridden catalog was reported: %+v", finding)
+			}
+		}
+	})
+}
+
 func TestValidateConfig_Placeholders(t *testing.T) {
 	loadConfig(t, "vars:\n  ai_api_key: <key>\ntargets:\n  a:\n    plugin: acme/a\n    version: <version>\n"+
 		"    policy:\n      catalogs: [osps-baseline, <catalog-id>]\n      applicability: [maturity-1]\n"+
