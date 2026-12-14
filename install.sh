@@ -277,6 +277,29 @@ config_references_dir() {
     ' "$config_file"
 }
 
+# shell_quote prints s single-quoted for a POSIX shell (bash/zsh). A startup
+# file holds the install directory as data, so quoting it keeps $, backticks and
+# command substitutions in the path from expanding when the file is sourced.
+shell_quote() {
+    local s="$1" out="" char i
+    for ((i = 0; i < ${#s}; i++)); do
+        char="${s:i:1}"
+        if [[ "$char" == "'" ]]; then
+            out+="'\\''"
+        else
+            out+="$char"
+        fi
+    done
+    printf "'%s'" "$out"
+}
+
+# fish_quote prints s single-quoted for fish, where only ' and \ are special.
+fish_quote() {
+    local s="${1//\\/\\\\}"
+    s="${s//\'/\\\'}"
+    printf "'%s'" "$s"
+}
+
 update_path() {
     local install_dir="$1" assume_yes="$2"
     local config_file path_line consent reply
@@ -302,15 +325,15 @@ update_path() {
             else
                 config_file="$HOME/.bashrc"
             fi
-            path_line="export PATH=\"$install_dir:\$PATH\""
+            path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         zsh)
             config_file="$HOME/.zshrc"
-            path_line="export PATH=\"$install_dir:\$PATH\""
+            path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         fish)
             config_file="$HOME/.config/fish/config.fish"
-            path_line="fish_add_path \"$install_dir\""
+            path_line="fish_add_path $(fish_quote "$install_dir")"
             ;;
         *)
             echo "To use pvtr, add $install_dir to your PATH."
