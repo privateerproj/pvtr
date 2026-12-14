@@ -171,6 +171,8 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
+Every command and flag is described in the [command reference](docs/cli/README.md).
+
 ## Contributing
 
 We welcome contributions! See our [Contributing Guidelines](https://github.com/privateerproj/pvtr?tab=contributing-ov-file) for details.
@@ -198,7 +200,7 @@ make testcov
 
 ### Available Make Targets
 
-See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does.
+See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does. Run `make docs` after changing a command to regenerate the [command reference](docs/cli/README.md).
 
 ### Project Structure
 

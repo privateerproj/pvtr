@@ -1579,6 +1579,19 @@ type foreignExitCodeError struct{ code int }
 func (e foreignExitCodeError) Error() string { return "child exited" }
 func (e foreignExitCodeError) ExitCode() int { return e.code }
 
+func TestCLI_RootHasEveryCommand(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	root := NewCLI("", "", "").Root()
+	if root == nil || root.Name() != "pvtr" {
+		t.Fatalf("expected the pvtr root command, got %v", root)
+	}
+	for _, name := range []string{"run", "install", "list", "config"} {
+		if c, _, err := root.Find([]string{name}); err != nil || c.Name() != name {
+			t.Errorf("expected %s under the root, got %v, %v", name, c, err)
+		}
+	}
+}
+
 func TestNewCLI_CommandNamesAndAliasesAreUnique(t *testing.T) {
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
