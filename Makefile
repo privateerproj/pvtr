@@ -35,7 +35,7 @@ BUILD_LINUX_ARM64=$(call BUILD_TARGET,linux,arm64,pvtr-linux-arm64)
 BUILD_MAC_AMD64=$(call BUILD_TARGET,darwin,amd64,pvtr-darwin-amd64)
 BUILD_MAC_ARM64=$(call BUILD_TARGET,darwin,arm64,pvtr-darwin-arm64)
 
-.PHONY: build test test-race test-e2e testcov release binary tidy test-cov clean release-candidate release-nix release-nix-amd64 release-nix-arm64 release-win release-win-amd64 release-win-arm64 release-mac release-mac-amd64 release-mac-arm64 todo
+.PHONY: build docs test test-race test-e2e testcov release binary tidy test-cov clean release-candidate release-nix release-nix-amd64 release-nix-arm64 release-win release-win-amd64 release-win-arm64 release-mac release-mac-amd64 release-mac-arm64 todo
 
 # Order pipeline phases via recursive $(MAKE) so `make -j` cannot start
 # tests before tidy or compilation before tests pass (GNU Make 3.81 compatible).
@@ -80,6 +80,12 @@ test-race:
 test-e2e:
 	@echo "  >  Running the local plugin end to end test ..."
 	@go test -count=1 -v ./test/e2e/
+
+# Regenerates the command reference from pvtr's commands. make test fails
+# while docs/cli is out of date, so run this after changing a command.
+docs:
+	@echo "  >  Writing the command reference to docs/cli ..."
+	@go run ./internal/docgen/gendocs -out docs/cli
 
 tidy:
 	@echo "  >  Tidying go.mod ..."

@@ -106,6 +106,12 @@ Get started:
 	return c
 }
 
+// Root returns the root command with every subcommand registered, for tools
+// that read the command tree, such as the CLI reference generator.
+func (c *CLI) Root() *cobra.Command {
+	return c.rootCmd
+}
+
 // signalContext returns a context cancelled on SIGINT/SIGTERM and restores
 // default OS signal handling on the first signal so a second signal terminates
 // the process immediately.
