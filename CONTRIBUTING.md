@@ -129,7 +129,7 @@ The hub tests in the same package run pvtr against a fake grc.store hub and regi
 pvtr/
 ├── .github/
 │   └── workflows/      # CI configurations
-├── cmd/                # CLI commands (run, list, generate-plugin, install, publish, login/logout, benchmark, init, doctor, config, env, version)
+├── cmd/                # CLI commands (run, list, search, generate-plugin, install, uninstall, verify, outdated, info, publish, login/logout, benchmark, init, doctor, config, env, version)
 ├── docs/               # Additional project documentation
 ├── test/               # Test data, fixtures, and shell/e2e integration tests
 ├── main.go             # Application entry point
@@ -224,7 +224,7 @@ Go to your fork on GitHub. You will see a prompt to open a pull request for your
 
 ---
 
-For significant features or breaking changes, please open an issue first to discuss the approach before writing code.
+Before writing code, follow the [contribution policy](https://github.com/privateerproj/.github/blob/main/.github/CONTRIBUTING.md#contribution-policy): most changes need an issue first, and new commands, flags, config keys, and exported APIs need a maintainer's agreement on that issue. AI coding agents also follow [AGENTS.md](AGENTS.md).
 
 ---
 

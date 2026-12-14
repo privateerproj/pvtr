@@ -92,7 +92,24 @@ EOF
 printf '%s  %s\n' "${MOCK_ACTUAL_CHECKSUM:-expected-checksum}" "$3"
 EOF
 
-    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum"
+    cat <<'EOF' > "$mock_bin/gh"
+#!/bin/bash
+printf '%s\n' "$*" >> "${MOCK_GH_LOG:-/dev/null}"
+if [[ "$1" == "auth" && "$2" == "status" ]]; then
+    exit "${MOCK_GH_AUTH_EXIT:-0}"
+fi
+if [[ "$1" == "api" && "$2" == *"/releases/latest" ]]; then
+    printf '%s\n' "${MOCK_GH_LATEST_TAG:-v0.23.2}"
+    exit 0
+fi
+if [[ "$1" == "api" && "$2" == *"/commits/"* ]]; then
+    printf '%s\n' "${MOCK_GH_COMMIT_SHA-0123456789abcdef0123456789abcdef01234567}"
+    exit 0
+fi
+exit "${MOCK_GH_EXIT:-0}"
+EOF
+
+    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum" "$mock_bin/gh"
 }
 
 fail() {
@@ -127,10 +144,14 @@ run_in_sandbox() {
 
     (
         export PATH="$mock_bin:$PATH"
-        export HOME="$work_dir/home"
+        if [[ "${SANDBOX_UNSET_HOME:-0}" == "1" ]]; then
+            unset HOME
+        else
+            export HOME="$work_dir/home"
+        fi
         export MOCK_UNAME_S MOCK_UNAME_M MOCK_ARCHIVE_NAME MOCK_CHECKSUMS_CONTENT
         export MOCK_CHECKSUMS_NAME MOCK_ACTUAL_CHECKSUM MOCK_FAIL_CHECKSUM_DOWNLOAD
-        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG SHELL PVTR_VERSION
+        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG MOCK_GH_EXIT MOCK_GH_AUTH_EXIT MOCK_GH_LATEST_TAG MOCK_GH_COMMIT_SHA MOCK_GH_LOG SHELL PVTR_VERSION
         bash -c 'source "$1"; snippet="$2"; shift 2; eval "$snippet"' \
             _ "$INSTALL_SCRIPT" "$snippet" "$@" < "${SANDBOX_STDIN:-/dev/null}"
     )
@@ -149,14 +170,116 @@ setup() {
     MOCK_TAR_FAIL=0
     MOCK_USE_REAL_TAR=0
     MOCK_ARCHIVE_FILE=""
+    MOCK_GH_EXIT=0
+    MOCK_GH_AUTH_EXIT=0
+    MOCK_GH_LATEST_TAG=v0.23.2
+    MOCK_GH_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567
     SHELL=/bin/bash
     PVTR_VERSION=""
     SANDBOX_STDIN=/dev/null
+    SANDBOX_UNSET_HOME=0
     work_dir="$(mktemp -d)"
     MOCK_URL_LOG="$work_dir/urls.txt"
+    MOCK_GH_LOG="$work_dir/gh.txt"
 }
 
-# --- platform detection ------------------------------------------------------
+# --- attestation verification ------------------------------------------------
+
+test_attestation_flag_verifies_and_installs() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin")"
+    assert_contains "$output" "Attestation verified."
+    [[ -x "$work_dir/bin/pvtr" ]] || fail "expected binary to be installed"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "attestation verify"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--repo privateerproj/pvtr"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml"
+    assert_contains "$(cat "$MOCK_GH_LOG")" "--source-digest 0123456789abcdef0123456789abcdef01234567"
+    assert_contains "$(cat "$MOCK_URL_LOG")" "/releases/download/v0.23.2/"
+}
+
+test_attestation_flag_fails_when_gh_verify_fails() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_EXIT=1
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when gh attestation verify fails"
+    fi
+    assert_contains "$output" "Attestation verification failed"
+    [[ ! -e "$work_dir/bin/pvtr" ]] || fail "binary should not be installed when attestation fails"
+}
+
+test_attestation_flag_requires_gh() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local restricted_bin="$work_dir/restricted-bin"
+    mkdir -p "$restricted_bin"
+    make_mock_commands "$restricted_bin"
+    rm -f "$restricted_bin/gh"
+    local tool
+    for tool in bash awk mkdir mktemp cp chmod mv rm grep cat basename dirname uname; do
+        ln -sf "$(command -v "$tool")" "$restricted_bin/$tool" 2>/dev/null || true
+    done
+
+    local output
+    if output="$(PATH="$restricted_bin" HOME="$work_dir/home" \
+        bash -c 'source "$1"; main -a -p "$2"' _ "$INSTALL_SCRIPT" "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when gh is missing"
+    fi
+    assert_contains "$output" "gh is required for attestation verification (-a)"
+}
+
+test_default_does_not_run_gh_attestation() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    run_in_sandbox "$work_dir" 'main -p "$1"' "$work_dir/bin" > /dev/null
+    [[ ! -s "$MOCK_GH_LOG" ]] || fail "gh should not be called without -a"
+    [[ -x "$work_dir/bin/pvtr" ]] || fail "expected binary to be installed"
+}
+
+test_attestation_flag_requires_gh_auth() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_AUTH_EXIT=1
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when gh is not authenticated"
+    fi
+    assert_contains "$output" "gh is not authenticated"
+    [[ ! -s "$MOCK_URL_LOG" ]] || fail "should not download anything when gh is not authenticated"
+}
+
+test_attestation_flag_rejects_older_version() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -v v0.23.1 -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a -v v0.23.1 to fail"
+    fi
+    assert_contains "$output" "only supported for v0.23.2 and later"
+    [[ ! -s "$MOCK_URL_LOG" ]] || fail "should not download anything for unsupported version"
+}
+
+test_attestation_flag_fails_on_empty_source_digest() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    MOCK_GH_COMMIT_SHA=""
+    local output
+    if output="$(run_in_sandbox "$work_dir" 'main -a -p "$1"' "$work_dir/bin" 2>&1)"; then
+        fail "expected main -a to fail when source_digest is empty"
+    fi
+    assert_contains "$output" "Invalid or empty source digest"
+    [[ ! -e "$work_dir/bin/pvtr" ]] || fail "binary should not be installed when source_digest is empty"
+}
 
 test_detects_linux_arm64_from_aarch64() {
     local work_dir; setup
@@ -561,7 +684,7 @@ test_relative_install_dir_is_made_absolute() {
     local output
     output="$(cd "$work_dir" && run_in_sandbox "$work_dir" 'main -p "$1" -y' relative-bin 2>&1)"
     assert_contains "$output" "Installed $work_dir/relative-bin/pvtr"
-    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/relative-bin:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH='$work_dir/relative-bin':\"\$PATH\""
 }
 
 # A './' left in the path would leak into the PATH line printed to the user.
@@ -592,12 +715,65 @@ test_path_is_modified_with_consent() {
     trap 'rm -rf "$work_dir"' RETURN
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH='$work_dir/install':\"\$PATH\""
 
     local output
     output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" 2>&1)"
     assert_contains "$output" "already references"
     assert_equals "$(grep -c "$work_dir/install" "$work_dir/home/.bashrc")" "1"
+}
+
+# The startup line holds the directory as data: $, backticks, command
+# substitutions and quotes in the path must survive sourcing unchanged instead
+# of expanding (or running) at shell startup.
+test_path_line_escapes_shell_metacharacters() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local weird="$work_dir/inst(1) \$HOME \`echo b\` \$(echo c) 'q'"
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" > /dev/null
+
+    local resolved
+    resolved="$(HOME="$work_dir/home" bash -c 'source "$HOME/.bashrc"; printf %s "${PATH%%:*}"')"
+    assert_equals "$resolved" "$weird"
+}
+
+# fish single quotes only treat \ and ' specially, so check the exact string
+# rather than only a round trip through a bash-sourced config.
+test_fish_quote_escapes_quote_and_backslash() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    assert_equals "$(run_in_sandbox "$work_dir" 'fish_quote "$1"' "a'b\\c")" "'a\\'b\\\\c'"
+}
+
+# The written line holds the escaped directory, so the raw-directory check
+# alone would miss it and a second call would append a duplicate.
+test_update_path_twice_appends_once_with_quoted_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local weird="$work_dir/O'Brien/inst"
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" > /dev/null
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" 2>&1)"
+    assert_contains "$output" "already references"
+    assert_equals "$(grep -c '^export PATH=' "$work_dir/home/.bashrc")" "1"
+}
+
+test_fish_update_path_twice_appends_once_with_backslash_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/usr/local/bin/fish
+    local weird="$work_dir/back\\slash"
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" > /dev/null
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" 2>&1)"
+    assert_contains "$output" "already references"
+    assert_equals "$(grep -c '^fish_add_path' "$work_dir/home/.config/fish/config.fish")" "1"
 }
 
 test_prompt_accepts_yes() {
@@ -610,7 +786,7 @@ test_prompt_accepts_yes() {
 
     run_in_sandbox "$work_dir" 'is_interactive() { return 0; }; update_path "$1" false' \
         "$work_dir/install" > /dev/null 2>&1
-    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH='$work_dir/install':\"\$PATH\""
 }
 
 test_prompt_declines_on_no() {
@@ -666,7 +842,7 @@ test_bash_on_macos_uses_bash_profile() {
 
     MOCK_UNAME_S=Darwin
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.bash_profile")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bash_profile")" "export PATH='$work_dir/install':\"\$PATH\""
     [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not write .bashrc on macOS"
 }
 
@@ -675,7 +851,7 @@ test_bash_on_linux_uses_bashrc() {
     trap 'rm -rf "$work_dir"' RETURN
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.bashrc")" "export PATH='$work_dir/install':\"\$PATH\""
     [[ ! -f "$work_dir/home/.bash_profile" ]] || fail "must not write .bash_profile on Linux"
 }
 
@@ -685,7 +861,7 @@ test_fish_gets_native_path_syntax() {
 
     SHELL=/usr/local/bin/fish
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.config/fish/config.fish")" "fish_add_path \"$work_dir/install\""
+    assert_contains "$(cat "$work_dir/home/.config/fish/config.fish")" "fish_add_path '$work_dir/install'"
 }
 
 test_zsh_uses_zshrc() {
@@ -694,7 +870,7 @@ test_zsh_uses_zshrc() {
 
     SHELL=/bin/zsh
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH=\"$work_dir/install:\$PATH\""
+    assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH='$work_dir/install':\"\$PATH\""
     [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not write .bashrc for zsh"
 }
 
@@ -747,7 +923,7 @@ test_substring_path_in_config_still_adds_path() {
     printf 'export PATH="%s/sub:%s-old:$PATH"\n' "$work_dir/install" "$work_dir/install" > "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+    assert_equals "$(grep -c "^export PATH='$work_dir/install':" "$work_dir/home/.bashrc")" "1"
 }
 
 test_non_path_reference_in_config_still_adds_path() {
@@ -758,7 +934,7 @@ test_non_path_reference_in_config_still_adds_path() {
     printf 'PVTR_BACKUP="%s"\n' "$work_dir/install" > "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+    assert_equals "$(grep -c "^export PATH='$work_dir/install':" "$work_dir/home/.bashrc")" "1"
 }
 
 test_inline_comment_in_config_still_adds_path() {
@@ -769,7 +945,7 @@ test_inline_comment_in_config_still_adds_path() {
     printf 'export FOO=1 # installed in %s\n' "$work_dir/install" > "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+    assert_equals "$(grep -c "^export PATH='$work_dir/install':" "$work_dir/home/.bashrc")" "1"
 }
 
 test_compound_line_unrelated_statement_still_adds_path() {
@@ -782,7 +958,7 @@ test_compound_line_unrelated_statement_still_adds_path() {
     printf 'case ":$PATH:" in *:"%s":*) ;; *) alias z="%s" ;; esac\n' "$work_dir/install" "$work_dir/install" >> "$work_dir/home/.bashrc"
 
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
-    assert_equals "$(grep -c "^export PATH=\"$work_dir/install:" "$work_dir/home/.bashrc")" "1"
+    assert_equals "$(grep -c "^export PATH='$work_dir/install':" "$work_dir/home/.bashrc")" "1"
 }
 
 test_handwritten_path_forms_are_recognized() {
@@ -825,6 +1001,50 @@ test_backslash_in_install_dir_matches_written_line() {
 
     run_in_sandbox "$work_dir" 'config_references_dir "$1" "$2"' "$rc" "$dir" \
         || fail "expected config_references_dir to match literal backslash path via ENVIRON"
+}
+
+# --- missing HOME ------------------------------------------------------------
+
+# `set -u` must not abort on the top-level default before -h is handled.
+test_help_works_without_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_UNSET_HOME=1
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -h' 2>&1)" \
+        || fail "expected -h to succeed with HOME unset" "$output"
+    assert_contains "$output" "Usage: install.sh"
+}
+
+test_explicit_install_dir_works_without_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_UNSET_HOME=1
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1" -y; echo REACHED_END' "$work_dir/install" 2>&1)" \
+        || fail "expected an explicit -p install to succeed with HOME unset" "$output"
+    assert_contains "$output" "REACHED_END"
+    [[ -f "$work_dir/install/pvtr" ]] || fail "expected pvtr to be installed without HOME"
+    assert_contains "$output" "add $work_dir/install to your PATH"
+    [[ ! -e "$work_dir/home/.bashrc" ]] || fail "must not write a shell config without HOME"
+}
+
+# The default is the only case that needs HOME, so refuse it clearly before
+# downloading instead of installing into an arbitrary working directory.
+test_missing_home_without_p_fails_clearly() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_UNSET_HOME=1
+    local output
+    output="$(cd "$work_dir" && run_in_sandbox "$work_dir" 'main -y' 2>&1)" \
+        && fail "expected main to fail when HOME is unset and no -p is given"
+    assert_contains "$output" "HOME is not set"
+    assert_contains "$output" "-p"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when the default install dir is unavailable"
+    [[ ! -e "$work_dir/.privateer" ]] || fail "must not create a working-directory install dir"
 }
 
 # --- argument handling -------------------------------------------------------
@@ -904,6 +1124,10 @@ test_relative_install_dir_is_made_absolute
 test_install_dir_is_normalized
 test_path_is_not_modified_without_consent
 test_path_is_modified_with_consent
+test_path_line_escapes_shell_metacharacters
+test_fish_quote_escapes_quote_and_backslash
+test_update_path_twice_appends_once_with_quoted_dir
+test_fish_update_path_twice_appends_once_with_backslash_dir
 test_prompt_accepts_yes
 test_prompt_declines_on_no
 test_prompt_declines_on_empty_enter
@@ -922,9 +1146,19 @@ test_inline_comment_in_config_still_adds_path
 test_compound_line_unrelated_statement_still_adds_path
 test_handwritten_path_forms_are_recognized
 test_backslash_in_install_dir_matches_written_line
+test_help_works_without_home
+test_explicit_install_dir_works_without_home
+test_missing_home_without_p_fails_clearly
 test_rejects_unexpected_arguments
 test_rejects_unknown_flag
 test_runs_when_piped_to_bash
 test_source_does_not_install
+test_attestation_flag_verifies_and_installs
+test_attestation_flag_fails_when_gh_verify_fails
+test_attestation_flag_requires_gh
+test_attestation_flag_requires_gh_auth
+test_attestation_flag_rejects_older_version
+test_attestation_flag_fails_on_empty_source_digest
+test_default_does_not_run_gh_attestation
 
 echo "All install.sh tests passed."

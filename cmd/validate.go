@@ -1,11 +1,15 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -14,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
 )
@@ -34,11 +39,21 @@ const (
 //   - validLogLevels: the levels hclog.LevelFromString recognizes
 //   - checkConcurrency: command.concurrencyLimit, checked in command.Run
 //   - varSetByEnv, envVarKey: config.overlayEnvVars and config.normalizeVarKey
-//   - autoinstallBlocker, installCoordinateError, installCoordinateSegment:
-//     the offline checks of the autoinstall preflight (install.FromConfig):
-//     manifest.Load and install.parseCoordinate with
-//     install.checkReservedNamespace. harness.ValidateCoordinate can replace
-//     the coordinate check once a privateer-sdk release ships it.
+//   - autoinstallBlocker: mirrors the manifest load check of the autoinstall
+//     preflight (install.FromConfig); coordinate validation calls
+//     harness.ValidateCoordinate directly.
+//   - lookupManifestPlugin, missingBinaryHint, missingPluginInstallHint: manifest
+//     entry resolution (command.PluginPkg.getBinary via manifest.FindVersion /
+//     manifest.Latest), Coordinate classification from command.reinstallHint
+//     (non-empty Coordinate uses coord@version; empty Coordinate is
+//     non-grc.store), and suppressing --local guidance when
+//     config.RequireSignedPlugins is true (matching install.Local); pvtr adds
+//     --local, filename, and plugin: update guidance on top of that.
+//   - checkPluginInstalled (!pkg.Installed error check), localBinaryName,
+//     installCoordinateSegment: command.PluginPkg.getBinary error paths
+//     (command.ErrPluginVerification / manifest.Load vs absent plugin) and
+//     install.Local's "local/" + validNameSegmentRegex naming (exact lowercase;
+//     the SDK does not export validNameSegmentRegex).
 //
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
@@ -47,8 +62,8 @@ var (
 	validLogLevels   = []string{"trace", "debug", "info", "warn", "error", "off"}
 )
 
-// installCoordinateSegment is the shape the installer accepts for a
-// coordinate's namespace and plugin id (install.validNameSegmentRegex).
+// installCoordinateSegment mirrors install.validNameSegmentRegex (not exported
+// by the SDK) for localBinaryName's `local/<name>` check.
 var installCoordinateSegment = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 
 // placeholderPattern matches a value left as a template placeholder: one or
@@ -109,14 +124,14 @@ instead of stopping at the first one. It does not run any plugin.
 
 Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, a target without a plugin, a plugin that is not
-installed or whose binary is gone, an empty policy, an unknown output, a
-concurrency that is not a non-negative integer, or a value still left as a
-<placeholder>. Warnings are worth fixing but do not stop a run, such as the
-legacy services key, an unknown loglevel, or a missing plugin that autoinstall
-will install. With autoinstall on, a missing plugin is still an error when
-the installer would refuse it before reaching grc.store: a coordinate it does
-not accept (a bare name, or the reserved local/ and catalogs/ namespaces), or
-a plugins.json it cannot read.
+installed or whose binary is missing, has no execute permission on Unix, or no
+longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
+integer, or a value still left as a <placeholder>. Warnings are worth fixing
+but do not stop a run, such as the legacy services key, an unknown loglevel, or
+a missing plugin that autoinstall will install. With autoinstall on, a missing
+plugin is still an error when the installer would refuse it before reaching
+grc.store: a coordinate it does not accept (a bare name, or the reserved
+local/ and catalogs/ namespaces), or a plugins.json it cannot read.
 
 The config is read the same way as for pvtr run: --config, else ./config.yml,
 else ~/.privateer/config.yml, with PVTR_* environment variables applied on
@@ -132,7 +147,9 @@ set, every target is checked. Exits with status 1 when there are errors.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, _ := cmd.Flags().GetString("target")
 			report := validateConfig(validationTarget(target))
-			writeValidationReport(cmd.OutOrStdout(), report)
+			if err := writeValidationReport(cmd.OutOrStdout(), report); err != nil {
+				return newInternalError("writing validation report: %w", err)
+			}
 			if n := report.count(severityError); n > 0 {
 				return fmt.Errorf("config is not valid: %s", plural(n, "error"))
 			}
@@ -195,11 +212,11 @@ func validateConfig(target string) validationReport {
 		report.Target = match
 	}
 
-	// A top-level var is shared by every target, so it is reported once even
-	// when several targets see it.
+	// Shared values are reported once when several targets use them.
 	reportedVars := map[string]bool{}
+	reportedPolicy := map[string]bool{}
 	for _, name := range names {
-		checkTarget(&report, key, name)
+		checkTarget(&report, key, name, reportedPolicy)
 		checkVars(&report, key, name, reportedVars)
 	}
 	report.Targets = names
@@ -245,7 +262,6 @@ func checkTopLevel(report *validationReport) {
 	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
-	checkPlaceholders(report, "policy", viper.Get("policy"))
 }
 
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run
@@ -293,7 +309,7 @@ func targetsKeyFor(hasTargets bool) string {
 }
 
 // checkTarget checks one target the way pvtr run would resolve it.
-func checkTarget(report *validationReport, key, name string) {
+func checkTarget(report *validationReport, key, name string, reportedPolicy map[string]bool) {
 	scope := key + "." + name
 	plugin := config.GetServicePlugin(name)
 	version := config.GetServiceVersion(name)
@@ -310,7 +326,7 @@ func checkTarget(report *validationReport, key, name string) {
 		checkPluginInstalled(report, scope, plugin, version, name)
 	}
 
-	checkPolicy(report, scope, key, name)
+	checkPolicy(report, scope, key, name, reportedPolicy)
 	checkLogLevel(report, scope+".loglevel")
 	for _, field := range []string{"version", "policy"} {
 		checkPlaceholders(report, scope+"."+field, viper.Get(scope+"."+field))
@@ -392,7 +408,7 @@ func envVarKey(s string) string {
 }
 
 // checkPluginInstalled resolves the plugin through the same manifest lookup
-// pvtr run uses, then checks the binary it points at is still there.
+// pvtr run uses, then checks the binary's presence and Unix execute bits.
 func checkPluginInstalled(report *validationReport, scope, plugin, version, target string) {
 	pkg := harness.NewPluginPkg(plugin, version, target)
 	if !pkg.Installed && config.AutoInstall() {
@@ -406,64 +422,196 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 		report.add(severityWarning, scope, "%v; pvtr run will install it first because autoinstall is on", pkg.Error)
 		return
 	}
+	requireSigned := config.RequireSignedPlugins()
 	if !pkg.Installed {
-		ref := plugin
-		if version != "" {
-			ref += "@" + version
+		hint := ""
+		if !errors.Is(pkg.Error, command.ErrPluginVerification) {
+			// Skip install hints when plugins.json itself could not be read;
+			// the plugin may already be installed once the manifest is fixed.
+			if _, manifestErr := loadManifestPlugins(config.GetBinariesPath()); manifestErr == nil {
+				hint = missingPluginInstallHint(plugin, version, requireSigned)
+			}
 		}
-		report.add(severityError, scope, "%v; install it with: pvtr install %s", pkg.Error, ref)
+		report.add(severityError, scope, "%v%s", pkg.Error, hint)
 		return
 	}
 	info, err := os.Stat(pkg.Path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		report.add(severityError, scope, "plugin %s is in plugins.json but its binary %s is missing; reinstall it with: pvtr install %s", plugin, pkg.Path, plugin)
+		hint := missingBinaryHint(config.GetBinariesPath(), plugin, version, pkg.Path, requireSigned)
+		report.add(severityError, scope, "plugin %s is in plugins.json but its binary %s is missing; %s", plugin, pkg.Path, hint)
 	case err != nil:
 		report.add(severityError, scope, "cannot read the binary for plugin %s: %v", plugin, err)
 	case info.IsDir():
 		report.add(severityError, scope, "the binary for plugin %s at %s is a directory", plugin, pkg.Path)
+	case runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0:
+		report.add(severityError, scope, "the binary for plugin %s at %s has no execute permission; restore execute permission or reinstall the plugin", plugin, pkg.Path)
+	default:
+		checkPluginDigest(report, scope, plugin, version, pkg.Path)
 	}
+}
+
+// checkPluginDigest reports a plugin binary that no longer matches the digest
+// plugins.json recorded at install. pvtr run hashes the binary just before it
+// starts the plugin and refuses it on a mismatch, so validate asks the SDK's
+// verify, which makes that same comparison, about the one installed version
+// pvtr run would start. Only a mismatch is reported: the missing binary and
+// require-signed-plugins cases verify also covers are reported above, and its
+// stricter checks, such as a binary that resolves outside binaries-path, do not
+// stop pvtr run. When verify cannot run at all, the check is skipped, as pvtr
+// doctor reports that on its own.
+func checkPluginDigest(report *validationReport, scope, plugin, version, binaryPath string) {
+	entry, found, err := lookupManifestPlugin(config.GetBinariesPath(), plugin, version, binaryPath)
+	if err != nil || !found {
+		return
+	}
+	var out bytes.Buffer
+	opts := command.VerifyOptions{JSON: true, Plugins: []string{entry.Name + "@" + entry.Version}}
+	if err := command.VerifyInstalledPlugins(&out, opts); err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+		return
+	}
+	var results []command.VerifyResult
+	if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+		return
+	}
+	for _, r := range results {
+		if r.Version == entry.Version && r.Status == command.VerifyStatusModified {
+			// The message holds paths and digests from plugins.json; drop
+			// unprintable runes, as pvtr doctor does for the same report.
+			report.add(severityError, scope, "%s", printableText(r.Message))
+		}
+	}
+}
+
+// missingPluginInstallHint returns the install suggestion suffix for a plugin
+// that is genuinely absent from plugins.json. Non-grc.store names (such as
+// local/...) cannot be installed with `pvtr install <name>`, and `--local` is
+// omitted when requireSigned is true because `pvtr install --local` refuses it.
+func missingPluginInstallHint(plugin, version string, requireSigned bool) string {
+	if harness.ValidateCoordinate(plugin) == nil {
+		ref := plugin
+		if version != "" {
+			ref += "@" + version
+		}
+		return "; install it with: pvtr install " + ref
+	}
+	if !requireSigned {
+		if binName, isLocal := localBinaryName(plugin); isLocal {
+			return fmt.Sprintf("; install it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+		}
+	}
+	return ""
+}
+
+// localBinaryName reports whether plugin matches the exact manifest name shape
+// written by `pvtr install --local` ("local/" + validNameSegmentRegex) and
+// returns the binary filename after "/".
+func localBinaryName(plugin string) (string, bool) {
+	namespace, name, ok := strings.Cut(plugin, "/")
+	if !ok || namespace != "local" || !installCoordinateSegment.MatchString(name) {
+		return "", false
+	}
+	return name, true
+}
+
+// missingBinaryHint returns the reinstall instruction for a plugin listed in
+// plugins.json whose binary is missing on disk. It mirrors the SDK's
+// Coordinate classification (grc.store vs non-grc.store in command.reinstallHint),
+// while tailoring pvtr's guidance (and omitting `--local` options when
+// requireSigned is true):
+//   - Empty Coordinate + local/ name (when requireSigned is false): recover or
+//     rebuild the binary and reinstall with `--local` (noting the filename).
+//   - Empty Coordinate (legacy manifest, or local/ when requireSigned is true):
+//     reinstall a replacement (from grc.store only when requireSigned is true)
+//     and update `plugin:` in config to the newly installed name.
+//   - Non-empty Coordinate: reinstall with `pvtr install <coord>[@<version>]`,
+//     also telling the user to update `plugin:` when Name differs from Coordinate.
+func missingBinaryHint(binariesPath, plugin, version, binaryPath string, requireSigned bool) string {
+	entry, ok, err := lookupManifestPlugin(binariesPath, plugin, version, binaryPath)
+	if err != nil || !ok {
+		if requireSigned {
+			return "reinstall it from its grc.store coordinate"
+		}
+		return "reinstall it from its original local binary or grc.store coordinate"
+	}
+	if entry.Coordinate == "" {
+		if !requireSigned {
+			if binName, isLocal := localBinaryName(entry.Name); isLocal {
+				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+			}
+			return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>) or as a local binary (pvtr install --local <path-to-binary>), and update plugin: in your config to match the newly installed name"
+		}
+		return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>), and update plugin: in your config to match the newly installed name"
+	}
+	ref := entry.Coordinate
+	if entry.Version != "" {
+		ref += "@" + entry.Version
+	}
+	if entry.Name != entry.Coordinate {
+		return fmt.Sprintf("reinstall it with: pvtr install %s, and update plugin: in your config to %s", ref, entry.Coordinate)
+	}
+	return "reinstall it with: pvtr install " + ref
+}
+
+// lookupManifestPlugin mirrors command.PluginPkg.getBinary's manifest lookup
+// (manifest.FindVersion when version is set, or matching the resolved
+// binaryPath selected by manifest.Latest when version is empty).
+func lookupManifestPlugin(binariesPath, plugin, version, binaryPath string) (manifestPlugin, bool, error) {
+	entries, err := loadManifestPlugins(binariesPath)
+	if err != nil {
+		return manifestPlugin{}, false, err
+	}
+	wantPath := filepath.Clean(binaryPath)
+	var match manifestPlugin
+	found := false
+	for _, entry := range entries {
+		if entry.Name != plugin {
+			continue
+		}
+		if version != "" {
+			if entry.Version == version {
+				return entry, true, nil
+			}
+			continue
+		}
+		if filepath.Clean(filepath.Join(binariesPath, entry.BinaryPath)) == wantPath {
+			if !found || (match.Coordinate == "" && entry.Coordinate != "") {
+				match = entry
+				found = true
+			}
+		}
+	}
+	return match, found, nil
 }
 
 // autoinstallBlocker returns why pvtr run's autoinstall preflight would stop
 // on plugin before it contacts grc.store, or nil when it would try the
-// install. It repeats the preflight's offline checks (install.FromConfig): the
-// manifest must load, and the plugin must be a coordinate the installer
-// accepts (install.parseCoordinate).
+// install: the manifest must load, and the plugin must be a coordinate the
+// installer accepts (harness.ValidateCoordinate).
 func autoinstallBlocker(plugin string) error {
 	if _, err := loadManifestPlugins(config.GetBinariesPath()); err != nil {
 		return fmt.Errorf("cannot read %s in %s: %w", pluginManifestFile, config.GetBinariesPath(), err)
 	}
-	return installCoordinateError(plugin)
+	return harness.ValidateCoordinate(plugin)
 }
 
-// installCoordinateError returns why the installer would refuse plugin as a
-// grc.store coordinate (install.parseCoordinate), or nil when it accepts it.
-// It makes no network call and reads no file.
-func installCoordinateError(plugin string) error {
-	namespace, id, ok := strings.Cut(strings.TrimSpace(plugin), "/")
-	switch {
-	case !ok:
-		return fmt.Errorf("%q is not a grc.store coordinate; use <namespace>/<plugin_id>", plugin)
-	case !installCoordinateSegment.MatchString(namespace):
-		return fmt.Errorf("%q has an invalid namespace %q", plugin, namespace)
-	case strings.EqualFold(namespace, "local"), strings.EqualFold(namespace, "catalogs"):
-		return fmt.Errorf("%q uses the reserved namespace %q, which grc.store installs cannot use", plugin, namespace)
-	case !installCoordinateSegment.MatchString(id):
-		return fmt.Errorf("%q has an invalid plugin id %q", plugin, id)
-	}
-	return nil
-}
-
-// checkPolicy applies the SDK's policy rule: a target uses its own
-// policy.catalogs and policy.applicability, falling back to the top-level
-// ones, and a run fails if either ends up empty. Placeholders are reported
-// where they are written, by checkTarget and checkTopLevel.
-func checkPolicy(report *validationReport, scope, key, name string) {
+// checkPolicy follows the SDK's per-field target fallback. A top-level
+// placeholder matters only when a checked target uses that field.
+func checkPolicy(report *validationReport, scope, key, name string, reported map[string]bool) {
 	for _, field := range []string{"catalogs", "applicability"} {
-		if len(viper.GetStringSlice(key+"."+name+".policy."+field)) == 0 &&
-			len(viper.GetStringSlice("policy."+field)) == 0 {
+		if len(viper.GetStringSlice(key+"."+name+".policy."+field)) > 0 {
+			continue
+		}
+		globalKey := "policy." + field
+		if len(viper.GetStringSlice(globalKey)) == 0 {
 			report.add(severityError, scope+".policy."+field, "empty; set it on the target or at the top level")
+			continue
+		}
+		if !reported[field] {
+			for i, value := range viper.GetStringSlice(globalKey) {
+				checkPlaceholders(report, fmt.Sprintf("%s[%d]", globalKey, i), value)
+			}
+			reported[field] = true
 		}
 	}
 }
@@ -494,32 +642,45 @@ func checkPlaceholders(report *validationReport, scope string, value any) {
 
 // writeValidationReport prints the report: the config file, each finding,
 // an "ok" line for each checked target with no findings, and a summary.
-func writeValidationReport(w io.Writer, report validationReport) {
+func writeValidationReport(w io.Writer, report validationReport) error {
+	write := func(format string, args ...any) error {
+		_, err := fmt.Fprintf(w, format, args...)
+		return err
+	}
 	if report.ConfigFile != "" {
-		_, _ = fmt.Fprintf(w, "Config: %s\n", report.ConfigFile)
+		if err := write("Config: %s\n", report.ConfigFile); err != nil {
+			return err
+		}
 	}
 	if report.Target != "" {
-		_, _ = fmt.Fprintf(w, "Target: %s\n", report.Target)
+		if err := write("Target: %s\n", report.Target); err != nil {
+			return err
+		}
 	}
 	for _, f := range report.Findings {
+		var err error
 		if f.Scope == "" {
-			_, _ = fmt.Fprintf(w, "%s: %s\n", f.Severity, f.Message)
+			err = write("%s: %s\n", f.Severity, f.Message)
 		} else {
-			_, _ = fmt.Fprintf(w, "%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+			err = write("%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	for _, name := range report.Targets {
 		if !targetHasFindings(report, name) {
-			_, _ = fmt.Fprintf(w, "ok: %s\n", name)
+			if err := write("ok: %s\n", name); err != nil {
+				return err
+			}
 		}
 	}
 
 	errs, warns := report.count(severityError), report.count(severityWarning)
 	if errs == 0 && warns == 0 {
-		_, _ = fmt.Fprintf(w, "Config is valid (%s checked).\n", plural(len(report.Targets), "target"))
-		return
+		return write("Config is valid (%s checked).\n", plural(len(report.Targets), "target"))
 	}
-	_, _ = fmt.Fprintf(w, "%s, %s.\n", plural(errs, "error"), plural(warns, "warning"))
+	return write("%s, %s.\n", plural(errs, "error"), plural(warns, "warning"))
 }
 
 // targetHasFindings reports whether any finding is about the named target,
