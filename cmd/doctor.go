@@ -37,6 +37,9 @@ const (
 // doctorHubTimeout bounds the hub reachability check.
 const doctorHubTimeout = 10 * time.Second
 
+// doctorHubResponseLimit bounds how much of the plugin list doctor inspects.
+const doctorHubResponseLimit = 1 << 20
+
 // errWriteAccessNotChecked is what canCreateIn returns on a platform where it
 // cannot tell, without writing, whether a directory accepts new files.
 var errWriteAccessNotChecked = errors.New("write access not checked on this platform")
@@ -473,14 +476,45 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 		return check
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, doctorHubResponseLimit))
 		check.Status = doctorWarn
 		// resp.Status carries the server's own reason phrase, and the hub URL
 		// can come from a config.yml in the current directory, so print only
 		// the code and Go's text for it.
 		check.Detail = strings.TrimSpace(fmt.Sprintf("%s answered %d %s", shown, resp.StatusCode, http.StatusText(resp.StatusCode)))
 		check.Fix = "pvtr install needs the hub; check the hub URL (--hub-url, config hub-url, PVTR_HUB_URL), or try again later"
+		return check
+	}
+	// Read one byte past the diagnostic limit so a truncated valid list is
+	// reported as inconclusive rather than as invalid JSON.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, doctorHubResponseLimit+1))
+	if err != nil {
+		check.Status = doctorWarn
+		check.Detail = shown + " returned a plugin list that could not be read; hub check is inconclusive"
+		check.Fix = "try pvtr list --installable or check the hub connection"
+		return check
+	}
+	if len(body) > doctorHubResponseLimit {
+		check.Status = doctorWarn
+		check.Detail = shown + " returned a plugin list larger than 1 MiB; hub check is inconclusive"
+		check.Fix = "try pvtr list --installable; doctor checks only the first 1 MiB of the hub response"
+		return check
+	}
+	// The SDK's list --installable decodes this response as a plugin list.
+	// An HTTP 200 with HTML or an incompatible items field cannot serve it.
+	var listing struct {
+		Items []struct {
+			Namespace     string `json:"namespace"`
+			PluginID      string `json:"plugin_id"`
+			LatestVersion string `json:"latest_version"`
+			Signed        bool   `json:"signed"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&listing); err != nil {
+		check.Status = doctorWarn
+		check.Detail = shown + " returned an invalid plugin list"
+		check.Fix = "check the hub URL and whether the hub serves a JSON plugin list at /v1/plugins"
 		return check
 	}
 	check.Status = doctorOK
