@@ -4,7 +4,9 @@ package docgen
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,19 +40,36 @@ func MarkdownPages(root *cobra.Command) []Page {
 	return pages
 }
 
-// WriteMarkdown replaces the Markdown files in dir with the reference for
-// root. The directory belongs to the generator: a .md file left there by a
-// removed or renamed command is deleted, and any other file is left alone.
+// WriteMarkdown replaces the reference in dir with the one for root. Only the
+// generator's own files are touched: the index and the pages named after root,
+// so a page left by a removed or renamed command is deleted and every other
+// file is kept. It refuses a directory whose index it did not write, such as a
+// repository root, before changing anything.
 func WriteMarkdown(root *cobra.Command, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	stale, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	index := filepath.Join(dir, IndexFile)
+	switch data, err := os.ReadFile(index); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case !bytes.HasPrefix(data, []byte(indexHeading(root))):
+		return fmt.Errorf("%s was not written by the generator; choose another directory", index)
+	}
+	// Listed rather than globbed, so that characters such as * in dir are
+	// taken literally.
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
-	for _, f := range stale {
-		if err := os.Remove(f); err != nil {
+	for _, entry := range entries {
+		name := entry.Name()
+		isPage := name == root.Name()+".md" || (strings.HasPrefix(name, root.Name()+"_") && strings.HasSuffix(name, ".md"))
+		if !isPage || !entry.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}
@@ -60,6 +79,11 @@ func WriteMarkdown(root *cobra.Command, dir string) error {
 		}
 	}
 	return nil
+}
+
+// indexHeading is the index's first line, by which the generator knows its own.
+func indexHeading(root *cobra.Command) string {
+	return "# " + root.Name() + " command reference"
 }
 
 // documentedCommands walks the tree depth first in cobra's sorted order and
@@ -97,7 +121,7 @@ func pageName(c *cobra.Command) string {
 
 func renderIndex(root *cobra.Command, cmds []*cobra.Command) []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "# %s command reference\n\n", root.Name())
+	fmt.Fprintf(&b, "%s\n\n", indexHeading(root))
 	b.WriteString(generatedNotice)
 	fmt.Fprintf(&b, "Run `%s <command> --help` for the same text in a terminal.\n\n", root.Name())
 	b.WriteString("| Command | Description |\n")

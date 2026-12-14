@@ -16,6 +16,8 @@ Get started:
   pvtr verify               check installed plugin digests
   pvtr outdated             see which installed plugins have updates
   pvtr uninstall <plugin>   remove an installed plugin
+  pvtr doctor               check that pvtr is set up to install and run plugins
+  pvtr info <plugin>        show a plugin's grc.store releases and signer
   pvtr init                 write a starter config.yml
   pvtr config validate      check the config for problems
   pvtr run -c config.yml    run the plugins listed in your config

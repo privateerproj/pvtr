@@ -4,32 +4,17 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
-// clearPVTREnvForTest unsets every PVTR_ variable for the length of the test,
-// the way the generator does, and puts them back afterwards.
-func clearPVTREnvForTest(t *testing.T) {
-	t.Helper()
-	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "PVTR_") {
-			t.Setenv(name, "")
-			_ = os.Unsetenv(name)
-		}
-	}
-}
-
 // referencePages builds the reference the way `make docs` does.
 func referencePages(t *testing.T) []Page {
 	t.Helper()
 	viper.Reset()
 	t.Cleanup(viper.Reset)
-	clearPVTREnvForTest(t)
 	return MarkdownPages(ReferenceRoot())
 }
 
@@ -87,18 +72,21 @@ func TestReferenceRoot_UsageMatchesHelp(t *testing.T) {
 	}
 }
 
-func TestClearPVTREnv(t *testing.T) {
-	t.Setenv("PVTR_HUB_URL", "http://hub.internal.example")
-	t.Setenv("PVTR_LOGLEVEL", "trace")
-	t.Setenv("NOT_PVTR_KEEP", "yes")
-	ClearPVTREnv()
-	for _, name := range []string{"PVTR_HUB_URL", "PVTR_LOGLEVEL"} {
-		if v, ok := os.LookupEnv(name); ok {
-			t.Errorf("%s is still set to %q", name, v)
+// Variables pvtr reads when it runs must not leak into the reference.
+func TestReferenceRoot_IgnoresPVTREnv(t *testing.T) {
+	render := func() []byte {
+		var all []byte
+		for _, p := range referencePages(t) {
+			all = append(all, p.Content...)
 		}
+		return all
 	}
-	if os.Getenv("NOT_PVTR_KEEP") != "yes" {
-		t.Error("a variable without the PVTR_ prefix was cleared")
+	want := render()
+	for _, name := range []string{"PVTR_HUB_URL", "PVTR_LOGLEVEL", "PVTR_BINARIES_PATH", "PVTR_OUTPUT"} {
+		t.Setenv(name, "from-the-environment")
+	}
+	if !bytes.Equal(render(), want) {
+		t.Error("a PVTR_ variable changed the reference")
 	}
 }
 

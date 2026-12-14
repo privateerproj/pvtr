@@ -18,7 +18,6 @@ func releaseRoot(t *testing.T) *cobra.Command {
 	t.Helper()
 	viper.Reset()
 	t.Cleanup(viper.Reset)
-	clearPVTREnvForTest(t)
 	return ReferenceRoot()
 }
 

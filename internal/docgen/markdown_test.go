@@ -214,3 +214,49 @@ func TestWriteMarkdown_ReplacesOnlyMarkdown(t *testing.T) {
 		}
 	}
 }
+
+// The directory name is not a pattern, and only the generator's pages are its
+// to delete.
+func TestWriteMarkdown_DeletesOnlyItsOwnPages(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "c*")
+	sibling := filepath.Join(parent, "cli")
+	for _, d := range []string{dir, sibling, filepath.Join(dir, "pvtr_dir.md")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Skipf("cannot create %q here: %v", d, err)
+		}
+	}
+	keep := []string{filepath.Join(dir, "CONTRIBUTING.md"), filepath.Join(sibling, "pvtr_other.md")}
+	for _, f := range keep {
+		if err := os.WriteFile(f, []byte("mine"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteMarkdown(testTree(), dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range append(keep, filepath.Join(dir, "pvtr_dir.md")) {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("%s was removed: %v", f, err)
+		}
+	}
+}
+
+func TestWriteMarkdown_RefusesAnIndexItDidNotWrite(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{IndexFile: "# My project\n", "pvtr_notes.md": "mine"}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteMarkdown(testTree(), dir); err == nil {
+		t.Fatal("expected a refusal")
+	}
+	for name, content := range files {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(got) != content {
+			t.Errorf("%s changed: %q %v", name, got, err)
+		}
+	}
+}

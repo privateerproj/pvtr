@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 	"unicode"
 
@@ -35,6 +36,9 @@ const (
 
 // doctorHubTimeout bounds the hub reachability check.
 const doctorHubTimeout = 10 * time.Second
+
+// doctorHubResponseLimit bounds how much of the plugin list doctor inspects.
+const doctorHubResponseLimit = 1 << 20
 
 // errWriteAccessNotChecked is what canCreateIn returns on a platform where it
 // cannot tell, without writing, whether a directory accepts new files.
@@ -91,15 +95,17 @@ check fails, so it also works as a CI step.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			report := c.runDoctor(cmd.Context(), offline)
+			var err error
 			if jsonOut {
-				if err := writeJSON(c.writer, report); err != nil {
-					return err
-				}
+				err = writeJSON(c.writer, report)
 			} else {
-				writeDoctorReport(c.writer, report)
-				if err := c.writer.Flush(); err != nil {
-					return err
-				}
+				err = writeDoctorReport(c.writer, report)
+			}
+			if err != nil {
+				// The command was invoked correctly; only the output destination
+				// failed, so report the error without printing usage help.
+				cmd.SilenceUsage = true
+				return newInternalError("writing doctor output: %w", err)
 			}
 			if !report.Healthy {
 				failed := 0
@@ -470,14 +476,45 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 		return check
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, doctorHubResponseLimit))
 		check.Status = doctorWarn
 		// resp.Status carries the server's own reason phrase, and the hub URL
 		// can come from a config.yml in the current directory, so print only
 		// the code and Go's text for it.
 		check.Detail = strings.TrimSpace(fmt.Sprintf("%s answered %d %s", shown, resp.StatusCode, http.StatusText(resp.StatusCode)))
 		check.Fix = "pvtr install needs the hub; check the hub URL (--hub-url, config hub-url, PVTR_HUB_URL), or try again later"
+		return check
+	}
+	// Read one byte past the diagnostic limit so a truncated valid list is
+	// reported as inconclusive rather than as invalid JSON.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, doctorHubResponseLimit+1))
+	if err != nil {
+		check.Status = doctorWarn
+		check.Detail = shown + " returned a plugin list that could not be read; hub check is inconclusive"
+		check.Fix = "try pvtr list --installable or check the hub connection"
+		return check
+	}
+	if len(body) > doctorHubResponseLimit {
+		check.Status = doctorWarn
+		check.Detail = shown + " returned a plugin list larger than 1 MiB; hub check is inconclusive"
+		check.Fix = "try pvtr list --installable; doctor checks only the first 1 MiB of the hub response"
+		return check
+	}
+	// The SDK's list --installable decodes this response as a plugin list.
+	// An HTTP 200 with HTML or an incompatible items field cannot serve it.
+	var listing struct {
+		Items []struct {
+			Namespace     string `json:"namespace"`
+			PluginID      string `json:"plugin_id"`
+			LatestVersion string `json:"latest_version"`
+			Signed        bool   `json:"signed"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&listing); err != nil {
+		check.Status = doctorWarn
+		check.Detail = shown + " returned an invalid plugin list"
+		check.Fix = "check the hub URL and whether the hub serves a JSON plugin list at /v1/plugins"
 		return check
 	}
 	check.Status = doctorOK
@@ -523,24 +560,25 @@ func printableText(s string) string {
 }
 
 // writeDoctorReport prints one aligned line per check, with the fix under
-// each warning and failure, and a summary.
-func writeDoctorReport(w io.Writer, report doctorReport) {
-	_, _ = fmt.Fprintf(w, "pvtr %s\n\n", report.Version)
+// each warning and failure, and a summary. It flushes w and returns the first
+// write or flush error.
+func writeDoctorReport(w *tabwriter.Writer, report doctorReport) error {
 	counts := map[string]int{}
+	lines := []string{fmt.Sprintf("pvtr %s\n\n", report.Version)}
 	for _, check := range report.Checks {
 		counts[check.Status]++
-		_, _ = fmt.Fprintf(w, "[%s]\t%s\t%s\n", check.Status, check.Name, check.Detail)
+		lines = append(lines, fmt.Sprintf("[%s]\t%s\t%s\n", check.Status, check.Name, check.Detail))
 		for _, f := range check.Findings {
-			_, _ = fmt.Fprintf(w, "\t\t%s\n", f)
+			lines = append(lines, fmt.Sprintf("\t\t%s\n", f))
 		}
 		if check.Fix != "" {
-			_, _ = fmt.Fprintf(w, "\t\tfix: %s\n", check.Fix)
+			lines = append(lines, fmt.Sprintf("\t\tfix: %s\n", check.Fix))
 		}
 	}
-	_, _ = fmt.Fprintln(w)
 	summary := fmt.Sprintf("%d ok, %s, %d failed", counts[doctorOK], plural(counts[doctorWarn], "warning"), counts[doctorFail])
 	if n := counts[doctorSkip]; n > 0 {
 		summary += fmt.Sprintf(", %d skipped", n)
 	}
-	_, _ = fmt.Fprintln(w, summary+".")
+	lines = append(lines, "\n", summary+".\n")
+	return writeOutput(w, lines...)
 }

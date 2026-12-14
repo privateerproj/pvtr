@@ -33,7 +33,6 @@ func run(out, man, completions, date string) error {
 		return err
 	}
 
-	docgen.ClearPVTREnv()
 	root := docgen.ReferenceRoot()
 	if out != "" {
 		if err := docgen.WriteMarkdown(root, out); err != nil {

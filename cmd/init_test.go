@@ -152,6 +152,39 @@ func TestInitPluginRefs_AcceptsInstalledNonCoordinate(t *testing.T) {
 	}
 }
 
+func TestInitPluginRefs_InstalledNonCoordinateVersionPin(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{`+
+		`"local/mine@local":{"name":"local/mine","version":"local","binaryPath":"local/mine"},`+
+		`"local/semver@1.2.0":{"name":"local/semver","version":"1.2.0","binaryPath":"local/semver"}}}`)
+	for _, tc := range []struct {
+		ref     string
+		wantErr string
+	}{
+		{ref: "local/mine"},
+		{ref: "local/mine@local"},
+		{ref: "local/mine@v1", wantErr: "local/mine is installed at version local, not v1"},
+		{ref: "local/mine@1.0.0", wantErr: "local/mine is installed at version local, not 1.0.0"},
+		// pvtr run drops a leading "v" before a digit, so v1.2.0 finds 1.2.0.
+		{ref: "local/semver@v1.2.0"},
+		{ref: "local/semver@1.2.0"},
+		{ref: "local/semver@v1.3.0", wantErr: "local/semver is installed at version 1.2.0, not v1.3.0"},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			_, _, err := initPluginRefs([]string{tc.ref}, dir)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected %s to be accepted, got %v", tc.ref, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected %s to be refused with %q, got %v", tc.ref, tc.wantErr, err)
+			}
+		})
+	}
+}
+
 func TestInitPluginRefs_FromManifest(t *testing.T) {
 	dir := t.TempDir()
 	writeManifest(t, dir, `{"plugins":{

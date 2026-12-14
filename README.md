@@ -45,6 +45,7 @@ installing. Pass flags after `--`:
 | --- | --- |
 | `-p <dir>` | Install to `<dir>` instead of `~/.privateer/bin` |
 | `-v <version>` | Install a specific release, e.g. `v0.22.0`, instead of the latest |
+| `-a` | Verify release build provenance attestation with `gh` (requires GitHub CLI) |
 | `-y` | Add the install directory to `PATH` without prompting |
 | `-c` | Install tab completion for your shell (bash, zsh or fish); see [Tab completion and man pages](docs/shell-completion.md) |
 | `-h` | Print usage and exit |
@@ -74,6 +75,22 @@ git clone https://github.com/privateerproj/pvtr.git
 cd pvtr
 go mod tidy
 make build
+```
+
+#### Verifying a pvtr release
+
+Every `pvtr` release starting with `v0.23.2` includes a signed SLSA build provenance attestation covering `checksums.txt` and the release archives (earlier releases either lack attestations or were published under the previous repository name). You can verify it with the [GitHub CLI](https://cli.github.com/) (requires `gh auth login` first):
+
+```bash
+gh attestation verify checksums.txt --repo privateerproj/pvtr \
+  --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml \
+  --source-digest "$(gh api repos/privateerproj/pvtr/commits/<tag> --jq .sha)"
+```
+
+Or pass `-a` to `install.sh` to verify `checksums.txt` automatically before installing:
+
+```bash
+/bin/bash -c "$(curl -sSL https://raw.githubusercontent.com/privateerproj/pvtr/main/install.sh)" -- -a
 ```
 
 ### Step 3: Choose Your Plugins
@@ -110,7 +127,13 @@ To see which installed plugins have a newer version on grc.store, run `pvtr outd
 
 To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
 
-To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` or `pvtr version` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
+To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
+
+Print the installed version with `pvtr --version`. Use `pvtr version --verbose` or `pvtr version --json` for commit and build details.
+
+To check that pvtr is set up to install and run plugins, run `pvtr doctor`. Its hub check warns when a response within 1 MiB cannot be decoded as the plugin list used by `pvtr list --installable`. A larger response gives an inconclusive warning; try `pvtr list --installable` to check it directly. Use `pvtr doctor --offline` to skip the hub check.
+
+To see a plugin's grc.store releases and signer next to what is installed, run `pvtr info <namespace>/<plugin_id>`.
 
 ### Step 5: Write a Config
 
@@ -139,7 +162,7 @@ For a custom output path, use a filename ending in `.yml` or `.yaml`. Use `pvtr 
 
 `openssf/github-repo` needs a GitHub token; its [example config](https://github.com/ossf/pvtr-github-repo-scanner/blob/main/example-config.yml) lists the scopes. Don't commit a config that holds a token.
 
-Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a missing plugin, a plugin binary with no execute permission on Unix, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step.
+Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a missing plugin, a plugin binary with no execute permission on Unix, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step. A top-level policy value is checked when a selected target inherits it; a target policy value overrides that field.
 
 ### Step 6: Run and Read the Results
 

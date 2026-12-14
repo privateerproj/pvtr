@@ -20,8 +20,9 @@ const HomePlaceholder = "~"
 // command's --help flag set up as cobra sets it up before running. Flag
 // defaults that hold the home directory are rewritten with HomePlaceholder.
 //
-// The caller is responsible for the environment: a PVTR_ variable that
-// changes a default (PVTR_HUB_URL, for one) would change the reference.
+// PVTR_ variables and config files do not change the tree: they are read only
+// when a command runs. HOME does, through the --binaries-path default, which
+// is why it is rewritten.
 func ReferenceRoot() *cobra.Command {
 	root := cmd.NewCLI("", "", "").Root()
 	root.InitDefaultCompletionCmd()
@@ -67,16 +68,4 @@ func PortableDefaults(root *cobra.Command, home string) {
 		}
 	}
 	walk(root)
-}
-
-// ClearPVTREnv unsets every PVTR_ variable in this process, so defaults that
-// read the environment fall back to their built-in values. The generator calls
-// it before ReferenceRoot.
-func ClearPVTREnv() {
-	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "PVTR_") {
-			_ = os.Unsetenv(name)
-		}
-	}
 }

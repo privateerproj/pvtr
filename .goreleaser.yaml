@@ -19,7 +19,14 @@ before:
     # Man pages and shell completion scripts for every archive, made from the
     # commands being released. The commit date keeps the man pages the same
     # however often the release is rebuilt.
-    - go run ./internal/docgen/gendocs -out= -man manpages -completions completions -date {{ .CommitDate }}
+    #
+    # This runs the repository's and its dependencies' code, which the build
+    # only compiles, so the job's credentials are removed from its environment:
+    # the OIDC request that could mint attestations, and the release tokens.
+    - >-
+      env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL
+      -u ACTIONS_RUNTIME_TOKEN -u GITHUB_TOKEN
+      go run ./internal/docgen/gendocs -out= -man manpages -completions completions -date {{ .CommitDate }}
 
 builds:
   - binary: pvtr
