@@ -126,7 +126,7 @@ To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
 
 To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` or `pvtr version` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
 
-To check that pvtr is set up to install and run plugins, run `pvtr doctor`.
+To check that pvtr is set up to install and run plugins, run `pvtr doctor`. Its hub check warns when a response within 1 MiB cannot be decoded as the plugin list used by `pvtr list --installable`. A larger response gives an inconclusive warning; try `pvtr list --installable` to check it directly. Use `pvtr doctor --offline` to skip the hub check.
 
 To see a plugin's grc.store releases and signer next to what is installed, run `pvtr info <namespace>/<plugin_id>`.
 
