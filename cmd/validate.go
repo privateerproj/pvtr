@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -122,8 +124,8 @@ instead of stopping at the first one. It does not run any plugin.
 
 Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, a target without a plugin, a plugin that is not
-installed or whose binary is missing or has no execute permission on Unix, an
-empty policy, an unknown output, a concurrency that is not a non-negative
+installed or whose binary is missing, has no execute permission on Unix, or no
+longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
 integer, or a value still left as a <placeholder>. Warnings are worth fixing
 but do not stop a run, such as the legacy services key, an unknown loglevel, or
 a missing plugin that autoinstall will install. With autoinstall on, a missing
@@ -444,6 +446,40 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 		report.add(severityError, scope, "the binary for plugin %s at %s is a directory", plugin, pkg.Path)
 	case runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0:
 		report.add(severityError, scope, "the binary for plugin %s at %s has no execute permission; restore execute permission or reinstall the plugin", plugin, pkg.Path)
+	default:
+		checkPluginDigest(report, scope, plugin, version, pkg.Path)
+	}
+}
+
+// checkPluginDigest reports a plugin binary that no longer matches the digest
+// plugins.json recorded at install. pvtr run hashes the binary just before it
+// starts the plugin and refuses it on a mismatch, so validate asks the SDK's
+// verify, which makes that same comparison, about the one installed version
+// pvtr run would start. Only a mismatch is reported: the missing binary and
+// require-signed-plugins cases verify also covers are reported above, and its
+// stricter checks, such as a binary that resolves outside binaries-path, do not
+// stop pvtr run. When verify cannot run at all, the check is skipped, as pvtr
+// doctor reports that on its own.
+func checkPluginDigest(report *validationReport, scope, plugin, version, binaryPath string) {
+	entry, found, err := lookupManifestPlugin(config.GetBinariesPath(), plugin, version, binaryPath)
+	if err != nil || !found {
+		return
+	}
+	var out bytes.Buffer
+	opts := command.VerifyOptions{JSON: true, Plugins: []string{entry.Name + "@" + entry.Version}}
+	if err := command.VerifyInstalledPlugins(&out, opts); err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+		return
+	}
+	var results []command.VerifyResult
+	if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+		return
+	}
+	for _, r := range results {
+		if r.Version == entry.Version && r.Status == command.VerifyStatusModified {
+			// The message holds paths and digests from plugins.json; drop
+			// unprintable runes, as pvtr doctor does for the same report.
+			report.add(severityError, scope, "%s", printableText(r.Message))
+		}
 	}
 }
 
