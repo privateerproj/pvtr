@@ -831,6 +831,23 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 		}
 	})
 
+	t.Run("config validate output failure returns InternalError", func(t *testing.T) {
+		loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n"+validPolicy,
+			pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(io.Discard, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&failingWriter{})
+		c.rootCmd.SetErr(&errBuf)
+		c.addConfigCmd()
+		c.rootCmd.SetArgs([]string{"config", "validate"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing validation report") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+
 	t.Run("bare root command displays help and returns TestPass", func(t *testing.T) {
 		tmpHome := t.TempDir()
 		t.Setenv("HOME", tmpHome)
