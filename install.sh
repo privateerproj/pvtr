@@ -294,10 +294,20 @@ shell_quote() {
 }
 
 # fish_quote prints s single-quoted for fish, where only ' and \ are special.
+# Built character by character: bash 4.2 and older (macOS /bin/bash 3.2)
+# expands the replacement in ${s//pat/repl} under different quote rules, which
+# would emit \\' for a quote and let it close the string in fish.
 fish_quote() {
-    local s="${1//\\/\\\\}"
-    s="${s//\'/\\\'}"
-    printf "'%s'" "$s"
+    local s="$1" out="" char i
+    for ((i = 0; i < ${#s}; i++)); do
+        char="${s:i:1}"
+        case "$char" in
+            \\) out+='\\' ;;
+            "'") out+="\\'" ;;
+            *) out+="$char" ;;
+        esac
+    done
+    printf "'%s'" "$out"
 }
 
 update_path() {
@@ -341,7 +351,11 @@ update_path() {
             ;;
     esac
 
-    if config_references_dir "$config_file" "$install_dir"; then
+    # config_references_dir matches the raw directory, but the line we write
+    # holds the escaped form. Compare the exact line too, so a re-run before a
+    # shell restart does not append a duplicate when the path needs escaping.
+    if grep -Fqx -e "$path_line" "$config_file" 2>/dev/null \
+        || config_references_dir "$config_file" "$install_dir"; then
         echo "$config_file already references $install_dir. Restart your shell to use pvtr."
         return
     fi

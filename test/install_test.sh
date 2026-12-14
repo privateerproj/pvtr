@@ -620,6 +620,44 @@ test_path_line_escapes_shell_metacharacters() {
     assert_equals "$resolved" "$weird"
 }
 
+# fish single quotes only treat \ and ' specially, so check the exact string
+# rather than only a round trip through a bash-sourced config.
+test_fish_quote_escapes_quote_and_backslash() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    assert_equals "$(run_in_sandbox "$work_dir" 'fish_quote "$1"' "a'b\\c")" "'a\\'b\\\\c'"
+}
+
+# The written line holds the escaped directory, so the raw-directory check
+# alone would miss it and a second call would append a duplicate.
+test_update_path_twice_appends_once_with_quoted_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local weird="$work_dir/O'Brien/inst"
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" > /dev/null
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" 2>&1)"
+    assert_contains "$output" "already references"
+    assert_equals "$(grep -c '^export PATH=' "$work_dir/home/.bashrc")" "1"
+}
+
+test_fish_update_path_twice_appends_once_with_backslash_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/usr/local/bin/fish
+    local weird="$work_dir/back\\slash"
+    run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" > /dev/null
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$weird" 2>&1)"
+    assert_contains "$output" "already references"
+    assert_equals "$(grep -c '^fish_add_path' "$work_dir/home/.config/fish/config.fish")" "1"
+}
+
 test_prompt_accepts_yes() {
     local work_dir; setup
     trap 'rm -rf "$work_dir"' RETURN
@@ -969,6 +1007,9 @@ test_install_dir_is_normalized
 test_path_is_not_modified_without_consent
 test_path_is_modified_with_consent
 test_path_line_escapes_shell_metacharacters
+test_fish_quote_escapes_quote_and_backslash
+test_update_path_twice_appends_once_with_quoted_dir
+test_fish_update_path_twice_appends_once_with_backslash_dir
 test_prompt_accepts_yes
 test_prompt_declines_on_no
 test_prompt_declines_on_empty_enter
