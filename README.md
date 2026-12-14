@@ -81,6 +81,8 @@ Plugins are published to grc.store and named by a coordinate, `<namespace>/<plug
 pvtr list --installable
 ```
 
+You can also filter plugins by keyword with `pvtr search <term>` (add `--signed` to show only signed releases, or `--json` for scripts).
+
 To scan a GitHub repo against the _Open Source Project Security Baseline_, use `openssf/github-repo` ([source](https://github.com/ossf/pvtr-github-repo-scanner)). Install it with `pvtr install openssf/github-repo`, not from the plugin's releases page. The releases download skips the signature and identity checks that `pvtr install` runs. The steps below use it as the example.
 
 ### Step 4: Install & Verify Your Plugins
@@ -99,7 +101,17 @@ The default location for plugin binaries is `$HOME/.privateer/bin`. You may spec
 
 To review the plugins you have installed, run `pvtr list`.
 
+To check that installed plugin binaries still match the digests recorded at install, run `pvtr verify`.
+
+To see which installed plugins have a newer version on grc.store, run `pvtr outdated`.
+
+To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
+
 To see which config file, plugins directory, and plugins pvtr is using, run `pvtr env`. Add `--json` to `pvtr env` or `pvtr version` for output scripts can parse, for example `pvtr env --json | jq -r '.plugins[].name'`.
+
+To check that pvtr is set up to install and run plugins, run `pvtr doctor`.
+
+To see a plugin's grc.store releases and signer next to what is installed, run `pvtr info <namespace>/<plugin_id>`.
 
 ### Step 5: Write a Config
 
@@ -124,6 +136,8 @@ To start from a generated file, run `pvtr init`. It writes `./config.yml` with o
 pvtr init --plugin openssf/github-repo --catalog osps-baseline --applicability maturity-1
 ```
 
+For a custom output path, use a filename ending in `.yml` or `.yaml`. Use `pvtr init -` to print the YAML to stdout.
+
 `openssf/github-repo` needs a GitHub token; its [example config](https://github.com/ossf/pvtr-github-repo-scanner/blob/main/example-config.yml) lists the scopes. Don't commit a config that holds a token.
 
 To have your editor complete keys and flag mistakes while you write the config, save the schema `pvtr config schema` prints and point the config at it. With VS Code's YAML extension:
@@ -134,7 +148,7 @@ pvtr config schema > pvtr.schema.json
 
 Then add `# yaml-language-server: $schema=./pvtr.schema.json` as the first line of `config.yml`.
 
-Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a plugin that is not installed, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step.
+Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a missing plugin, a plugin binary with no execute permission on Unix, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step.
 
 ### Step 6: Run and Read the Results
 
@@ -173,12 +187,7 @@ make testcov
 
 ### Available Make Targets
 
-- `make binary` - Build the binary
-- `make test` - Run tests and vet checks
-- `make testcov` - Run tests with coverage report
-- `make tidy` - Clean up go.mod dependencies
-- `make release` - Build release binaries for all platforms
-- `make build` - Alias for `tidy test binary`
+See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does.
 
 ### Project Structure
 
