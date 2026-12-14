@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/spf13/viper"
 )
 
@@ -386,6 +387,53 @@ func TestDoctorCheckHub(t *testing.T) {
 	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://bad host"), doctorFail, "the hub URL is not a valid http or https URL")
 }
 
+func TestDoctorCheckHub_InvalidPluginList(t *testing.T) {
+	for _, body := range []string{"<html>not a plugin list</html>", `{"items":{}}`} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/plugins" {
+					t.Errorf("unexpected request path %q", r.URL.Path)
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(srv.Close)
+
+			check := doctorCheckHub(context.Background(), srv.URL)
+			expectDoctorCheck(t, check, doctorWarn, "invalid plugin list")
+			if strings.Contains(check.Detail, body) {
+				t.Errorf("hub response appeared in diagnostic: %q", check.Detail)
+			}
+		})
+	}
+}
+
+func TestDoctorCheckHub_ResponseLimit(t *testing.T) {
+	const limit = 1 << 20
+	const prefix = `{"items":[],"padding":"`
+	const suffix = `"}`
+	padding := limit - len(prefix) - len(suffix)
+	cases := []struct {
+		name, body, status, detail string
+	}{
+		{"at limit", prefix + strings.Repeat("x", padding) + suffix, doctorOK, ""},
+		{"above limit", prefix + strings.Repeat("x", padding+1) + suffix, doctorWarn, "inconclusive"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+
+			check := doctorCheckHub(context.Background(), srv.URL)
+			expectDoctorCheck(t, check, tc.status, tc.detail)
+			if strings.Contains(check.Detail, "invalid plugin list") {
+				t.Errorf("valid plugin list was called invalid: %q", check.Detail)
+			}
+		})
+	}
+}
+
 // A hub's reason phrase is never printed, so a hostile hub cannot put escape
 // sequences on the terminal, and a password in the hub URL is redacted.
 func TestDoctorCheckHub_PrintsOnlySafeText(t *testing.T) {
@@ -630,5 +678,47 @@ func TestDoctorCmd_RejectsArgs(t *testing.T) {
 	doctorEnv(t)
 	if _, err := runDoctorCmd(t, "extra"); err == nil {
 		t.Error("expected an error for a positional argument")
+	}
+}
+
+func TestDoctorCmd_OutputFailureReturnsError(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  []string
+		limit int
+	}{
+		{name: "text/no bytes accepted", args: []string{"doctor", "--offline"}},
+		{name: "text/partial write", args: []string{"doctor", "--offline"}, limit: 20},
+		{name: "json/no bytes accepted", args: []string{"doctor", "--offline", "--json"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doctorEnv(t)
+
+			c := newTestCLIWithWriter(&failingWriter{limit: tt.limit}, "1.2.3", "abc", "now")
+			c.addDoctorCmd()
+
+			var stderr bytes.Buffer
+			c.rootCmd.SetErr(&stderr)
+			c.rootCmd.SetArgs(tt.args)
+
+			err := c.rootCmd.Execute()
+			if !errors.Is(err, errWriteFailed) {
+				t.Fatalf("expected error wrapping %v, got %v", errWriteFailed, err)
+			}
+			if !strings.Contains(err.Error(), "writing doctor output") {
+				t.Errorf("expected error to name the failed output, got: %v", err)
+			}
+			if !strings.Contains(stderr.String(), errWriteFailed.Error()) {
+				t.Errorf("expected the failure to be reported on stderr, got:\n%s", stderr.String())
+			}
+			if strings.Contains(stderr.String(), "Usage:") {
+				t.Errorf("expected no usage help for an output failure, got:\n%s", stderr.String())
+			}
+			var ie *exitCodeError
+			if !errors.As(err, &ie) || ie.ExitCode() != int(command.InternalError) {
+				t.Errorf("expected InternalError exit code (%d), got err: %v", int(command.InternalError), err)
+			}
+		})
 	}
 }

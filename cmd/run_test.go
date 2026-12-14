@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -263,6 +265,7 @@ func TestRunCmd_HelpExplainsConfigAndResults(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Setenv("PVTR_CONFIG", "")
 	t.Cleanup(viper.Reset)
 
 	origRunFn := runFn
@@ -286,5 +289,123 @@ func TestRunCmd_HelpExplainsConfigAndResults(t *testing.T) {
 		if !strings.Contains(output, want) {
 			t.Errorf("expected run help to mention %q, got: %s", want, output)
 		}
+	}
+}
+
+func TestRunCmd_MissingExplicitConfigReturnsBadUsage(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Setenv("PVTR_CONFIG", "")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	origRunFn := runFn
+	defer func() { runFn = origRunFn }()
+	runFn = func(context.Context, *CLI) int {
+		t.Error("runFn should not be called when explicit --config does not exist")
+		return 0
+	}
+
+	missingPath := filepath.Join(t.TempDir(), "missing.yml")
+	var outBuf, errBuf bytes.Buffer
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&errBuf)
+	c.rootCmd.SetArgs([]string{"run", "--config", missingPath})
+
+	gotCode := c.execute()
+	if gotCode != int(command.BadUsage) {
+		t.Errorf("expected BadUsage exit code %d, got %d", int(command.BadUsage), gotCode)
+	}
+	if !strings.Contains(errBuf.String(), missingPath) {
+		t.Errorf("expected error on stderr to mention %q, got: %q", missingPath, errBuf.String())
+	}
+	if strings.Contains(outBuf.String(), "Usage:") {
+		t.Errorf("expected no usage dump on config error, got: %q", outBuf.String())
+	}
+}
+
+func TestRunCmd_MalformedConfigReturnsBadUsage(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Setenv("PVTR_CONFIG", "")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	origRunFn := runFn
+	defer func() { runFn = origRunFn }()
+	runFn = func(context.Context, *CLI) int {
+		t.Error("runFn should not be called when config YAML is malformed")
+		return 0
+	}
+
+	badPath := filepath.Join(t.TempDir(), "bad.yml")
+	if err := os.WriteFile(badPath, []byte("services: [unclosed\n"), 0644); err != nil {
+		t.Fatalf("failed to write bad config: %v", err)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&errBuf)
+	c.rootCmd.SetArgs([]string{"run", "--config", badPath})
+
+	gotCode := c.execute()
+	if gotCode != int(command.BadUsage) {
+		t.Errorf("expected BadUsage exit code %d, got %d", int(command.BadUsage), gotCode)
+	}
+	if !strings.Contains(errBuf.String(), badPath) {
+		t.Errorf("expected error on stderr to include config path %q, got: %q", badPath, errBuf.String())
+	}
+	if strings.Contains(outBuf.String(), "Usage:") {
+		t.Errorf("expected no usage dump on config error, got: %q", outBuf.String())
+	}
+}
+
+func TestRunCmd_MalformedDefaultConfigReturnsBadUsage(t *testing.T) {
+	tmpHome := t.TempDir()
+	tmpWork := t.TempDir()
+	t.Chdir(tmpWork)
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Setenv("PVTR_CONFIG", "")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	origRunFn := runFn
+	defer func() { runFn = origRunFn }()
+	runFn = func(context.Context, *CLI) int {
+		t.Error("runFn should not be called when default config.yml is malformed")
+		return 0
+	}
+
+	badPath := filepath.Join(tmpWork, "config.yml")
+	if err := os.WriteFile(badPath, []byte("targets: [unclosed\n"), 0644); err != nil {
+		t.Fatalf("failed to write bad config.yml: %v", err)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&errBuf)
+	c.rootCmd.SetArgs([]string{"run"})
+
+	gotCode := c.execute()
+	if gotCode != int(command.BadUsage) {
+		t.Errorf("expected BadUsage exit code %d, got %d", int(command.BadUsage), gotCode)
+	}
+	if !strings.Contains(errBuf.String(), "config.yml") {
+		t.Errorf("expected error on stderr to include config.yml path, got: %q", errBuf.String())
+	}
+	if strings.Contains(outBuf.String(), "Usage:") {
+		t.Errorf("expected no usage dump on config error, got: %q", outBuf.String())
 	}
 }
