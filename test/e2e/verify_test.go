@@ -13,10 +13,10 @@ import (
 // templates checkout.
 
 // installStubToVerify installs a file that is not a runnable plugin under
-// local/<name> and returns the installed binary's path.
+// verifiable(name) and returns the installed binary's path.
 func installStubToVerify(t *testing.T, e *env, name string) string {
 	t.Helper()
-	stub := filepath.Join(t.TempDir(), name)
+	stub := filepath.Join(t.TempDir(), exe(name))
 	if err := os.WriteFile(stub, []byte("not a real plugin\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -25,6 +25,10 @@ func installStubToVerify(t *testing.T, e *env, name string) string {
 	}
 	return filepath.Join(e.bin, "local", exe(name))
 }
+
+// verifiable is the name install --local registers a stub under. It is the file
+// name, so it keeps the .exe extension on Windows.
+func verifiable(name string) string { return "local/" + exe(name) }
 
 // verifyStatuses runs verify --json and returns each plugin's status.
 func verifyStatuses(t *testing.T, e *env, args ...string) (result, map[string]string) {
@@ -80,8 +84,8 @@ func TestVerify_Outcomes(t *testing.T) {
 
 			r, statuses := verifyStatuses(t, e)
 
-			if statuses["local/scanner"] != tc.status {
-				t.Errorf("status = %q, want %q:\n%s", statuses["local/scanner"], tc.status, r)
+			if statuses[verifiable("scanner")] != tc.status {
+				t.Errorf("status = %q, want %q:\n%s", statuses[verifiable("scanner")], tc.status, r)
 			}
 			if passed := r.code == testPass; passed != tc.passes {
 				t.Errorf("exit %d, want pass=%t:\n%s", r.code, tc.passes, r)
@@ -100,11 +104,11 @@ func TestVerify_NamedPlugins(t *testing.T) {
 	}
 
 	r, statuses := verifyStatuses(t, e)
-	if r.code == testPass || statuses["local/scanner"] != "verified" || statuses["local/auditor"] != "missing" {
+	if r.code == testPass || statuses[verifiable("scanner")] != "verified" || statuses[verifiable("auditor")] != "missing" {
 		t.Errorf("want scanner verified, auditor missing and a failure, got %v:\n%s", statuses, r)
 	}
 
-	r, statuses = verifyStatuses(t, e, "local/scanner")
+	r, statuses = verifyStatuses(t, e, verifiable("scanner"))
 	if r.code != testPass || len(statuses) != 1 {
 		t.Errorf("naming the good plugin should check only it, got %v:\n%s", statuses, r)
 	}
@@ -124,7 +128,7 @@ func TestVerify_RequireSignedRefusesLocalPlugins(t *testing.T) {
 	r := e.run(t, []string{"PVTR_REQUIRE_SIGNED_PLUGINS=true"}, "--hub-url", unreachableHub, "verify")
 
 	if r.code == testPass || !strings.Contains(r.stdout, "refused") {
-		t.Errorf("want local/scanner refused:\n%s", r)
+		t.Errorf("want the local plugin refused:\n%s", r)
 	}
 }
 
