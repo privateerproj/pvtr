@@ -122,6 +122,8 @@ The end to end test builds pvtr, generates a plugin from the real templates, ins
 
 The hub tests in the same package run pvtr against a fake grc.store hub and registry, with no network, and check that installs it cannot back with a signed index are refused without writing anything. They run with `make test`. See [Hub tests](docs/e2e-test.md#hub-tests).
 
+The package's other tests need neither templates nor a hub, and also run with `make test`.
+
 ---
 
 ## Project Structure
