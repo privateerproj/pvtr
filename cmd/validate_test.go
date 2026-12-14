@@ -323,6 +323,38 @@ func TestValidateConfig_PluginInstallState(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_BinaryDigest(t *testing.T) {
+	recorded := func(name, version, binaryPath, digest string) manifestPlugin {
+		return manifestPlugin{Name: name, Version: version, BinaryPath: binaryPath, Coordinate: name, BinaryDigest: digest}
+	}
+	plugins := pluginsDirFrom(t, []manifestPlugin{
+		recorded("acme/ok", "1.0.0", "ok", doctorBinaryDigest()),
+		recorded("acme/changed", "1.0.0", "changed", "sha256:0000"),
+		recorded("acme/old", "1.0.0", "old/1", "sha256:0000"),
+		recorded("acme/old", "2.0.0", "old/2", doctorBinaryDigest()),
+		recorded("acme/unrecorded", "1.0.0", "unrecorded", ""),
+		{Name: "local/mine", Version: "local", BinaryPath: filepath.Join("local", "mine"), BinaryDigest: "sha256:0000"},
+	})
+	loadConfig(t, "targets:\n"+
+		"  ok:\n    plugin: acme/ok\n"+validPolicy+
+		"  changed:\n    plugin: acme/changed\n"+validPolicy+
+		"  oldlatest:\n    plugin: acme/old\n"+validPolicy+
+		"  oldpinned:\n    plugin: acme/old\n    version: v1.0.0\n"+validPolicy+
+		"  unrecorded:\n    plugin: acme/unrecorded\n"+validPolicy+
+		"  mine:\n    plugin: local/mine\n"+validPolicy, plugins)
+
+	report := validateConfig("")
+	expectFinding(t, report, severityError, "targets.changed", "acme/changed@1.0.0 binary at "+filepath.Join(plugins, "changed")+" does not match the digest recorded at install")
+	expectFinding(t, report, severityError, "targets.changed", "reinstall it with `pvtr install acme/changed@1.0.0`")
+	// Only the version pvtr run would start is checked: the latest one when
+	// unpinned, the pinned one otherwise.
+	expectFinding(t, report, severityError, "targets.oldpinned", "acme/old@1.0.0 binary")
+	expectFinding(t, report, severityError, "targets.mine", "reinstall it from its original local binary")
+	if len(report.Findings) != 3 {
+		t.Errorf("expected ok, oldlatest and unrecorded to pass and 3 findings, got:\n%s", messages(report))
+	}
+}
+
 func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 	t.Run("local plugin with missing binary", func(t *testing.T) {
 		plugins := pluginsDirFrom(t, []manifestPlugin{
