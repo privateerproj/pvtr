@@ -64,11 +64,16 @@ an unverified copy.
    has no digest recorded, pvtr prints a warning, skips this check, and
    continues.
 
-After writing the binary, `pvtr install` also installs every catalog the plugin
-declares, through the same hub and registry. Each catalog's signature is
-verified against the signer identity the hub declares for that catalog, or
-accepted from any valid keyless signer when the hub declares none. Catalogs
-have no local pin.
+`pvtr install` also installs every catalog the plugin declares, through the
+same hub and registry, **before** it writes the binary and its `plugins.json`
+entry. A catalog that fails to install therefore leaves nothing installed, and
+the install can be retried once the cause is fixed. Each catalog's signature is
+verified against the identity pinned for that catalog on a previous install or,
+on first install, against the signer identity the hub declares for it, or
+accepted from any valid keyless signer when the hub declares none. The pin is
+per `<namespace>/<id>`, in `<binaries-path>/catalogs/<namespace>/<id>/.signer`.
+A rotated catalog signer is refused until that file is deleted and the catalog
+reinstalled.
 
 The verified index digest and signer identity are recorded in
 `<binaries-path>/plugins.json`. `pvtr list` does not show them, so check that
@@ -110,7 +115,8 @@ without reaching the public internet:
    catalog-detail API (`/v1/catalogs/<namespace>/<catalog_id>`). If the
    catalog-detail API returns 404, pvtr treats the catalog as unpublished: the
    install only warns and reports success with no catalogs cached. Any other
-   error status fails the install after the plugin binary is already written.
+   error status fails the install before the plugin binary or its
+   `plugins.json` entry is written.
 
    pvtr reads from both anonymously and has no way to pass credentials, so the
    hub and the registry must allow unauthenticated reads of the mirrored
@@ -139,8 +145,8 @@ without reaching the public internet:
      only. The install succeeds and the plugin must carry its own copy.
    - **The hub lists the catalog, but the registry is missing the repository
      or tag, or the catalog fails verification:** `pvtr install` returns an
-     error, but only after it has already written the plugin binary and its
-     `plugins.json` entry.
+     error and installs neither the catalog nor the plugin binary, so fix the
+     mirror and re-run the install.
 4. **Point pvtr at the internal hub:**
 
    ```bash

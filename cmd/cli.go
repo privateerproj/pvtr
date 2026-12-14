@@ -4,11 +4,15 @@
 package cmd
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 
@@ -27,9 +31,10 @@ type CLI struct {
 	buildGitCommitHash string
 	buildTime          string
 
-	logger  hclog.Logger
-	writer  *tabwriter.Writer
-	rootCmd *cobra.Command
+	logger    hclog.Logger
+	writer    *tabwriter.Writer
+	rootCmd   *cobra.Command
+	configErr error
 }
 
 // NewCLI creates a CLI instance with the given build metadata
@@ -52,6 +57,11 @@ It runs plugins against your targets and writes the results to files.
 Get started:
   pvtr list --installable   see which plugins you can install
   pvtr install <plugin>     install one, e.g. openssf/github-repo
+  pvtr verify               check installed plugin digests
+  pvtr outdated             see which installed plugins have updates
+  pvtr uninstall <plugin>   remove an installed plugin
+  pvtr doctor               check that pvtr is set up to install and run plugins
+  pvtr info <plugin>        show a plugin's grc.store releases and signer
   pvtr init                 write a starter config.yml
   pvtr config validate      check the config for problems
   pvtr run -c config.yml    run the plugins listed in your config`,
@@ -59,6 +69,10 @@ Get started:
 		SilenceErrors:    true,
 		SilenceUsage:     true,
 	}
+	// Conventional `pvtr --version`; the version subcommand keeps the detailed
+	// output. Cobra handles the flag before PersistentPreRun, so it works even
+	// when no config can be loaded.
+	c.rootCmd.Version = version
 	c.rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return newBadUsageError(err)
 	})
@@ -73,10 +87,15 @@ Get started:
 	c.addInitCmd()
 	c.addVersionCmd()
 	c.addListCmd()
+	c.addSearchCmd()
 	c.addConfigCmd()
 	c.addCompareCmd()
 	c.addGenPluginCmd()
 	c.addInstallCmd()
+	c.addUninstallCmd()
+	c.addVerifyCmd()
+	c.addOutdatedCmd()
+	c.addInfoCmd()
 	c.addPublishCmd()
 	c.addLoginCmds()
 	c.addBenchmarkCmd()
@@ -88,7 +107,19 @@ Get started:
 	return c
 }
 
-// Execute runs the root command and exits with the resulting status code.
+// signalContext returns a context cancelled on SIGINT/SIGTERM and restores
+// default OS signal handling on the first signal so a second signal terminates
+// the process immediately.
+func signalContext() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	stopAfter := context.AfterFunc(ctx, stop)
+	return ctx, func() {
+		stopAfter()
+		stop()
+	}
+}
+
+// Execute runs the root command with a signal-cancelled context and exits with the resulting status code.
 // This is called by main.main().
 func (c *CLI) Execute() {
 	if code := c.execute(); code != 0 {
@@ -97,7 +128,30 @@ func (c *CLI) Execute() {
 }
 
 func (c *CLI) execute() int {
-	executedCmd, err := c.rootCmd.ExecuteC()
+	return c.executeWithArgs(os.Args[1:])
+}
+
+func (c *CLI) shouldUseSignalContext(args []string) bool {
+	// Skip NotifyContext for `benchmark` until the SDK threads ctx through it;
+	// otherwise the first Ctrl-C cancels a context benchmark never reads.
+	resolved, _, err := c.rootCmd.Find(args)
+	return err != nil || resolved == nil || resolved.Name() != "benchmark"
+}
+
+func (c *CLI) executeWithArgs(args []string) int {
+	if !c.shouldUseSignalContext(args) {
+		return c.executeWithContext(context.Background())
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	return c.executeWithContext(ctx)
+}
+
+func (c *CLI) executeWithContext(ctx context.Context) int {
+	executedCmd, err := c.rootCmd.ExecuteContextC(ctx)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return int(command.Aborted)
+	}
 	if err == nil {
 		return int(command.TestPass)
 	}
@@ -114,7 +168,7 @@ func (c *CLI) execute() int {
 	case errors.As(err, &exitErr):
 		code = exitErr.ExitCode()
 		silent = exitErr.isSilent()
-		printUsage = code == int(command.BadUsage) && !silent
+		printUsage = code == int(command.BadUsage) && !silent && !exitErr.hideUsage
 	case errors.As(err, &sdkExitErr):
 		code = harness.ExitCode(err)
 		printUsage = code == int(command.BadUsage) && (executedCmd == nil || !executedCmd.SilenceUsage)
@@ -205,28 +259,77 @@ func isRootLookupError(executedCmd, rootCmd *cobra.Command) bool {
 
 // setupCloseHandler creates a signal listener on a new goroutine which will notify
 // the program if it receives an interrupt from the OS (SIGINT or SIGTERM).
+// It returns a cleanup function that stops signal notifications and terminates
+// the listener goroutine.
 // Shared across subcommands that perform long-running or interruptible work.
-func (c *CLI) setupCloseHandler() {
+func (c *CLI) setupCloseHandler() func() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
 	go func() {
-		<-ch
-		c.logger.Error("Execution was aborted by user")
-		os.Exit(int(command.Aborted))
+		select {
+		case <-ch:
+			c.logger.Error("Execution was aborted by user")
+			os.Exit(int(command.Aborted))
+		case <-done:
+		}
 	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			signal.Stop(ch)
+			close(done)
+		})
+	}
 }
 
 // persistentPreRun initializes the logger and writer for use by all commands.
 func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
-	cfg := config.NewConfig(nil)
-	c.logger = cfg.Logger
+	command.ReadConfig()
+	c.configErr = checkConfigRead()
+
+	if cmd != nil && cmd.Name() == "run" {
+		cfg := config.NewConfig(nil)
+		c.logger = cfg.Logger
+	} else {
+		loglevel := viper.GetString("loglevel")
+		if loglevel == "" {
+			loglevel = "Error"
+		}
+		c.logger = hclog.New(&hclog.LoggerOptions{
+			Level:  hclog.LevelFromString(loglevel),
+			Output: os.Stderr,
+		})
+		log.SetOutput(c.logger.StandardWriter(&hclog.StandardLoggerOptions{
+			InferLevels:              false,
+			InferLevelsWithTimestamp: false,
+		}))
+	}
 
 	if cmd != nil {
 		c.writer = tabwriter.NewWriter(cmd.OutOrStdout(), 1, 1, 1, ' ', 0)
 	} else if c.writer == nil {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
 	}
-	command.ReadConfig()
+}
+
+// checkConfigRead checks Viper's active config source after command.ReadConfig()
+// because the SDK logs and swallows read/parse errors. Missing default config
+// files (when --config is omitted) are ignored; explicit --config errors and
+// parse errors are returned so `run` can fail fast with BadUsage.
+func checkConfigRead() error {
+	if err := viper.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) && viper.GetString("config") == "" {
+			return nil
+		}
+		if cfgFile := viper.ConfigFileUsed(); cfgFile != "" && !strings.Contains(err.Error(), cfgFile) {
+			return fmt.Errorf("%s: %w", cfgFile, err)
+		}
+		return err
+	}
+	return nil
 }
 
 // defaultBinariesPath returns the default path where plugins are installed.

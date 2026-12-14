@@ -3,8 +3,11 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -194,6 +197,328 @@ func TestSDKMirror_VarEnvOverrides(t *testing.T) {
 
 			if validateApplies != sdkApplies {
 				t.Errorf("%s with %s: validate counts it as an override = %v, the SDK applies it = %v", c.env, c.key, validateApplies, sdkApplies)
+			}
+		})
+	}
+}
+
+// lookupManifestPlugin and missingBinaryHint mirror the SDK's manifest entry
+// selection (getBinary via FindVersion / Latest) and reinstallHint's
+// Coordinate classification (grc.store coord@version vs empty-Coordinate
+// non-grc.store), while formatting pvtr-specific recovery guidance.
+func TestSDKMirror_MissingBinaryHint(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []manifestPlugin
+		missing []string
+		plugin  string
+		version string // config version pin (may carry leading "v")
+	}{
+		{
+			name:    "local plugin",
+			entries: []manifestPlugin{{Name: "local/myplugin", Version: "local", BinaryPath: filepath.Join("local", "myplugin")}},
+			missing: []string{filepath.Join("local", "myplugin")},
+			plugin:  "local/myplugin",
+		},
+		{
+			name:    "registry plugin",
+			entries: []manifestPlugin{{Name: "acme/gone", Version: "1.0.0", BinaryPath: "gone", Coordinate: "acme/gone"}},
+			missing: []string{"gone"},
+			plugin:  "acme/gone",
+		},
+		{
+			name: "registry plugin with Name differing from Coordinate",
+			entries: []manifestPlugin{{
+				Name:       "ossf/pvtr-github-repo-scanner",
+				Version:    "0.2.0",
+				BinaryPath: "scanner",
+				Coordinate: "openssf/github-repo",
+			}},
+			missing: []string{"scanner"},
+			plugin:  "ossf/pvtr-github-repo-scanner",
+		},
+		{
+			name:    "legacy empty-coordinate entry",
+			entries: []manifestPlugin{{Name: "acme/legacy", Version: "0.9.0", BinaryPath: "legacy"}},
+			missing: []string{"legacy"},
+			plugin:  "acme/legacy",
+		},
+		{
+			name: "pinned version in multi-version manifest",
+			entries: []manifestPlugin{
+				{Name: "acme/a", Version: "1.0.0", BinaryPath: "a/1/a", Coordinate: "acme/a"},
+				{Name: "acme/a", Version: "2.0.0", BinaryPath: "a/2/a", Coordinate: "acme/a"},
+			},
+			missing: []string{"a/1/a"},
+			plugin:  "acme/a",
+			version: "v1.0.0",
+		},
+		{
+			name: "unpinned multi-version manifest resolves latest",
+			entries: []manifestPlugin{
+				{Name: "acme/a", Version: "1.0.0", BinaryPath: "a/1/a", Coordinate: "acme/a-old"},
+				{Name: "acme/a", Version: "2.0.0", BinaryPath: "a/2/a", Coordinate: "acme/a"},
+			},
+			missing: []string{"a/2/a"},
+			plugin:  "acme/a",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := pluginsDirFrom(t, tc.entries, tc.missing...)
+			cfg := "targets:\n  one:\n    plugin: " + tc.plugin + "\n"
+			if tc.version != "" {
+				cfg += "    version: " + tc.version + "\n"
+			}
+			loadConfig(t, cfg+validPolicy, dir)
+
+			normVersion := config.GetServiceVersion("one")
+			pkg := harness.NewPluginPkg(tc.plugin, normVersion, "one")
+			if !pkg.Installed {
+				t.Fatalf("expected NewPluginPkg to resolve manifest entry, got error: %v", pkg.Error)
+			}
+
+			query := tc.plugin
+			if normVersion != "" {
+				query += "@" + normVersion
+			}
+			var out bytes.Buffer
+			verifyErr := command.VerifyInstalledPlugins(&out, command.VerifyOptions{Plugins: []string{query}, JSON: true})
+			if !errors.Is(verifyErr, command.ErrVerifyFailed) {
+				t.Fatalf("expected VerifyInstalledPlugins error wrapping ErrVerifyFailed, got %v", verifyErr)
+			}
+			var results []command.VerifyResult
+			if err := json.Unmarshal(out.Bytes(), &results); err != nil || len(results) == 0 {
+				t.Fatalf("unexpected VerifyInstalledPlugins output (%v): %s", err, out.String())
+			}
+			if tc.version != "" && len(results) != 1 {
+				t.Fatalf("expected 1 VerifyResult for pinned query %q, got %d: %s", query, len(results), out.String())
+			}
+
+			var sdkResult command.VerifyResult
+			foundSDKResult := false
+			for _, r := range results {
+				if filepath.Clean(r.BinaryPath) == filepath.Clean(pkg.Path) {
+					sdkResult = r
+					foundSDKResult = true
+					break
+				}
+			}
+			if !foundSDKResult {
+				t.Fatalf("no VerifyResult matched NewPluginPkg path %q in %s", pkg.Path, out.String())
+			}
+			if sdkResult.Status != command.VerifyStatusMissing {
+				t.Errorf("VerifyResult.Status = %q, want %q (message: %q)", sdkResult.Status, command.VerifyStatusMissing, sdkResult.Message)
+			}
+
+			entry, ok, err := lookupManifestPlugin(dir, tc.plugin, normVersion, pkg.Path)
+			if err != nil || !ok {
+				t.Fatalf("lookupManifestPlugin failed: ok=%v err=%v", ok, err)
+			}
+			if entry.Name != sdkResult.Name || entry.Version != sdkResult.Version {
+				t.Errorf("lookupManifestPlugin resolved %s@%s, SDK resolved %s@%s", entry.Name, entry.Version, sdkResult.Name, sdkResult.Version)
+			}
+			if gotPath := filepath.Clean(filepath.Join(dir, entry.BinaryPath)); gotPath != filepath.Clean(pkg.Path) {
+				t.Errorf("lookupManifestPlugin resolved %q, SDK NewPluginPkg resolved %q", gotPath, pkg.Path)
+			}
+			sdkMsg := sdkResult.Message
+
+			report := validateConfig("")
+			valMsg := messages(report)
+
+			if _, after, hasStoreHint := strings.Cut(sdkMsg, "pvtr install "); hasStoreHint {
+				sdkTarget, _, _ := strings.Cut(strings.TrimSuffix(after, "`"), "`")
+				if !strings.Contains(valMsg, "pvtr install "+sdkTarget) {
+					t.Errorf("SDK suggests %q, but validate did not include %q:\n%s", sdkMsg, "pvtr install "+sdkTarget, valMsg)
+				}
+			} else if strings.Contains(sdkMsg, "original local binary") {
+				if strings.Contains(valMsg, "pvtr install "+tc.plugin) {
+					t.Errorf("SDK avoids registry install (%q), but validate suggested pvtr install %s:\n%s", sdkMsg, tc.plugin, valMsg)
+				}
+			} else {
+				t.Fatalf("unexpected SDK verify message: %q", sdkMsg)
+			}
+		})
+	}
+}
+
+// validate only appends an install hint when NewPluginPkg fails because the
+// plugin is absent from plugins.json — not when verification fails, the
+// manifest cannot be read, or require-signed-plugins blocks local installation.
+func TestSDKMirror_NotInstalledClassification(t *testing.T) {
+	cases := []struct {
+		name                      string
+		setup                     func(t *testing.T) string
+		plugin                    string
+		version                   string
+		requireSigned             bool
+		verifyLocalInstallRefused bool
+		wantVerification          bool
+		wantManifestErr           bool
+		wantHint                  bool
+	}{
+		{
+			name:     "absent registry plugin",
+			setup:    func(t *testing.T) string { return t.TempDir() },
+			plugin:   "acme/absent",
+			wantHint: true,
+		},
+		{
+			name: "absent pinned version when another version is installed",
+			setup: func(t *testing.T) string {
+				return pluginsDirFrom(t, []manifestPlugin{
+					{Name: "acme/a", Version: "1.0.0", BinaryPath: "a", Coordinate: "acme/a"},
+				})
+			},
+			plugin:   "acme/a",
+			version:  "v2.0.0",
+			wantHint: true,
+		},
+		{
+			name:     "absent local plugin",
+			setup:    func(t *testing.T) string { return t.TempDir() },
+			plugin:   "local/missing",
+			wantHint: true,
+		},
+		{
+			name:                      "absent local plugin under require-signed-plugins",
+			setup:                     func(t *testing.T) string { return t.TempDir() },
+			plugin:                    "local/missing",
+			requireSigned:             true,
+			verifyLocalInstallRefused: true,
+			wantHint:                  false,
+		},
+		{
+			name: "refused unsigned local plugin under require-signed-plugins",
+			setup: func(t *testing.T) string {
+				return pluginsDirFrom(t, []manifestPlugin{
+					{Name: "local/mine", Version: "local", BinaryPath: filepath.Join("local", "mine")},
+				})
+			},
+			plugin:           "local/mine",
+			requireSigned:    true,
+			wantVerification: true,
+			wantHint:         false,
+		},
+		{
+			name: "refused unrecorded binaryDigest under require-signed-plugins",
+			setup: func(t *testing.T) string {
+				return pluginsDirFrom(t, []manifestPlugin{{
+					Name:           "acme/old",
+					Version:        "1.0.0",
+					BinaryPath:     "old",
+					Coordinate:     "acme/old",
+					IndexDigest:    "sha256:index",
+					SignerIdentity: "keyless:test",
+				}})
+			},
+			plugin:           "acme/old",
+			requireSigned:    true,
+			wantVerification: true,
+			wantHint:         false,
+		},
+		{
+			name: "refused pinned version under require-signed-plugins",
+			setup: func(t *testing.T) string {
+				return pluginsDirFrom(t, []manifestPlugin{
+					{
+						Name:           "acme/a",
+						Version:        "1.0.0",
+						BinaryPath:     "a/1/a",
+						Coordinate:     "acme/a",
+						IndexDigest:    "sha256:index",
+						SignerIdentity: "keyless:test",
+						BinaryDigest:   "sha256:binary",
+					},
+					{
+						Name:           "acme/a",
+						Version:        "2.0.0",
+						BinaryPath:     "a/2/a",
+						Coordinate:     "acme/a",
+						IndexDigest:    "sha256:index",
+						SignerIdentity: "keyless:test",
+					},
+				})
+			},
+			plugin:           "acme/a",
+			version:          "v2.0.0",
+			requireSigned:    true,
+			wantVerification: true,
+			wantHint:         false,
+		},
+		{
+			name: "corrupt plugins.json",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				writeManifest(t, dir, "{not json")
+				return dir
+			},
+			plugin:           "acme/absent",
+			wantVerification: false,
+			wantManifestErr:  true,
+			wantHint:         false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := tc.setup(t)
+			cfg := ""
+			if tc.requireSigned {
+				cfg += "require-signed-plugins: true\n"
+			}
+			cfg += "targets:\n  one:\n    plugin: " + tc.plugin + "\n"
+			if tc.version != "" {
+				cfg += "    version: " + tc.version + "\n"
+			}
+			loadConfig(t, cfg+validPolicy, dir)
+
+			normVersion := config.GetServiceVersion("one")
+			pkg := harness.NewPluginPkg(tc.plugin, normVersion, "one")
+			if pkg.Installed {
+				t.Fatal("expected NewPluginPkg to report Installed=false")
+			}
+			if got := errors.Is(pkg.Error, command.ErrPluginVerification); got != tc.wantVerification {
+				t.Errorf("errors.Is(pkg.Error, ErrPluginVerification) = %v, want %v (err=%v)", got, tc.wantVerification, pkg.Error)
+			}
+			_, manifestErr := loadManifestPlugins(dir)
+			if got := manifestErr != nil; got != tc.wantManifestErr {
+				t.Errorf("manifest load error = %v, wantErr=%v (SDK err=%v)", manifestErr, tc.wantManifestErr, pkg.Error)
+			}
+
+			valMsg := messages(validateConfig(""))
+			hasInstallHint := strings.Contains(valMsg, "; install it with:")
+			if hasInstallHint != tc.wantHint {
+				t.Errorf("wantHint=%v (SDK err=%v, isVerification=%v), got:\n%s",
+					tc.wantHint, pkg.Error, errors.Is(pkg.Error, command.ErrPluginVerification), valMsg)
+			}
+			if tc.verifyLocalInstallRefused {
+				if !config.RequireSignedPlugins() {
+					t.Fatal("expected config.RequireSignedPlugins() = true")
+				}
+				localBin := filepath.Join(t.TempDir(), "missing")
+				if err := os.WriteFile(localBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+					t.Fatalf("write local binary: %v", err)
+				}
+				installCmd := harness.GetInstallCmd(func() harness.Writer {
+					return tabwriter.NewWriter(&bytes.Buffer{}, 0, 0, 1, ' ', 0)
+				})
+				installCmd.SetArgs([]string{"--local", localBin})
+				installCmd.SetOut(&bytes.Buffer{})
+				installCmd.SetErr(&bytes.Buffer{})
+				err := installCmd.ExecuteContext(context.Background())
+				if err == nil {
+					t.Fatal("expected SDK install --local to fail when require-signed-plugins is enabled")
+				}
+				for _, want := range []string{"refusing to install a local plugin binary", "require-signed-plugins is enabled"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("SDK install --local error %q does not contain %q", err.Error(), want)
+					}
+				}
+				if strings.Contains(valMsg, "--local") || strings.Contains(valMsg, "the file must be named") {
+					t.Errorf("validate must not suggest --local when SDK refuses local install:\n%s", valMsg)
+				}
 			}
 		})
 	}
