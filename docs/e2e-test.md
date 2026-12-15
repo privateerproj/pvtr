@@ -143,6 +143,17 @@ builds from the unpinned templates are not saved to the cache other jobs on
 template change that breaks pvtr shows up here, as the scanner integration test
 does for the published scanner plugin. The job fails if the test was skipped.
 
+## Uninstall tests
+
+`test/e2e/uninstall_test.go` installs stub files with `install --local`, so it
+needs no templates, hub or network. It checks that `uninstall`:
+
+* Removes only the named plugin's binary and `plugins.json` entry.
+* Changes nothing with `--dry-run`.
+* Refuses a plugin or version that is not installed, a local plugin named
+  without `local/`, and an empty version, leaving the directory as it was.
+* Still removes a plugin whose binary is already gone.
+
 ## Hub tests
 
 The hub tests (`test/e2e/hub_*_test.go` and `test/e2e/search_test.go`) run
@@ -202,5 +213,24 @@ writes nothing. `run --autoinstall` stops in its preflight, before any plugin
 runs and without writing results, when a configured plugin is missing from the
 hub or is not signed.
 
-The tests check that pvtr fails, not which exit code it uses, and match the
-part of each error that names the cause.
+`outdated` and `info` run against a `plugins.json` the test writes, since no
+install from the fake hub can succeed. Their exit codes are part of what each
+command documents, so these tests check them:
+
+| Command | Case | Exit code |
+| --- | --- | --- |
+| `outdated` | An update is available, the plugin is up to date, or the hub does not have it | 0 |
+| `outdated --exit-code` | An update is available | 1 |
+| `outdated --exit-code` | The plugin is up to date | 0 |
+| `outdated` | The hub cannot be reached | 3 |
+| `outdated` | The named plugin is not installed | 4 |
+| `info` | The plugin is published | 0 |
+| `info` | The plugin is not published | 1 |
+| `info` | The hub cannot be reached | 3 |
+| `info` | The argument names a version, or is not a valid coordinate | 4 |
+
+`outdated` also leaves the plugin directory as it was, and `info` says whether
+the pinned signer matches the one the hub declares.
+
+For everything else above, the tests check that pvtr fails, not which exit code
+it uses. All of them match the part of each error that names the cause.
