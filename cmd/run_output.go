@@ -15,14 +15,16 @@ import (
 )
 
 // checkWriteDirectory checks the SDK's output destinations without creating
-// files. Findings above a target's own directory are reported once.
-func checkWriteDirectory(report *validationReport, key string, targets []string) {
-	if len(targets) == 0 || (viper.IsSet("write") && !viper.GetBool("write")) {
-		return
+// files. Findings above a target's own directory are reported once. A skipped
+// access probe means a directory needs to allow file creation but the host
+// cannot check that without writing.
+func checkWriteDirectory(report *validationReport, key string, targets []string) (checked, accessProbeSkipped bool) {
+	if len(targets) == 0 || !runWritesEnabled() {
+		return false, false
 	}
 	format := strings.ToLower(strings.TrimSpace(viper.GetString("output")))
 	if format != "" && !slices.Contains(validOutputTypes, format) {
-		return // let the configuration check explain the unsupported format
+		return false, false // the configuration check explains the unsupported format
 	}
 	if format == "" || format == "gemara" {
 		format = "yaml"
@@ -38,7 +40,8 @@ func checkWriteDirectory(report *validationReport, key string, targets []string)
 				continue
 			}
 		}
-		atFault, _, problem := inspectWriteDirectory(targetDir)
+		atFault, notChecked, problem := inspectWriteDirectory(targetDir)
+		accessProbeSkipped = accessProbeSkipped || notChecked
 		if problem == nil {
 			continue
 		}
@@ -60,6 +63,11 @@ func checkWriteDirectory(report *validationReport, key string, targets []string)
 			reportedShared = true
 		}
 	}
+	return true, accessProbeSkipped
+}
+
+func runWritesEnabled() bool {
+	return !viper.IsSet("write") || viper.GetBool("write")
 }
 
 // checkExistingRunOutputs returns whether a missing output needs to be created.
@@ -106,7 +114,7 @@ func checkRunOutputFileAccess(path string) error {
 	return f.Close()
 }
 
-func preflightRunOutputs() error {
+func selectedRunOutputTargets() []string {
 	selected := config.TargetName()
 	services := config.GetServices()
 	names := make([]string, 0, len(services))
@@ -116,8 +124,12 @@ func preflightRunOutputs() error {
 		}
 	}
 	sort.Strings(names)
+	return names
+}
+
+func preflightRunOutputs() error {
 	var report validationReport
-	checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), names)
+	checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), selectedRunOutputTargets())
 	if len(report.Findings) == 0 {
 		return nil
 	}
