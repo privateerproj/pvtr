@@ -55,6 +55,11 @@ const (
 //     install.Local's "local/" + validNameSegmentRegex naming (exact lowercase;
 //     the SDK does not export validNameSegmentRegex).
 //
+// The keys a target and a policy may hold come from the config schema
+// (targetSchema and policySchema in schema.go), so validate's unknown key
+// warnings and the schema agree; schema_test.go checks the schema's keys
+// against what the SDK reads.
+//
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
 var (
@@ -127,11 +132,12 @@ cannot be parsed, no targets, a target without a plugin, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
 integer, or a value still left as a <placeholder>. Warnings are worth fixing
-but do not stop a run, such as the legacy services key, an unknown loglevel, or
-a missing plugin that autoinstall will install. With autoinstall on, a missing
-plugin is still an error when the installer would refuse it before reaching
-grc.store: a coordinate it does not accept (a bare name, or the reserved
-local/ and catalogs/ namespaces), or a plugins.json it cannot read.
+but do not stop a run, such as the legacy services key, an unknown loglevel, a
+key in a target or policy that pvtr does not read (with the known key it looks
+like), or a missing plugin that autoinstall will install. With autoinstall on,
+a missing plugin is still an error when the installer would refuse it before
+reaching grc.store: a coordinate it does not accept (a bare name, or the
+reserved local/ and catalogs/ namespaces), or a plugins.json it cannot read.
 
 The config is read the same way as for pvtr run: --config, else ./config.yml,
 else ~/.privateer/config.yml, with PVTR_* environment variables applied on
@@ -158,6 +164,7 @@ set, every target is checked. Exits with status 1 when there are errors.`,
 	}
 	validateCmd.Flags().String("target", "", "Only check this target (and the config as a whole)")
 
+	configCmd.AddCommand(c.newConfigSchemaCmd())
 	configCmd.AddCommand(validateCmd)
 	c.rootCmd.AddCommand(configCmd)
 }
@@ -326,6 +333,8 @@ func checkTarget(report *validationReport, key, name string, reportedPolicy map[
 		checkPluginInstalled(report, scope, plugin, version, name)
 	}
 
+	checkUnknownKeys(report, scope, viper.Get(scope), schemaKeys(targetSchema()))
+	checkUnknownKeys(report, scope+".policy", viper.Get(scope+".policy"), schemaKeys(policySchema()))
 	checkPolicy(report, scope, key, name, reportedPolicy)
 	checkLogLevel(report, scope+".loglevel")
 	for _, field := range []string{"version", "policy"} {
@@ -593,6 +602,77 @@ func autoinstallBlocker(plugin string) error {
 		return fmt.Errorf("cannot read %s in %s: %w", pluginManifestFile, config.GetBinariesPath(), err)
 	}
 	return harness.ValidateCoordinate(plugin)
+}
+
+// checkUnknownKeys warns about each key of a target or policy that pvtr does
+// not read, which the run ignores, and suggests the known key it is closest
+// to. The known keys are the ones the config schema allows there, so
+// validate and the schema agree on them.
+func checkUnknownKeys(report *validationReport, scope string, value any, known []string) {
+	m, ok := value.(map[string]any)
+	if !ok {
+		return
+	}
+	var unknown []string
+	for k := range m {
+		if !slices.Contains(known, k) {
+			unknown = append(unknown, k)
+		}
+	}
+	sort.Strings(unknown)
+	for _, k := range unknown {
+		if suggestion := closestKey(k, known); suggestion != "" {
+			report.add(severityWarning, scope+"."+k, "pvtr does not read %q here, so it is ignored; did you mean %q?", k, suggestion)
+			continue
+		}
+		report.add(severityWarning, scope+"."+k, "pvtr does not read %q here, so it is ignored; use one of: %s", k, strings.Join(known, ", "))
+	}
+}
+
+// schemaKeys returns the property names of an object schema, sorted.
+func schemaKeys(schema map[string]any) []string {
+	props, _ := schema["properties"].(map[string]any)
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// closestKey returns the known key within two edits of key, the closest
+// first, or "" when none is that close. Viper lowercases keys, so case does
+// not count.
+func closestKey(key string, known []string) string {
+	best, bestDist := "", 3
+	for _, k := range known {
+		if d := editDistance(strings.ToLower(key), k); d < bestDist {
+			best, bestDist = k, d
+		}
+	}
+	return best
+}
+
+// editDistance is the Levenshtein distance between a and b.
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur := make([]int, len(rb)+1)
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(rb)]
 }
 
 // checkPolicy follows the SDK's per-field target fallback. A top-level

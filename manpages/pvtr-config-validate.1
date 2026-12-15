@@ -19,11 +19,12 @@ cannot be parsed, no targets, a target without a plugin, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
 integer, or a value still left as a <placeholder>\&. Warnings are worth fixing
-but do not stop a run, such as the legacy services key, an unknown loglevel, or
-a missing plugin that autoinstall will install. With autoinstall on, a missing
-plugin is still an error when the installer would refuse it before reaching
-grc.store: a coordinate it does not accept (a bare name, or the reserved
-local/ and catalogs/ namespaces), or a plugins.json it cannot read.
+but do not stop a run, such as the legacy services key, an unknown loglevel, a
+key in a target or policy that pvtr does not read (with the known key it looks
+like), or a missing plugin that autoinstall will install. With autoinstall on,
+a missing plugin is still an error when the installer would refuse it before
+reaching grc.store: a coordinate it does not accept (a bare name, or the
+reserved local/ and catalogs/ namespaces), or a plugins.json it cannot read.
 
 .PP
 The config is read the same way as for pvtr run: --config, else ./config.yml,
