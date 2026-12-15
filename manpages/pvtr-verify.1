@@ -1,0 +1,66 @@
+.nh
+.TH "PVTR-VERIFY" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-verify - Check installed plugin binaries against the digests recorded at install.
+
+
+.SH SYNOPSIS
+\fBpvtr verify [<plugin>[@<version>]\&...] [flags]\fP
+
+
+.SH DESCRIPTION
+Check every installed plugin (or only the ones named) with the check pvtr run makes just before it starts one: the binary must be on disk and match the sha256 digest recorded in plugins.json at install. With require-signed-plugins on, unsigned installs and installs without a recorded digest are refused as well. verify also requires each binary to be inside binaries-path, symlinks included, which pvtr run does not check. Nothing is run or changed.
+
+.PP
+Use it as a CI step before pvtr run to fail early on a modified or missing plugin. It exits non-zero when any plugin is modified, missing, refused or cannot be checked. A plugin installed by an older pvtr has no recorded digest; it is reported as unrecorded and does not fail the check unless require-signed-plugins is on.
+
+.PP
+The digests are read from plugins.json next to the binaries, so this catches accidental or out-of-band changes to a binary, not someone who can also rewrite plugins.json. Keep binaries-path writable only by the user running pvtr.
+
+
+.SH OPTIONS
+\fB--json\fP[=false]
+	Print the results as JSON
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH EXAMPLE
+.EX
+  pvtr verify
+  pvtr verify openssf/github-repo
+  pvtr verify openssf/github-repo@0.33.2 --json
+  pvtr verify --require-signed-plugins
+.EE
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

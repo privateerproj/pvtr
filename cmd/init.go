@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,10 +106,19 @@ by hand; see the plugin's README.`,
 				// The config is already written; informational notes are best-effort.
 				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, pluralTargets(len(targets)), targetNames(targets))
 			}
-			if fromExample {
-				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install %s\n", initExamplePlugin, initExamplePlugin)
+			binariesPath := config.GetBinariesPath()
+			flag := cmd.InheritedFlags().Lookup("binaries-path")
+			if (flag == nil || !flag.Changed) && filepath.Clean(binariesPath) == filepath.Clean(defaultBinariesPath()) {
+				binariesPath = ""
 			}
-			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0)
+			binariesFlag := ""
+			if binariesPath != "" {
+				binariesFlag = " --binaries-path " + shellQuote(binariesPath)
+			}
+			if fromExample {
+				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install%s %s\n", initExamplePlugin, binariesFlag, initExamplePlugin)
+			}
+			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, binariesPath)
 			return nil
 		},
 	}
@@ -130,8 +140,10 @@ by hand; see the plugin's README.`,
 //
 // A requested plugin must be a coordinate the installer accepts, the same
 // rule config validate applies to a plugin autoinstall would install, unless
-// it names a plugin that is already installed, such as a local/ one. The
-// manifest is read only for a plugin that fails that rule.
+// it names a plugin that is already installed, such as a local/ one. Such a
+// plugin may only be pinned to a version it is installed at, since pvtr run
+// cannot install another. The manifest is read only for a plugin that fails
+// that rule.
 func initPluginRefs(requested []string, binariesPath string) (refs []string, fromExample bool, err error) {
 	if len(requested) > 0 {
 		for _, r := range requested {
@@ -140,8 +152,16 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
 			}
-			if err := harness.ValidateCoordinate(plugin); err != nil && !pluginInstalled(binariesPath, plugin) {
-				return nil, false, fmt.Errorf("invalid --plugin value %q: %w", r, err)
+			if err := harness.ValidateCoordinate(plugin); err != nil {
+				// The installer refuses this name, so it is usable only as
+				// already installed, and only at an installed version.
+				versions := installedVersions(binariesPath, plugin)
+				if len(versions) == 0 {
+					return nil, false, fmt.Errorf("invalid --plugin value %q: %w", r, err)
+				}
+				if pinned && !slices.Contains(versions, runVersion(version)) {
+					return nil, false, fmt.Errorf("invalid --plugin value %q: %s is installed at version %s, not %s; drop @%s", r, plugin, strings.Join(versions, ", "), version, version)
+				}
 			}
 			refs = append(refs, r)
 		}
@@ -165,19 +185,30 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 	return refs, false, nil
 }
 
-// pluginInstalled reports whether the manifest in binariesPath records a
-// plugin named name. An unreadable manifest counts as not installed.
-func pluginInstalled(binariesPath, name string) bool {
+// installedVersions returns the versions the manifest in binariesPath records
+// for a plugin named name. An unreadable manifest counts as not installed.
+func installedVersions(binariesPath, name string) []string {
 	installed, err := loadManifestPlugins(binariesPath)
 	if err != nil {
-		return false
+		return nil
 	}
+	var versions []string
 	for _, p := range installed {
 		if p.Name == name {
-			return true
+			versions = append(versions, p.Version)
 		}
 	}
-	return false
+	return versions
+}
+
+// runVersion is the version pvtr run looks a pin up by: one leading "v"
+// before a digit is dropped, as config.GetServiceVersion does in the SDK
+// ("v1.4.0" -> "1.4.0"; "local" and "vnext" stay as they are).
+func runVersion(version string) string {
+	if len(version) >= 2 && version[0] == 'v' && version[1] >= '0' && version[1] <= '9' {
+		return version[1:]
+	}
+	return version
 }
 
 // dedupe drops repeated values, keeping the first occurrence of each.
@@ -351,7 +382,12 @@ func writeInitConfig(path string, data []byte, force bool) error {
 
 // printInitNextSteps tells the user what to fill in before running, and how
 // to check and run the config.
-func printInitNextSteps(w io.Writer, path string, placeholders bool) {
+func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPath string) {
+	binariesFlag := ""
+	if binariesPath != "" {
+		binariesFlag = " --binaries-path " + shellQuote(binariesPath)
+	}
+
 	configFlag := ""
 	if path != initStdoutPath {
 		shadow := shadowingConfig()
@@ -367,8 +403,9 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool) {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
 	}
 	_, _ = fmt.Fprintln(w, "  - Add the vars each plugin needs; see its README.")
-	_, _ = fmt.Fprintf(w, "  - Check it: pvtr config validate%s\n", configFlag)
-	_, _ = fmt.Fprintf(w, "  - Run: pvtr run%s\n", configFlag)
+	commandArgs := binariesFlag + configFlag
+	_, _ = fmt.Fprintf(w, "  - Check it: pvtr config validate%s\n", commandArgs)
+	_, _ = fmt.Fprintf(w, "  - Run: pvtr run%s\n", commandArgs)
 }
 
 // shadowingConfig returns the config file in the current directory that pvtr

@@ -1,0 +1,67 @@
+.nh
+.TH "PVTR-UNINSTALL" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-uninstall - Remove an installed plugin.
+
+
+.SH SYNOPSIS
+\fBpvtr uninstall <namespace>/<plugin_id>[@<version>] [flags]\fP
+
+
+.SH DESCRIPTION
+Remove an installed plugin: its entry in plugins.json and its binary, plus any directories that leaves empty. Name the plugin as \fBpvtr list\fR shows it (the grc.store coordinate, or local/<binary> for a --local install). Add @<version> to remove one version; a plugin with several versions installed needs @<version> or --all. Cached control catalogs are kept, since other plugins may use them.
+
+.PP
+Removing the last installed version also removes the signer identity pinned at first install, so the next install trusts the identity grc.store reports. That is how to accept a publisher's new signing identity.
+
+
+.SH OPTIONS
+\fB--all\fP[=false]
+	Remove every installed version when no @<version> is given
+
+.PP
+\fB--dry-run\fP[=false]
+	Show what would be removed without removing anything
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH EXAMPLE
+.EX
+  pvtr uninstall openssf/github-repo
+  pvtr uninstall openssf/github-repo@0.2.0
+  pvtr uninstall openssf/github-repo --all --dry-run
+  pvtr uninstall local/my-plugin
+.EE
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

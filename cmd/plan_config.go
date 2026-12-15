@@ -86,8 +86,10 @@ func configPlanForTarget(key, name string) plancompare.TargetPlan {
 	}
 	// Reuse config validate's local checks and its autoinstall interpretation.
 	// The planner never includes target vars or any part of an installed binary.
+	// Each plan is its own report, so a top-level placeholder this target
+	// uses is reported here even when another target's plan reported it.
 	report := validationReport{}
-	checkTarget(&report, key, name)
+	checkTarget(&report, key, name, map[string]bool{})
 	var messages []string
 	for _, finding := range report.Findings {
 		if finding.Severity == severityError {

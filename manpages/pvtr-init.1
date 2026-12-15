@@ -1,0 +1,84 @@
+.nh
+.TH "PVTR-INIT" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-init - Write a starter config file.
+
+
+.SH SYNOPSIS
+\fBpvtr init [path] [flags]\fP
+
+
+.SH DESCRIPTION
+Write a starter config file for pvtr run, with one target per plugin.
+
+.PP
+The config is written to ./config.yml by default. Use a .yml or .yaml filename
+for a custom path, or pass "-" to print the YAML to stdout. An existing file
+is never overwritten unless --force is set.
+
+.PP
+Targets come from --plugin when it is given, otherwise from the plugins
+installed in --binaries-path, otherwise from the example plugin
+openssf/github-repo. Set the policy with --catalog and --applicability; any
+left out are written as placeholders to fill in. Add the vars each plugin needs
+by hand; see the plugin's README.
+
+
+.SH OPTIONS
+\fB--applicability\fP=[]
+	Applicability for every target's policy.applicability (repeatable)
+
+.PP
+\fB--catalog\fP=[]
+	Control catalog for every target's policy.catalogs (repeatable)
+
+.PP
+\fB--force\fP[=false]
+	Overwrite the config file if it already exists
+
+.PP
+\fB-p\fP, \fB--plugin\fP=[]
+	Plugin to add a target for, as <namespace>/<plugin_id>[@<version>] (repeatable; default: installed plugins)
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH EXAMPLE
+.EX
+  pvtr init
+  pvtr init --plugin openssf/github-repo --catalog osps-baseline --applicability maturity-1
+  pvtr init ci/config.yml --force
+  pvtr init - > config.yml
+.EE
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP
