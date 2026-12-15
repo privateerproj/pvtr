@@ -129,8 +129,10 @@ cannot be parsed, no targets, targets whose names differ only in case, a target
 without a plugin, a setting such as write or require-signed-plugins that is
 not true or false, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
-longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
-integer, or a value still left as a <placeholder>. Warnings are worth fixing
+longer matches the digest recorded when it was installed, an empty policy, a policy
+written as one comma-separated string, an unknown output, a concurrency that is not a non-negative
+integer, a write-directory pvtr run cannot write results to, or a value
+still left as a <placeholder>. Warnings are worth fixing
 but do not stop a run, such as the legacy services key, an unknown loglevel, or
 a missing plugin that autoinstall will install. With autoinstall on, a missing
 plugin is still an error when the installer would refuse it before reaching
@@ -224,6 +226,7 @@ func validateConfig(target string) validationReport {
 		checkTarget(&report, key, name, reportedPolicy)
 		checkVars(&report, key, name, reportedVars)
 	}
+	checkWriteDirectory(&report, key, names)
 	report.Targets = names
 	return report
 }
@@ -270,6 +273,66 @@ func checkTopLevel(report *validationReport) {
 	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
+}
+
+// checkWriteDirectory reports the checked targets pvtr run cannot write
+// results for. Each target's plugin writes its log and results to
+// <write-directory>/<target>, creating it when it does not exist; when it
+// cannot, the plugin panics and the run exits with an internal error. A
+// problem with a target's own directory is reported on that target. One
+// higher up, such as a write directory that is a file, is the same for every
+// target and is reported once under write-directory, as pvtr doctor reports
+// it. So is a target directory that cannot be read because the write
+// directory cannot be searched, such as a 0700 directory left by a run as
+// another user. With write off a run writes no files, so there is nothing to
+// check.
+func checkWriteDirectory(report *validationReport, key string, targets []string) {
+	if viper.IsSet("write") && !viper.GetBool("write") {
+		return
+	}
+	dir := writeDirectory()
+	unsearchable := cannotSearch(dir)
+	reportedShared := false
+	for _, name := range targets {
+		targetDir := filepath.Join(dir, name)
+		atFault, _, problem := inspectWriteDirectory(targetDir)
+		if problem == nil {
+			continue
+		}
+		// A target directory that cannot be read under a write directory that
+		// cannot be searched is the write directory's problem.
+		blockedByDir := problem.unreadable && unsearchable
+		if atFault == targetDir && !blockedByDir {
+			report.add(severityError, key+"."+name+".write-directory", "%s", writeDirectoryMessage(targetDir, problem))
+			continue
+		}
+		if blockedByDir {
+			// Report the write directory itself, as doctor does.
+			if _, _, dirProblem := inspectWriteDirectory(dir); dirProblem != nil {
+				problem = dirProblem
+			}
+		}
+		if !reportedShared {
+			report.add(severityError, "write-directory", "%s", writeDirectoryMessage(dir, problem))
+			reportedShared = true
+		}
+	}
+}
+
+// cannotSearch reports whether dir denies the search permission needed to
+// reach anything in it. Where that cannot be told without trying, on Windows,
+// it reports false.
+func cannotSearch(dir string) bool {
+	return errors.Is(canSearch(dir), os.ErrPermission)
+}
+
+// writeDirectoryMessage words a problem writing results to dir.
+func writeDirectoryMessage(dir string, problem *writeDirectoryProblem) string {
+	msg := fmt.Sprintf("pvtr run cannot write its results to %s: %s", dir, problem.reason)
+	if problem.fix != "" {
+		msg += "; " + problem.fix
+	}
+	return msg
 }
 
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run
@@ -702,7 +765,8 @@ func autoinstallBlocker(plugin string) error {
 // placeholder matters only when a checked target uses that field.
 func checkPolicy(report *validationReport, scope, key, name string, reported map[string]bool) {
 	for _, field := range []string{"catalogs", "applicability"} {
-		if len(viper.GetStringSlice(key+"."+name+".policy."+field)) > 0 {
+		if values := viper.GetStringSlice(key + "." + name + ".policy." + field); len(values) > 0 {
+			checkPolicyCommas(report, scope+".policy."+field, values)
 			continue
 		}
 		globalKey := "policy." + field
@@ -714,9 +778,34 @@ func checkPolicy(report *validationReport, scope, key, name string, reported map
 			for i, value := range viper.GetStringSlice(globalKey) {
 				checkPlaceholders(report, fmt.Sprintf("%s[%d]", globalKey, i), value)
 			}
+			checkPolicyCommas(report, globalKey, viper.GetStringSlice(globalKey))
 			reported[field] = true
 		}
 	}
+}
+
+// checkPolicyCommas reports policy values that hold a comma. A policy field
+// written as one string, such as "a, b", is split on spaces only, so pvtr run asks the plugin for "a," and the plugin
+// stops the run because nothing matches. No catalog id or applicability
+// level has a comma in it.
+func checkPolicyCommas(report *validationReport, scope string, values []string) {
+	var quoted, split []string
+	hasComma := false
+	for _, value := range values {
+		quoted = append(quoted, strconv.Quote(value))
+		if strings.Contains(value, ",") {
+			hasComma = true
+		}
+		for _, part := range strings.Split(value, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				split = append(split, part)
+			}
+		}
+	}
+	if !hasComma {
+		return
+	}
+	report.add(severityError, scope, "pvtr run reads this as %s, since it splits a value on spaces and not commas, so the plugin finds nothing to match; write it as a list: [%s]", strings.Join(quoted, ", "), strings.Join(split, ", "))
 }
 
 // checkPlaceholders reports every string under value that is still a

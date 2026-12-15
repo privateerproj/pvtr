@@ -120,6 +120,23 @@ func TestInitPluginRefs_Requested(t *testing.T) {
 	}
 }
 
+// pvtr run drops a leading "v" from a version, so pins that differ only by it
+// name one plugin version and must give one target, not two that run it twice.
+func TestInitPluginRefs_RequestedVersionsComparedAsRunReadsThem(t *testing.T) {
+	refs, _, err := initPluginRefs([]string{
+		"a/one@v1.0.0", "a/one@1.0.0", "a/one", "a/one@1.0.1", "b/two@vnext", "b/two@next",
+	}, "/does/not/matter")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// The first of the 1.0.0 pins is kept. The unpinned ref and another
+	// version stay. "vnext" is not a "v" before a digit, so it stays apart.
+	want := "a/one@v1.0.0,a/one,a/one@1.0.1,b/two@vnext,b/two@next"
+	if got := strings.Join(refs, ","); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestInitPluginRefs_RejectsInvalidRequested(t *testing.T) {
 	for _, bad := range []string{"", "  ", "a/b c", "a/b\nmalicious: true", "a/b@", "@v1"} {
 		if _, _, err := initPluginRefs([]string{bad}, t.TempDir()); err == nil {
