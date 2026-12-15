@@ -538,6 +538,32 @@ func TestInitCmd_DefaultPathUsesExample(t *testing.T) {
 	}
 }
 
+func TestInitCmd_RequestedMissingPluginIncludesInstallStep(t *testing.T) {
+	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, pluginsDir, `{"plugins":{"acme/ready@1.0.0":{"name":"acme/ready","version":"1.0.0","binaryPath":"ready"}}}`)
+	path := filepath.Join(t.TempDir(), "config.yml")
+
+	stdout, _, err := runInit(t, pluginsDir, path, "-p", "acme/ready@v1.0.0", "-p", "acme/ready@v2.0.0", "-p", "acme/new@v2.0.0", "-p", "acme/absent")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	for _, ref := range []string{"acme/ready@v2.0.0", "acme/new@v2.0.0", "acme/absent"} {
+		want := "Install the requested plugin: pvtr install --binaries-path " + shellQuote(pluginsDir) + " " + ref
+		if !strings.Contains(stdout, want) {
+			t.Errorf("missing install step %q in:\n%s", want, stdout)
+		}
+		if strings.Index(stdout, want) > strings.Index(stdout, "Check it: pvtr config validate") {
+			t.Errorf("install step must precede validation:\n%s", stdout)
+		}
+	}
+	if strings.Contains(stdout, "pvtr install --binaries-path "+shellQuote(pluginsDir)+" acme/ready@v1.0.0") {
+		t.Errorf("already installed plugin was suggested for installation:\n%s", stdout)
+	}
+}
+
 func TestInitCmd_InstalledPluginsAndPolicyFlags(t *testing.T) {
 	pluginsDir := t.TempDir()
 	writeManifest(t, pluginsDir, `{"plugins":{
@@ -620,13 +646,17 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
-func TestInitCmd_PluginFlagSkipsManifest(t *testing.T) {
+func TestInitCmd_UnreadableManifestKeepsInstallationStateUnknown(t *testing.T) {
 	pluginsDir := t.TempDir()
-	writeManifest(t, pluginsDir, `not json`) // would fail if it were read
+	writeManifest(t, pluginsDir, `not json`)
 	path := filepath.Join(t.TempDir(), "config.yml")
 
-	if _, _, err := runInit(t, pluginsDir, path, "-p", "acme/scanner@v2"); err != nil {
+	stdout, _, err := runInit(t, pluginsDir, path, "-p", "acme/scanner@v2")
+	if err != nil {
 		t.Fatalf("init failed: %v", err)
+	}
+	if !strings.Contains(stdout, "Could not check installed plugins:") || strings.Contains(stdout, "Install the requested plugin:") {
+		t.Errorf("expected an unknown-state note without an install claim, got:\n%s", stdout)
 	}
 
 	cfg := parseGenerated(t, readFile(t, path))
@@ -651,6 +681,9 @@ func TestInitCmd_StdoutIsPureYAML(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "Next steps") {
 		t.Errorf("expected the notes on stderr, got:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "Install the requested plugin: pvtr install") || !strings.Contains(stderr, " a/x") || strings.Contains(stdout, "Install the requested plugin:") {
+		t.Errorf("expected the install hint only on stderr; stdout=%q stderr=%q", stdout, stderr)
 	}
 	if _, err := os.Stat(defaultInitPath); !os.IsNotExist(err) {
 		t.Errorf("expected no file to be written with %q, stat err: %v", initStdoutPath, err)
