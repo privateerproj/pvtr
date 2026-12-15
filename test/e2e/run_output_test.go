@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -76,6 +77,38 @@ func TestRunOutputPreflight(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("symlinks to the null device remain writable", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires a filesystem path for the null device")
+		}
+		scanner, marker := newTarget(t, "scanner")
+		cfg := e.config(t, "json", scanner)
+		dir := filepath.Join(e.results(cfg), "scanner")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		names := []string{"scanner.log", "scanner.json"}
+		for _, name := range names {
+			if err := os.Symlink(os.DevNull, filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if r := e.pvtr(t, "config", "validate", "-c", cfg); r.code != testPass {
+			t.Fatalf("null outputs should validate:\n%s", r)
+		}
+		if r := e.pvtr(t, "run", "-c", cfg); r.code != testPass {
+			t.Fatalf("run with null outputs failed:\n%s", r)
+		}
+		if got, err := os.ReadFile(marker); err != nil || string(got) != "scanner" {
+			t.Errorf("loader marker = %q (%v)", got, err)
+		}
+		for _, name := range names {
+			if got, err := os.Readlink(filepath.Join(dir, name)); err != nil || got != os.DevNull {
+				t.Errorf("%s points to %q (%v), want %q", name, got, err, os.DevNull)
+			}
+		}
+	})
 
 	t.Run("healthy target can run when unselected target is blocked", func(t *testing.T) {
 		healthy, healthyMarker := newTarget(t, "healthy")

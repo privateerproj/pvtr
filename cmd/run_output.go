@@ -80,11 +80,14 @@ func checkExistingRunOutputs(report *validationReport, scope, dir, target, forma
 			continue
 		}
 		if err == nil {
-			if !info.Mode().IsRegular() {
-				err = fmt.Errorf("is not a regular file")
-			} else {
+			switch {
+			case info.IsDir():
+				err = errors.New("is a directory")
+			case info.Mode().IsRegular():
 				err = checkRunOutputFileAccess(path)
 			}
+			// Leave devices and named pipes to the SDK. Opening them during
+			// preflight can have side effects or wait for another process.
 		}
 		if err != nil {
 			report.add(severityError, scope, "pvtr run cannot write output file %s: %v", path, err)

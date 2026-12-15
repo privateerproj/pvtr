@@ -137,7 +137,7 @@ func TestValidateConfig_ChecksResolvedOutputFileTypes(t *testing.T) {
 				expectNoFindings(t, report)
 				assertRunOutputTest(t, realPath, "keep")
 			} else {
-				expectFinding(t, report, severityError, "targets.a.write-directory", "is not a regular file")
+				expectFinding(t, report, severityError, "targets.a.write-directory", "is a directory")
 			}
 			if got, err := os.Readlink(link); err != nil || got != realPath {
 				t.Errorf("link changed: %q (%v)", got, err)
