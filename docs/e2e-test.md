@@ -4,6 +4,19 @@
 needs a templates checkout. Every other test there, including the
 [hub tests](#hub-tests), runs on every `go test ./...`.
 
+## Verify tests
+
+`test/e2e/verify_test.go` installs stub files with `install --local`, so it
+needs no templates, hub or network. It checks that `verify`:
+
+* Reports an untouched binary as `verified` and passes.
+* Reports a changed binary as `modified` and a deleted one as `missing`, and
+  fails.
+* Reports every plugin when one is bad, checks only a named one, and fails for
+  a name that is not installed.
+* Refuses a local plugin when signed plugins are required.
+* Passes and says so when nothing is installed.
+
 ## Local plugin test
 
 `TestLocalPlugin` checks the path a plugin author takes with pvtr, from a catalog to
