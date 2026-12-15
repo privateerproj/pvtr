@@ -340,6 +340,27 @@ func TestValidateConfig_WriteDirectory(t *testing.T) {
 		loadConfig(t, withDir(dir), plugins)
 		expectFinding(t, validateConfig(""), severityError, "targets.a.write-directory", targetDir+" is not writable")
 	})
+	t.Run("write directory cannot be searched", func(t *testing.T) {
+		// Each target directory then fails to stat, but the cause is the
+		// write directory, so it is reported once and not on each target.
+		permissionTest(t)
+		dir := t.TempDir()
+		for _, name := range []string{"a", "b"} {
+			if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+		}
+		if err := os.Chmod(dir, 0o600); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		loadConfig(t, withDir(dir)+"  b:\n    plugin: acme/a\n"+validPolicy, plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "write-directory", "pvtr run cannot write its results to "+dir+": "+dir+" is not writable")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected one write-directory finding, got:\n%s", messages(report))
+		}
+	})
 	t.Run("writable target directory under a locked one", func(t *testing.T) {
 		permissionTest(t)
 		dir := t.TempDir()

@@ -441,6 +441,9 @@ type writeDirectoryProblem struct {
 	reason string
 	detail string
 	fix    string
+	// unreadable is set when the path at fault could not be stat'ed, which
+	// may be because its parent cannot be searched.
+	unreadable bool
 }
 
 // inspectWriteDirectory reports whether pvtr run can write its results under
@@ -467,7 +470,7 @@ func inspectWriteDirectory(dir string) (existing string, notChecked bool, proble
 		// ENOTDIR; keep walking up so the file itself is reported.
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			reason := fmt.Sprintf("cannot read %s: %v", existing, err)
-			return existing, false, &writeDirectoryProblem{reason: reason, detail: reason}
+			return existing, false, &writeDirectoryProblem{reason: reason, detail: reason, unreadable: true}
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {

@@ -157,6 +157,25 @@ func TestDoctorCheckConfig(t *testing.T) {
 		expectDoctorCheck(t, doctorCheckConfig(), doctorOK, path+" (1 target checked)")
 		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorFail, "is not a directory")
 	})
+	t.Run("write directory that cannot be searched", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not stop this user from searching")
+		}
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		path := doctorConfig(t, "targets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "a"), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.Chmod(dir, 0o600); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		viper.Set("write-directory", dir)
+		expectDoctorCheck(t, doctorCheckConfig(), doctorOK, path+" (1 target checked)")
+		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorFail, "is not writable")
+	})
 	t.Run("target's own write directory", func(t *testing.T) {
 		// The write-directory check does not look at target directories, so
 		// a problem there stays a config finding.

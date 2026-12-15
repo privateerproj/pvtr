@@ -273,12 +273,16 @@ func checkTopLevel(report *validationReport) {
 // problem with a target's own directory is reported on that target. One
 // higher up, such as a write directory that is a file, is the same for every
 // target and is reported once under write-directory, as pvtr doctor reports
-// it. With write off a run writes no files, so there is nothing to check.
+// it. So is a target directory that cannot be read because the write
+// directory cannot be searched, such as a 0700 directory left by a run as
+// another user. With write off a run writes no files, so there is nothing to
+// check.
 func checkWriteDirectory(report *validationReport, key string, targets []string) {
 	if viper.IsSet("write") && !viper.GetBool("write") {
 		return
 	}
 	dir := writeDirectory()
+	unsearchable := cannotSearch(dir)
 	reportedShared := false
 	for _, name := range targets {
 		targetDir := filepath.Join(dir, name)
@@ -286,15 +290,31 @@ func checkWriteDirectory(report *validationReport, key string, targets []string)
 		if problem == nil {
 			continue
 		}
-		if atFault == targetDir {
+		// A target directory that cannot be read under a write directory that
+		// cannot be searched is the write directory's problem.
+		blockedByDir := problem.unreadable && unsearchable
+		if atFault == targetDir && !blockedByDir {
 			report.add(severityError, key+"."+name+".write-directory", "%s", writeDirectoryMessage(targetDir, problem))
 			continue
+		}
+		if blockedByDir {
+			// Report the write directory itself, as doctor does.
+			if _, _, dirProblem := inspectWriteDirectory(dir); dirProblem != nil {
+				problem = dirProblem
+			}
 		}
 		if !reportedShared {
 			report.add(severityError, "write-directory", "%s", writeDirectoryMessage(dir, problem))
 			reportedShared = true
 		}
 	}
+}
+
+// cannotSearch reports whether dir denies the search permission needed to
+// reach anything in it. Where that cannot be told without trying, on Windows,
+// it reports false.
+func cannotSearch(dir string) bool {
+	return errors.Is(canSearch(dir), os.ErrPermission)
 }
 
 // writeDirectoryMessage words a problem writing results to dir.
