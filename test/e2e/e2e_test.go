@@ -288,6 +288,42 @@ func TestLocalPlugin(t *testing.T) {
 		}
 	})
 
+	t.Run("run scoped to one target keeps the plugin's log", func(t *testing.T) {
+		// The plugin writes the target's log. pvtr must not open it too:
+		// two writers at their own offsets lose the plugin's lines or leave
+		// NUL bytes, depending on how much pvtr logs.
+		for _, level := range []string{"info", "debug"} {
+			t.Run(level, func(t *testing.T) {
+				cfg := e.config(t, "yaml", target{name: "myTarget", vars: map[string]string{"outcome": "fail"}})
+				r := e.pvtr(t, "run", "-c", cfg, "--target", "myTarget", "-l", level)
+				if r.code != testFail {
+					t.Fatalf("want exit %d:\n%s", testFail, r)
+				}
+				entries, err := os.ReadDir(e.results(cfg))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var dirs []string
+				for _, entry := range entries {
+					dirs = append(dirs, entry.Name())
+				}
+				if !slices.Equal(dirs, []string{"mytarget"}) {
+					t.Errorf("results directory holds %v, want only the plugin's mytarget", dirs)
+				}
+				data, err := os.ReadFile(filepath.Join(e.results(cfg), "mytarget", "mytarget.log"))
+				if err != nil {
+					t.Fatalf("run log: %v", err)
+				}
+				if bytes.IndexByte(data, 0) >= 0 {
+					t.Errorf("run log holds NUL bytes:\n%q", data)
+				}
+				if !bytes.Contains(data, []byte("E2E.C01.TR01: fixture failed")) {
+					t.Errorf("run log lost the plugin's failure:\n%s", data)
+				}
+			})
+		}
+	})
+
 	t.Run("run with write off leaves no files", func(t *testing.T) {
 		cfg := e.config(t, "yaml", target{name: "myTarget", vars: map[string]string{"outcome": "pass"}})
 		r := e.pvtr(t, "run", "-c", cfg, "--write=false")
