@@ -2,6 +2,12 @@
 
 Generate the autocompletion script for the specified shell.
 
+## Usage
+
+```text
+pvtr completion [flags]
+```
+
 ## Description
 
 Generate the autocompletion script for pvtr for the specified shell. See each sub-command's help for details on how to use the generated script.
