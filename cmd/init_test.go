@@ -646,6 +646,30 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
+func TestPluginInstallCommand(t *testing.T) {
+	tests := []struct {
+		name         string
+		ref          string
+		binariesPath string
+		quoteRef     bool
+		want         string
+	}{
+		{"validate unpinned", "acme/a", "", false, "pvtr install acme/a"},
+		{"validate pinned", "acme/a@v1.2.0", "", false, "pvtr install acme/a@v1.2.0"},
+		{"init default path", "acme/a", "", true, "pvtr install acme/a"},
+		{"init custom path", "acme/a@v1.2.0", "/tmp/plugins", true, "pvtr install --binaries-path /tmp/plugins acme/a@v1.2.0"},
+		{"init path with spaces", "acme/a", "/tmp/my plugins", true, "pvtr install --binaries-path '/tmp/my plugins' acme/a"},
+		{"init quoted reference", "acme/a@it's", "", true, `pvtr install 'acme/a@it'\''s'`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := pluginInstallCommand(tt.ref, tt.binariesPath, tt.quoteRef); got != tt.want {
+				t.Errorf("pluginInstallCommand(%q, %q, %t) = %q, want %q", tt.ref, tt.binariesPath, tt.quoteRef, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestInitCmd_UnreadableManifestKeepsInstallationStateUnknown(t *testing.T) {
 	pluginsDir := t.TempDir()
 	writeManifest(t, pluginsDir, `not json`)

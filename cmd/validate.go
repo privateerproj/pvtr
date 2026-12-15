@@ -493,7 +493,7 @@ func missingPluginInstallHint(plugin, version string, requireSigned bool) string
 		if version != "" {
 			ref += "@" + version
 		}
-		return "; install it with: pvtr install " + ref
+		return "; install it with: " + pluginInstallCommand(ref, "", false)
 	}
 	if !requireSigned {
 		if binName, isLocal := localBinaryName(plugin); isLocal {
@@ -501,6 +501,19 @@ func missingPluginInstallHint(plugin, version string, requireSigned bool) string
 		}
 	}
 	return ""
+}
+
+// pluginInstallCommand builds the command shown by init and validate. Init
+// shell-quotes the reference; validate retains its existing unquoted text.
+func pluginInstallCommand(ref, binariesPath string, quoteRef bool) string {
+	if quoteRef {
+		ref = shellQuote(ref)
+	}
+	command := "pvtr install"
+	if binariesPath != "" {
+		command += " --binaries-path " + shellQuote(binariesPath)
+	}
+	return command + " " + ref
 }
 
 // localBinaryName reports whether plugin matches the exact manifest name shape
