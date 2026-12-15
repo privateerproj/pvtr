@@ -397,6 +397,52 @@ func TestValidateConfig_LegacyServices(t *testing.T) {
 	})
 }
 
+func TestValidateConfig_TargetNameCase(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a", "acme/b@1.0.0": "b"})
+	target := func(name, plugin string) string {
+		return "  " + name + ":\n    plugin: " + plugin + "\n" + validPolicy
+	}
+
+	t.Run("two spellings", func(t *testing.T) {
+		loadConfig(t, "targets:\n"+target("Repo", "acme/a")+target("repo", "acme/b"), plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.repo", `"Repo" and "repo" differ only in case, so pvtr run reads them as one target`)
+		if len(report.Findings) != 1 || strings.Join(report.Targets, ",") != "repo" {
+			t.Errorf("expected one finding for target repo, got targets %v:\n%s", report.Targets, messages(report))
+		}
+	})
+	t.Run("three spellings", func(t *testing.T) {
+		loadConfig(t, "targets:\n"+target("REPO", "acme/a")+target("Repo", "acme/b")+target("repo", "acme/a"), plugins)
+		expectFinding(t, validateConfig(""), severityError, "targets.repo", `"REPO" and "Repo" and "repo" differ only in case`)
+	})
+	t.Run("distinct names", func(t *testing.T) {
+		loadConfig(t, "targets:\n"+target("RepoOne", "acme/a")+target("repo-two", "acme/b"), plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+	t.Run("only the checked target", func(t *testing.T) {
+		loadConfig(t, "targets:\n"+target("Repo", "acme/a")+target("repo", "acme/b")+target("other", "acme/a"), plugins)
+		expectNoFindings(t, validateConfig("other"))
+		expectFinding(t, validateConfig("REPO"), severityError, "targets.repo", "differ only in case")
+	})
+	t.Run("legacy services key", func(t *testing.T) {
+		loadConfig(t, "services:\n"+target("Repo", "acme/a")+target("repo", "acme/b"), plugins)
+		expectFinding(t, validateConfig(""), severityError, "services.repo", `"Repo" and "repo" differ only in case`)
+	})
+	t.Run("JSON config", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		path := filepath.Join(t.TempDir(), "config.json")
+		policy := `"policy": {"catalogs": ["osps-baseline"], "applicability": ["maturity-1"]}`
+		content := `{"targets": {"Repo": {"plugin": "acme/a", ` + policy + `}, "repo": {"plugin": "acme/b", ` + policy + `}}}`
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		viper.Set("config", path)
+		command.ReadConfig()
+		viper.Set("binaries-path", plugins)
+		expectFinding(t, validateConfig(""), severityError, "targets.repo", `"Repo" and "repo" differ only in case`)
+	})
+}
+
 func TestValidateConfig_TargetFilter(t *testing.T) {
 	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
 	content := "targets:\n  good:\n    plugin: acme/a\n" + validPolicy + "  bad:\n    plugin: acme/missing\n" + validPolicy
