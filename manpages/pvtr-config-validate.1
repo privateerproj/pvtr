@@ -16,7 +16,8 @@ instead of stopping at the first one. It does not run any plugin.
 .PP
 Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, targets whose names differ only in case, a target
-without a plugin, a plugin that is not
+without a plugin, a setting such as write or require-signed-plugins that is
+not true or false, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, a policy
 written as one comma-separated string, an unknown output, a concurrency that is not a non-negative

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	yaml "go.yaml.in/yaml/v3"
@@ -125,7 +126,8 @@ instead of stopping at the first one. It does not run any plugin.
 
 Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, targets whose names differ only in case, a target
-without a plugin, a plugin that is not
+without a plugin, a setting such as write or require-signed-plugins that is
+not true or false, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, a policy
 written as one comma-separated string, an unknown output, a concurrency that is not a non-negative
@@ -180,6 +182,14 @@ func validationTarget(flag string) string {
 // When target is set, only that target is checked, along with the settings
 // that apply to every target.
 func validateConfig(target string) validationReport {
+	report := validateConfigSettings(target)
+	checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), report.Targets)
+	return report
+}
+
+// validateConfigSettings leaves output diagnostics to checkWriteDirectory so
+// doctor can report them in its dedicated check.
+func validateConfigSettings(target string) validationReport {
 	report := validationReport{ConfigFile: viper.ConfigFileUsed()}
 
 	if !checkConfigFile(&report) {
@@ -224,7 +234,6 @@ func validateConfig(target string) validationReport {
 		checkTarget(&report, key, name, reportedPolicy)
 		checkVars(&report, key, name, reportedVars)
 	}
-	checkWriteDirectory(&report, key, names)
 	report.Targets = names
 	return report
 }
@@ -266,72 +275,15 @@ func checkTopLevel(report *validationReport) {
 	if output := strings.ToLower(strings.TrimSpace(viper.GetString("output"))); output != "" && !slices.Contains(validOutputTypes, output) {
 		report.add(severityError, "output", "%q is not an output type; use one of: %s", output, strings.Join(validOutputTypes, ", "))
 	}
+	for _, key := range boolSettings {
+		checkBool(report, key)
+	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
 }
 
-// checkWriteDirectory reports the checked targets pvtr run cannot write
-// results for. Each target's plugin writes its log and results to
-// <write-directory>/<target>, creating it when it does not exist; when it
-// cannot, the plugin panics and the run exits with an internal error. A
-// problem with a target's own directory is reported on that target. One
-// higher up, such as a write directory that is a file, is the same for every
-// target and is reported once under write-directory, as pvtr doctor reports
-// it. So is a target directory that cannot be read because the write
-// directory cannot be searched, such as a 0700 directory left by a run as
-// another user. With write off a run writes no files, so there is nothing to
-// check.
-func checkWriteDirectory(report *validationReport, key string, targets []string) {
-	if viper.IsSet("write") && !viper.GetBool("write") {
-		return
-	}
-	dir := writeDirectory()
-	unsearchable := cannotSearch(dir)
-	reportedShared := false
-	for _, name := range targets {
-		targetDir := filepath.Join(dir, name)
-		atFault, _, problem := inspectWriteDirectory(targetDir)
-		if problem == nil {
-			continue
-		}
-		// A target directory that cannot be read under a write directory that
-		// cannot be searched is the write directory's problem.
-		blockedByDir := problem.unreadable && unsearchable
-		if atFault == targetDir && !blockedByDir {
-			report.add(severityError, key+"."+name+".write-directory", "%s", writeDirectoryMessage(targetDir, problem))
-			continue
-		}
-		if blockedByDir {
-			// Report the write directory itself, as doctor does.
-			if _, _, dirProblem := inspectWriteDirectory(dir); dirProblem != nil {
-				problem = dirProblem
-			}
-		}
-		if !reportedShared {
-			report.add(severityError, "write-directory", "%s", writeDirectoryMessage(dir, problem))
-			reportedShared = true
-		}
-	}
-}
-
-// cannotSearch reports whether dir denies the search permission needed to
-// reach anything in it. Where that cannot be told without trying, on Windows,
-// it reports false.
-func cannotSearch(dir string) bool {
-	return errors.Is(canSearch(dir), os.ErrPermission)
-}
-
-// writeDirectoryMessage words a problem writing results to dir.
-func writeDirectoryMessage(dir string, problem *writeDirectoryProblem) string {
-	msg := fmt.Sprintf("pvtr run cannot write its results to %s: %s", dir, problem.reason)
-	if problem.fix != "" {
-		msg += "; " + problem.fix
-	}
-	return msg
-}
-
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run
-// carries on with such a value at hclog's default level, so it is not an error.
+// carries on with such a value at hclog's default level.
 func checkLogLevel(report *validationReport, scope string) {
 	level := strings.ToLower(strings.TrimSpace(viper.GetString(scope)))
 	if level != "" && !slices.Contains(validLogLevels, level) {
@@ -349,6 +301,32 @@ func checkConcurrency(report *validationReport) {
 	raw := viper.GetString("concurrency")
 	if n, err := strconv.Atoi(raw); err != nil || n < 0 {
 		report.add(severityError, "concurrency", "%q is not a non-negative integer; pvtr run stops on it (0 means one plugin per CPU)", raw)
+	}
+}
+
+// boolSettings are the top-level settings pvtr run reads as true or false.
+var boolSettings = []string{
+	"autoinstall",
+	"benchmark",
+	"benchmark-payload-only",
+	"include-payload",
+	"invasive",
+	"require-signed-plugins",
+	"write",
+}
+
+// checkBool reports a true or false setting set to another value. pvtr run
+// reads such a value as false without saying so, which turns off a setting
+// that is on by default, such as write, or one set to turn a check on, such
+// as require-signed-plugins. YAML reads yes and on as strings, so they are
+// common examples. It accepts what viper's GetBool reads without an error.
+func checkBool(report *validationReport, key string) {
+	value := viper.Get(key)
+	if value == nil {
+		return
+	}
+	if _, err := cast.ToBoolE(value); err != nil {
+		report.add(severityError, key, "%q is not true or false, so pvtr run reads it as false; use true or false", fmt.Sprint(value))
 	}
 }
 
@@ -449,6 +427,7 @@ func checkTarget(report *validationReport, key, name string, reportedPolicy map[
 
 	checkPolicy(report, scope, key, name, reportedPolicy)
 	checkLogLevel(report, scope+".loglevel")
+	checkBool(report, scope+".invasive")
 	for _, field := range []string{"version", "policy"} {
 		checkPlaceholders(report, scope+"."+field, viper.Get(scope+"."+field))
 	}

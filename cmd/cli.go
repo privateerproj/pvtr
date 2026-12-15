@@ -100,6 +100,7 @@ Get started:
 	c.addDoctorCmd()
 	c.rootCmd.InitDefaultHelpCmd()
 	c.rootCmd.InitDefaultCompletionCmd()
+	checkHelpAndCompletionArgs(c.rootCmd)
 	wrapCommandArgs(c.rootCmd)
 
 	return c
@@ -252,6 +253,46 @@ func badUsageArgs(fn cobra.PositionalArgs) cobra.PositionalArgs {
 			return newBadUsageError(err)
 		}
 		return nil
+	}
+}
+
+// checkHelpAndCompletionArgs makes cobra's help and completion commands
+// reject what they cannot handle, so that, once wrapCommandArgs wraps them,
+// `pvtr help <unknown>` and `pvtr completion <unknown shell>` exit with
+// command.BadUsage like any other command given an argument it does not take.
+//
+// cobra's help command prints "Unknown help topic" for a command it cannot
+// find and returns no error, and shows the closest command's help when the
+// path goes on past it. Here every word must name a command, and anything else
+// gets the error cobra gives a command line. Its completion command has no
+// Run, and cobra
+// prints the help of a command that cannot run without checking its
+// arguments, so an unsupported shell printed the help to stdout and exited 0.
+// A RunE that prints the help, as pvtr config has, lets cobra check them.
+func checkHelpAndCompletionArgs(root *cobra.Command) {
+	for _, sub := range root.Commands() {
+		switch sub.Name() {
+		case "help":
+			sub.Args = func(cmd *cobra.Command, args []string) error {
+				found, rest, err := cmd.Root().Find(args)
+				if err != nil {
+					return err
+				}
+				if found == nil {
+					return fmt.Errorf("unknown help topic %q", strings.Join(args, " "))
+				}
+				if len(rest) > 0 {
+					return fmt.Errorf("unknown command %q for %q", rest[0], found.CommandPath())
+				}
+				return nil
+			}
+		case "completion":
+			if !sub.Runnable() {
+				sub.RunE = func(cmd *cobra.Command, _ []string) error {
+					return cmd.Help()
+				}
+			}
+		}
 	}
 }
 
