@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -253,6 +254,56 @@ func TestPersistentPreRun_NonRunSkipsTargetLogFileAndJSON(t *testing.T) {
 	logFilePath := filepath.Join(tmpDir, "mytarget", "mytarget.log")
 	if _, err := os.Stat(logFilePath); !os.IsNotExist(err) {
 		t.Errorf("expected non-run command not to create target log file %s, but it exists", logFilePath)
+	}
+}
+
+// A run scoped to one target must leave that target's log file to the plugin,
+// which opens and truncates it for itself, and still log as JSON when the
+// results are JSON.
+func TestPersistentPreRun_ScopedRunLeavesTargetLogFileToPlugin(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	viper.Set("target", "mytarget")
+	viper.Set("write", true)
+	viper.Set("write-directory", tmpDir)
+	viper.Set("output", " JSON ")
+
+	runCmd := &cobra.Command{Use: "run"}
+	c := &CLI{}
+
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create stderr pipe: %v", err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+
+	c.persistentPreRun(runCmd, []string{})
+	c.logger.Error("json-check")
+	_ = w.Close()
+	os.Stderr = origStderr
+
+	var logBuf bytes.Buffer
+	if _, err := logBuf.ReadFrom(r); err != nil {
+		t.Fatalf("failed to read captured stderr: %v", err)
+	}
+	_ = r.Close()
+
+	var line map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(logBuf.Bytes()), &line); err != nil || line["@message"] != "json-check" {
+		t.Errorf("expected run logger to write JSON to stderr when output is json, got %q", logBuf.String())
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected run not to create anything in the write directory, the plugin's log included; found %s", entries[0].Name())
 	}
 }
 

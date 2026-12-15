@@ -22,7 +22,6 @@ import (
 
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
-	"github.com/privateerproj/privateer-sdk/config"
 )
 
 // CLI holds the shared dependencies for all pvtr commands.
@@ -294,29 +293,38 @@ func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
 	command.ReadConfig()
 	c.configErr = checkConfigRead()
 
-	if cmd != nil && cmd.Name() == "run" {
-		cfg := config.NewConfig(nil)
-		c.logger = cfg.Logger
-	} else {
-		loglevel := viper.GetString("loglevel")
-		if loglevel == "" {
-			loglevel = "Error"
-		}
-		c.logger = hclog.New(&hclog.LoggerOptions{
-			Level:  hclog.LevelFromString(loglevel),
-			Output: os.Stderr,
-		})
-		log.SetOutput(c.logger.StandardWriter(&hclog.StandardLoggerOptions{
-			InferLevels:              false,
-			InferLevelsWithTimestamp: false,
-		}))
+	loglevel := viper.GetString("loglevel")
+	if loglevel == "" {
+		loglevel = "Error"
 	}
+	// pvtr logs to stderr only, and does not get its logger from
+	// config.NewConfig: on a run scoped to one target, that opens and
+	// truncates the target's log file, <write-directory>/<target>/<target>.log,
+	// which the plugin then opens and truncates for itself. pvtr went on
+	// writing at its own offset in it, over the plugin's lines.
+	c.logger = hclog.New(&hclog.LoggerOptions{
+		Level: hclog.LevelFromString(loglevel),
+		// A run logs as JSON when its results are JSON, as before.
+		JSONFormat: cmd != nil && cmd.Name() == "run" && runOutputIsJSON(),
+		Output:     os.Stderr,
+	})
+	log.SetOutput(c.logger.StandardWriter(&hclog.StandardLoggerOptions{
+		InferLevels:              false,
+		InferLevelsWithTimestamp: false,
+	}))
 
 	if cmd != nil {
 		c.writer = tabwriter.NewWriter(cmd.OutOrStdout(), 1, 1, 1, ' ', 0)
 	} else if c.writer == nil {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
 	}
+}
+
+// runOutputIsJSON reports whether a run writes its results as JSON, the case
+// in which config.NewConfig, which pvtr run used to get its logger from, sets
+// the logger to JSON.
+func runOutputIsJSON() bool {
+	return strings.ToLower(strings.TrimSpace(viper.GetString("output"))) == "json"
 }
 
 // checkConfigRead checks Viper's active config source after command.ReadConfig()
