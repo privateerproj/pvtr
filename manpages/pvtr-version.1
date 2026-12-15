@@ -1,0 +1,58 @@
+.nh
+.TH "PVTR-VERSION" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-version - Display version details.
+
+
+.SH SYNOPSIS
+\fBpvtr version [flags]\fP
+
+
+.SH DESCRIPTION
+Display the version, git commit hash, and build timestamp of this pvtr build. Use the --verbose flag to see all details.
+
+.PP
+Use --json to print all details as a JSON object for scripts and CI; --json always includes every field, so --verbose has no effect with it.
+
+
+.SH OPTIONS
+\fB--json\fP[=false]
+	Print the version details as JSON
+
+.PP
+\fB-v\fP, \fB--verbose\fP[=false]
+	Display full version details including commit and build time
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

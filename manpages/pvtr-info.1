@@ -1,0 +1,64 @@
+.nh
+.TH "PVTR-INFO" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-info - Show a plugin's grc.store releases and signer next to what is installed.
+
+
+.SH SYNOPSIS
+\fBpvtr info <namespace>/<plugin_id> [flags]\fP
+
+
+.SH DESCRIPTION
+Show what grc.store publishes for a plugin: its latest version, every release and whether it is signed, and the signer identity the hub declares. Next to that, show the installed versions, the signer identity pinned at first install and whether it still matches the hub, and the install command when an update is available. Nothing is installed or changed.
+
+.PP
+Use it before installing a plugin to see who signs it, or afterwards to check an install against the hub.
+
+.PP
+Exit status: 0 when the hub publishes the plugin, 1 when it does not (the report is still printed), 3 when the hub cannot be reached or answers with an error, or the manifest cannot be read, and 4 for a usage error such as a malformed coordinate or one with a version.
+
+
+.SH OPTIONS
+\fB--json\fP[=false]
+	Print the plugin's details as JSON
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH EXAMPLE
+.EX
+  pvtr info openssf/github-repo
+  pvtr info openssf/github-repo --json
+.EE
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

@@ -28,6 +28,8 @@ func runInit(t *testing.T, pluginsDir string, args ...string) (stdout, stderr st
 
 	var outBuf, errBuf bytes.Buffer
 	c := newTestCLI(&outBuf, "1.0.0", "hash", "date")
+	c.rootCmd.PersistentFlags().StringP("binaries-path", "b", defaultBinariesPath(), "Path to the directory where plugins are installed")
+	_ = viper.BindPFlag("binaries-path", c.rootCmd.PersistentFlags().Lookup("binaries-path"))
 	c.addInitCmd()
 	c.rootCmd.SetOut(&outBuf)
 	c.rootCmd.SetErr(&errBuf)
@@ -149,6 +151,39 @@ func TestInitPluginRefs_AcceptsInstalledNonCoordinate(t *testing.T) {
 	}
 	if _, _, err := initPluginRefs([]string{"local/other"}, dir); err == nil {
 		t.Error("expected local/other, which is not installed, to be refused")
+	}
+}
+
+func TestInitPluginRefs_InstalledNonCoordinateVersionPin(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{`+
+		`"local/mine@local":{"name":"local/mine","version":"local","binaryPath":"local/mine"},`+
+		`"local/semver@1.2.0":{"name":"local/semver","version":"1.2.0","binaryPath":"local/semver"}}}`)
+	for _, tc := range []struct {
+		ref     string
+		wantErr string
+	}{
+		{ref: "local/mine"},
+		{ref: "local/mine@local"},
+		{ref: "local/mine@v1", wantErr: "local/mine is installed at version local, not v1"},
+		{ref: "local/mine@1.0.0", wantErr: "local/mine is installed at version local, not 1.0.0"},
+		// pvtr run drops a leading "v" before a digit, so v1.2.0 finds 1.2.0.
+		{ref: "local/semver@v1.2.0"},
+		{ref: "local/semver@1.2.0"},
+		{ref: "local/semver@v1.3.0", wantErr: "local/semver is installed at version 1.2.0, not v1.3.0"},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			_, _, err := initPluginRefs([]string{tc.ref}, dir)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected %s to be accepted, got %v", tc.ref, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected %s to be refused with %q, got %v", tc.ref, tc.wantErr, err)
+			}
+		})
 	}
 }
 
@@ -472,9 +507,13 @@ func TestWriteInitConfig_Errors(t *testing.T) {
 }
 
 func TestInitCmd_DefaultPathUsesExample(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
 	t.Chdir(t.TempDir())
 
-	stdout, _, err := runInit(t, t.TempDir())
+	stdout, _, err := runInit(t, "")
 	if err != nil {
 		t.Fatalf("init failed: %v", err)
 	}
@@ -493,6 +532,9 @@ func TestInitCmd_DefaultPathUsesExample(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("expected output to contain %q, got:\n%s", want, stdout)
 		}
+	}
+	if strings.Contains(stdout, "--binaries-path") {
+		t.Errorf("default output unexpectedly included --binaries-path: %s", stdout)
 	}
 }
 
@@ -519,7 +561,7 @@ func TestInitCmd_InstalledPluginsAndPolicyFlags(t *testing.T) {
 	if strings.Contains(stdout, "placeholders") || strings.Contains(stdout, "example plugin") {
 		t.Errorf("expected no placeholder or example notes, got:\n%s", stdout)
 	}
-	for _, want := range []string{"Check it: pvtr config validate -c " + shellQuote(path), "Run: pvtr run -c " + shellQuote(path)} {
+	for _, want := range []string{"Check it: pvtr config validate --binaries-path " + shellQuote(pluginsDir) + " -c " + shellQuote(path), "Run: pvtr run --binaries-path " + shellQuote(pluginsDir) + " -c " + shellQuote(path)} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("expected %q, got:\n%s", want, stdout)
 		}
@@ -530,17 +572,18 @@ func TestInitCmd_SiblingConfigGetsDashC(t *testing.T) {
 	for _, sibling := range []string{"config.json", "config.toml", "config.yaml"} {
 		t.Run(sibling, func(t *testing.T) {
 			t.Chdir(t.TempDir())
+			pluginsDir := t.TempDir()
 			if err := os.WriteFile(sibling, []byte("{}"), 0o600); err != nil {
 				t.Fatalf("write: %v", err)
 			}
-			stdout, _, err := runInit(t, t.TempDir(), "-p", "a/x")
+			stdout, _, err := runInit(t, pluginsDir, "-p", "a/x")
 			if err != nil {
 				t.Fatalf("init failed: %v", err)
 			}
 			for _, want := range []string{
 				"pvtr run reads " + sibling + " before config.yml",
-				"Check it: pvtr config validate -c config.yml\n",
-				"Run: pvtr run -c config.yml\n",
+				"Check it: pvtr config validate --binaries-path " + shellQuote(pluginsDir) + " -c config.yml\n",
+				"Run: pvtr run --binaries-path " + shellQuote(pluginsDir) + " -c config.yml\n",
 			} {
 				if !strings.Contains(stdout, want) {
 					t.Errorf("expected %q, got:\n%s", want, stdout)
@@ -551,12 +594,13 @@ func TestInitCmd_SiblingConfigGetsDashC(t *testing.T) {
 }
 
 func TestInitCmd_PathIsShellQuoted(t *testing.T) {
+	pluginsDir := t.TempDir()
 	path := filepath.Join(t.TempDir(), "my config's.yml")
-	stdout, _, err := runInit(t, t.TempDir(), path, "-p", "a/x")
+	stdout, _, err := runInit(t, pluginsDir, path, "-p", "a/x")
 	if err != nil {
 		t.Fatalf("init failed: %v", err)
 	}
-	want := "Run: pvtr run -c '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	want := "Run: pvtr run --binaries-path " + shellQuote(pluginsDir) + " -c '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 	if !strings.Contains(stdout, want) {
 		t.Errorf("expected %q, got:\n%s", want, stdout)
 	}
@@ -776,5 +820,89 @@ func TestInitCmd_DefaultBinariesPath(t *testing.T) {
 	cfg := parseGenerated(t, []byte(stdout))
 	if len(cfg.Targets) != 1 || cfg.Targets["home"].Plugin != "acme/home" {
 		t.Errorf("expected the plugin from ~/.privateer/bin, got %+v", cfg.Targets)
+	}
+}
+
+func TestInitCmd_NextStepsPreserveBinariesPath(t *testing.T) {
+	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatalf("creating binaries directory: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "ci config.yml")
+
+	stdout, _, err := runInit(t, "", path, "--binaries-path", pluginsDir, "-p", "a/x")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	quotedBinaries := shellQuote(pluginsDir)
+	quotedConfig := shellQuote(path)
+	for _, want := range []string{
+		"Check it: pvtr config validate --binaries-path " + quotedBinaries + " -c " + quotedConfig,
+		"Run: pvtr run --binaries-path " + quotedBinaries + " -c " + quotedConfig,
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected %q, got:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestInitCmd_ExampleHintPreservesBinariesPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatalf("creating binaries directory: %v", err)
+	}
+
+	stdout, _, err := runInit(t, "", "ci config.yml", "--binaries-path", pluginsDir)
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	quotedBinaries := shellQuote(pluginsDir)
+	for _, want := range []string{
+		"pvtr install --binaries-path " + quotedBinaries + " " + initExamplePlugin,
+		"pvtr config validate --binaries-path " + quotedBinaries + " -c 'ci config.yml'",
+		"pvtr run --binaries-path " + quotedBinaries + " -c 'ci config.yml'",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected %q, got:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestInitCmd_ConfigBinariesPathPreserved(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	pluginsDir := filepath.Join(t.TempDir(), "configured plugins")
+	configPath := filepath.Join(t.TempDir(), "pvtr.yml")
+	configData, err := yaml.Marshal(map[string]string{
+		"binaries-path": pluginsDir,
+	})
+	if err != nil {
+		t.Fatalf("marshaling config: %v", err)
+	}
+	if err := os.WriteFile(configPath, configData, 0o600); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	viper.SetConfigFile(configPath)
+	if err := viper.ReadInConfig(); err != nil {
+		t.Fatalf("reading config: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "ci config.yml")
+	stdout, _, err := runInit(t, "", path, "-p", "a/x")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	quotedBinaries := shellQuote(pluginsDir)
+	quotedConfig := shellQuote(path)
+	for _, want := range []string{
+		"pvtr config validate --binaries-path " + quotedBinaries + " -c " + quotedConfig,
+		"pvtr run --binaries-path " + quotedBinaries + " -c " + quotedConfig,
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected %q, got:\n%s", want, stdout)
+		}
 	}
 }
