@@ -37,6 +37,9 @@ Use -l info to see each check as it runs.`,
 			if c.configErr != nil {
 				return newBadUsageErrorNoUsage(c.configErr)
 			}
+			if err := preflightRunOutputs(); err != nil {
+				return err
+			}
 			exitCode := runFn(cmd.Context(), c)
 			if exitCode == 0 {
 				return nil
