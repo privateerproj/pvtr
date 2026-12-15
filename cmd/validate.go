@@ -182,6 +182,14 @@ func validationTarget(flag string) string {
 // When target is set, only that target is checked, along with the settings
 // that apply to every target.
 func validateConfig(target string) validationReport {
+	report := validateConfigSettings(target)
+	checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), report.Targets)
+	return report
+}
+
+// validateConfigSettings leaves output diagnostics to checkWriteDirectory so
+// doctor can report them in its dedicated check.
+func validateConfigSettings(target string) validationReport {
 	report := validationReport{ConfigFile: viper.ConfigFileUsed()}
 
 	if !checkConfigFile(&report) {
@@ -226,7 +234,6 @@ func validateConfig(target string) validationReport {
 		checkTarget(&report, key, name, reportedPolicy)
 		checkVars(&report, key, name, reportedVars)
 	}
-	checkWriteDirectory(&report, key, names)
 	report.Targets = names
 	return report
 }
