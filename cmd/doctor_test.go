@@ -480,6 +480,7 @@ func TestDoctorCheckHub(t *testing.T) {
 		t.Errorf("unexpected fix %q", unreachable.Fix)
 	}
 	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://bad host"), doctorFail, "the hub URL is not a valid http or https URL")
+	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://:8080"), doctorFail, "the hub URL is not a valid http or https URL")
 }
 
 func TestDoctorCheckHub_InvalidPluginList(t *testing.T) {
@@ -891,5 +892,101 @@ func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
 		if strings.Contains(out, "\n[ok]") {
 			t.Errorf("doctor report allowed newline-forged row: %q", out)
 		}
+	})
+}
+
+func TestDoctorCmd_OfflineFailsInvalidHubURL(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+
+	t.Run("from config file", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		doctorConfig(t, "hub-url: \"ftp://ci-user:s3cret@hub.example\"\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+
+		var stdout, stderr bytes.Buffer
+		c := newTestCLI(&stdout, "1.2.3", "abc", "now")
+		c.addDoctorCmd()
+		c.rootCmd.SetOut(&stdout)
+		c.rootCmd.SetErr(&stderr)
+		c.rootCmd.SetArgs([]string{"doctor", "--offline", "--json"})
+
+		err := c.rootCmd.Execute()
+		if err == nil || err.Error() != "2 checks failed" {
+			t.Fatalf("expected 2 failed checks, got %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		for _, output := range []string{stdout.String(), stderr.String()} {
+			if strings.Contains(output, "s3cret") || strings.Contains(output, "ci-user") {
+				t.Errorf("credentials leaked in doctor output:\n%s", output)
+			}
+		}
+		var report doctorReport
+		if jerr := json.Unmarshal(stdout.Bytes(), &report); jerr != nil {
+			t.Fatalf("invalid JSON: %v\n%s", jerr, stdout.String())
+		}
+		if report.Healthy {
+			t.Errorf("expected Healthy=false, got report: %+v", report)
+		}
+		var cfgCheck, hubCheck *doctorCheck
+		for i := range report.Checks {
+			switch report.Checks[i].Name {
+			case "config":
+				cfgCheck = &report.Checks[i]
+			case "hub":
+				hubCheck = &report.Checks[i]
+			}
+		}
+		if cfgCheck == nil || cfgCheck.Status != doctorFail {
+			t.Fatalf("expected failing config check, got %+v", cfgCheck)
+		}
+		expectDoctorFinding(t, *cfgCheck, "error: hub-url: the hub URL is not a valid http or https URL")
+		if hubCheck == nil || hubCheck.Status != doctorFail {
+			t.Fatalf("expected failing hub check under --offline, got %+v", hubCheck)
+		}
+		expectDoctorCheck(t, *hubCheck, doctorFail, "the hub URL is not a valid http or https URL")
+	})
+
+	t.Run("from PVTR_HUB_URL without config file", func(t *testing.T) {
+		doctorEnv(t)
+		t.Setenv("PVTR_HUB_URL", "ftp://ci-user:s3cret@hub.example")
+
+		var stdout, stderr bytes.Buffer
+		c := newTestCLI(&stdout, "1.2.3", "abc", "now")
+		c.addDoctorCmd()
+		c.rootCmd.SetOut(&stdout)
+		c.rootCmd.SetErr(&stderr)
+		c.rootCmd.SetArgs([]string{"doctor", "--offline", "--json"})
+
+		err := c.rootCmd.Execute()
+		if err == nil || err.Error() != "1 check failed" {
+			t.Fatalf("expected 1 failed check, got %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		for _, output := range []string{stdout.String(), stderr.String()} {
+			if strings.Contains(output, "s3cret") || strings.Contains(output, "ci-user") {
+				t.Errorf("credentials leaked in doctor output:\n%s", output)
+			}
+		}
+		var report doctorReport
+		if jerr := json.Unmarshal(stdout.Bytes(), &report); jerr != nil {
+			t.Fatalf("invalid JSON: %v\n%s", jerr, stdout.String())
+		}
+		if report.Healthy {
+			t.Errorf("expected Healthy=false, got report: %+v", report)
+		}
+		var cfgCheck, hubCheck *doctorCheck
+		for i := range report.Checks {
+			switch report.Checks[i].Name {
+			case "config":
+				cfgCheck = &report.Checks[i]
+			case "hub":
+				hubCheck = &report.Checks[i]
+			}
+		}
+		if cfgCheck == nil || cfgCheck.Status != doctorWarn {
+			t.Fatalf("expected warning config check without config file, got %+v", cfgCheck)
+		}
+		if hubCheck == nil || hubCheck.Status != doctorFail {
+			t.Fatalf("expected failing hub check under --offline, got %+v", hubCheck)
+		}
+		expectDoctorCheck(t, *hubCheck, doctorFail, "the hub URL is not a valid http or https URL")
 	})
 }

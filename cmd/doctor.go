@@ -144,7 +144,7 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 		doctorCheckWriteDirectory(),
 	}
 	if offline {
-		checks = append(checks, doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"})
+		checks = append(checks, doctorCheckHubOffline(ctx, harness.HubURL()))
 	} else {
 		checks = append(checks, doctorCheckHub(ctx, harness.HubURL()))
 	}
@@ -537,19 +537,9 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	check := doctorCheck{Name: "hub"}
 	ctx, cancel := context.WithTimeout(ctx, doctorHubTimeout)
 	defer cancel()
-	shown, ok := displayHubURL(hubURL)
-	var req *http.Request
-	var err error
-	if ok {
-		req, err = http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
-	}
-	if !ok || err != nil {
-		// The URL is not echoed: it can carry a password or token, and
-		// whatever fails to parse cannot be reliably redacted.
-		check.Status = doctorFail
-		check.Detail = "the hub URL is not a valid http or https URL"
-		check.Fix = "check --hub-url, hub-url in your config file, or PVTR_HUB_URL"
-		return check
+	req, shown, ok := hubPluginsRequest(ctx, hubURL)
+	if !ok {
+		return doctorInvalidHubCheck()
 	}
 	resp, err := doctorHTTPClient.Do(req)
 	if err != nil {
@@ -605,6 +595,41 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	return check
 }
 
+// doctorCheckHubOffline validates hubURL without making any network call,
+// skipping the hub reachability probe only when the URL is syntactically valid.
+func doctorCheckHubOffline(ctx context.Context, hubURL string) doctorCheck {
+	if _, _, ok := hubPluginsRequest(ctx, hubURL); !ok {
+		return doctorInvalidHubCheck()
+	}
+	return doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"}
+}
+
+func doctorInvalidHubCheck() doctorCheck {
+	// The URL is not echoed: it can carry a password or token, and
+	// whatever fails to parse cannot be reliably redacted.
+	return doctorCheck{
+		Name:   "hub",
+		Status: doctorFail,
+		Detail: "the hub URL is not a valid http or https URL",
+		Fix:    "check --hub-url, hub-url in your config file, or PVTR_HUB_URL",
+	}
+}
+
+// hubPluginsRequest validates hubURL as an http or https URL with a host and
+// builds the /v1/plugins request for it, returning the redacted scheme://host
+// display form. ok is false when hubURL fails parsing or request construction.
+func hubPluginsRequest(ctx context.Context, hubURL string) (*http.Request, string, bool) {
+	shown, ok := displayHubURL(hubURL)
+	if !ok {
+		return nil, "", false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
+	if err != nil {
+		return nil, "", false
+	}
+	return req, shown, true
+}
+
 // displayHubURL is the hub URL as doctor prints it: only its scheme and host.
 // The rest can hold a credential (a user name, password, or query token), and
 // the URL can come from a config.yml in the current directory, so nothing
@@ -612,7 +637,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 // parse as an http or https URL with a host; doctor then prints none of it.
 func displayHubURL(hubURL string) (shown string, ok bool) {
 	u, err := url.Parse(hubURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return "", false
 	}
 	return printableText(u.Scheme + "://" + u.Host), true
