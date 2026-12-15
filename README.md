@@ -59,6 +59,8 @@ PVTR_VERSION=v0.22.0 /bin/bash -c "$(curl -sSL https://raw.githubusercontent.com
 
 Without `-y` the script asks before editing your shell config, and prints the
 `PATH` line for you to add yourself if you decline or it is run unattended.
+For zsh, the PATH entry goes in `$ZDOTDIR/.zshrc` when `ZDOTDIR` is exported
+and nonempty, otherwise in `$HOME/.zshrc`.
 Installing to a directory you do not own (such as `/usr/local/bin`) requires
 `sudo`.
 
