@@ -608,7 +608,7 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 		loadConfig(t, "targets:\n  one:\n    plugin: ossf/pvtr-github-repo-scanner\n"+validPolicy, plugins)
 
 		report := validateConfig("")
-		expectFinding(t, report, severityError, "targets.one", "reinstall it with: pvtr install openssf/github-repo@0.2.0, and update plugin: in your config to openssf/github-repo")
+		expectFinding(t, report, severityError, "targets.one", "reinstall it with: pvtr install openssf/github-repo@0.2.0 --binaries-path "+shellQuote(plugins)+", and update plugin: in your config to openssf/github-repo")
 		if strings.Contains(messages(report), "pvtr install ossf/pvtr-github-repo-scanner") {
 			t.Errorf("must suggest recorded coordinate instead of manifest name:\n%s", messages(report))
 		}
@@ -790,7 +790,7 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 
 			report := validateConfig("")
 			expectFinding(t, report, severityError, "targets.unsigned", "is not signed")
-			expectFinding(t, report, severityError, "targets.marked", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>)")
+			expectFinding(t, report, severityError, "targets.marked", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id> --binaries-path "+shellQuote(plugins)+")")
 			expectFinding(t, report, severityError, "targets.marked", "update plugin: in your config to match the newly installed name")
 			if strings.Contains(messages(report), "--local") || strings.Contains(messages(report), "recover or rebuild") {
 				t.Errorf("must not suggest --local recovery when require-signed-plugins is true:\n%s", messages(report))
@@ -811,7 +811,7 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 			loadConfig(t, "require-signed-plugins: true\ntargets:\n  one:\n    plugin: acme/legacy\n"+validPolicy, plugins)
 
 			report := validateConfig("")
-			expectFinding(t, report, severityError, "targets.one", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>)")
+			expectFinding(t, report, severityError, "targets.one", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id> --binaries-path "+shellQuote(plugins)+")")
 			expectFinding(t, report, severityError, "targets.one", "update plugin: in your config to match the newly installed name")
 			if strings.Contains(messages(report), "--local") || strings.Contains(messages(report), "local binary") {
 				t.Errorf("must not offer local binary alternative when require-signed-plugins is true:\n%s", messages(report))
@@ -837,6 +837,138 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 			expectFinding(t, report, severityError, "targets.gone", "is missing; reinstall it with: pvtr install acme/gone@1.0.0")
 		})
 	})
+}
+
+// The install commands validate suggests must install into the
+// binaries-path it checked, or following them leaves the plugin missing
+// there. A plain pvtr install uses the default directory.
+func TestValidateConfig_InstallHintsUseCheckedBinariesPath(t *testing.T) {
+	// A directory with a space shows the option is quoted for a shell.
+	spaced := func(t *testing.T, dir string) string {
+		t.Helper()
+		moved := filepath.Join(t.TempDir(), "my plugins")
+		if err := os.Rename(dir, moved); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		return moved
+	}
+	plugins := spaced(t, pluginsDirFrom(t, []manifestPlugin{
+		{Name: "acme/gone", Version: "1.0.0", BinaryPath: "gone", Coordinate: "acme/gone"},
+		{Name: "local/lost", Version: "local", BinaryPath: filepath.Join("local", "lost")},
+		// A legacy entry with no recorded coordinate.
+		{Name: "acme/old", Version: "0.9.0", BinaryPath: "old"},
+	}, "gone", filepath.Join("local", "lost"), "old"))
+	loadConfig(t, "targets:\n"+
+		"  absent:\n    plugin: acme/absent\n    version: 1.2.0\n"+validPolicy+
+		"  mine:\n    plugin: local/mine\n"+validPolicy+
+		"  gone:\n    plugin: acme/gone\n"+validPolicy+
+		"  lost:\n    plugin: local/lost\n"+validPolicy+
+		"  old:\n    plugin: acme/old\n"+validPolicy, plugins)
+	option := " --binaries-path '" + plugins + "'"
+
+	report := validateConfig("")
+	expectFinding(t, report, severityError, "targets.absent", "; install it with: pvtr install acme/absent@1.2.0"+option)
+	expectFinding(t, report, severityError, "targets.mine", `; install it with: pvtr install --local <path-to-binary>`+option+` (the file must be named "mine")`)
+	expectFinding(t, report, severityError, "targets.gone", "is missing; reinstall it with: pvtr install acme/gone@1.0.0"+option)
+	expectFinding(t, report, severityError, "targets.lost", `reinstall it with: pvtr install --local <path-to-binary>`+option+` (the file must be named "lost")`)
+	expectFinding(t, report, severityError, "targets.old", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>"+option+") or as a local binary (pvtr install --local <path-to-binary>"+option+")")
+	if len(report.Findings) != 5 {
+		t.Errorf("expected 5 findings, got:\n%s", messages(report))
+	}
+
+	// Two targets with no plugin installed, for the default-directory cases.
+	const missingTargets = "targets:\n  absent:\n    plugin: acme/absent\n" + validPolicy +
+		"  mine:\n    plugin: local/mine\n" + validPolicy
+	// defaultSetup gives the test its own HOME, so the default directory is
+	// empty, and a working directory with config.yml holding content, which
+	// pvtr finds on its own, as a plain pvtr install would.
+	defaultSetup := func(t *testing.T, content string) {
+		t.Helper()
+		t.Cleanup(viper.Reset)
+		viper.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Chdir(t.TempDir())
+		if err := os.WriteFile("config.yml", []byte(content), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		command.ReadConfig()
+		viper.SetDefault("write-directory", filepath.Join(t.TempDir(), "results"))
+	}
+
+	t.Run("the default directory needs no option", func(t *testing.T) {
+		defaultSetup(t, missingTargets)
+
+		report := validateConfig("")
+		for _, f := range report.Findings {
+			if f.Scope == "targets.absent" && !strings.HasSuffix(f.Message, "; install it with: pvtr install acme/absent") {
+				t.Errorf("want the plain install command at the end, got: %q", f.Message)
+			}
+		}
+		expectFinding(t, report, severityError, "targets.mine", `; install it with: pvtr install --local <path-to-binary> (the file must be named "mine")`)
+		if strings.Contains(messages(report), "--binaries-path") {
+			t.Errorf("must not add --binaries-path for the default directory:\n%s", messages(report))
+		}
+	})
+
+	// With --config, the directory checked can be the default while
+	// ./config.yml, which a plain pvtr install reads, names another one.
+	t.Run("the default directory with --config is named", func(t *testing.T) {
+		defaultSetup(t, "binaries-path: elsewhere\n")
+		other := filepath.Join(t.TempDir(), "other.yml")
+		if err := os.WriteFile(other, []byte(missingTargets), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		viper.Reset()
+		viper.Set("config", other)
+		command.ReadConfig()
+		viper.SetDefault("write-directory", filepath.Join(t.TempDir(), "results"))
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.absent", "; install it with: pvtr install acme/absent --binaries-path "+shellQuote(defaultBinariesPath()))
+	})
+
+	// -b set to the default overrides a binaries-path in ./config.yml, which
+	// a plain pvtr install would follow.
+	t.Run("the default directory set explicitly is named", func(t *testing.T) {
+		defaultSetup(t, "binaries-path: elsewhere\n"+missingTargets)
+		viper.Set("binaries-path", defaultBinariesPath())
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.mine", "; install it with: pvtr install --local <path-to-binary> --binaries-path "+shellQuote(defaultBinariesPath())+` (the file must be named "mine")`)
+	})
+}
+
+func TestBinariesPathOption(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Reset()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	def := defaultBinariesPath()
+	for _, tc := range []struct{ dir, want string }{
+		{"", ""},
+		{def, ""},
+		{def + string(filepath.Separator), ""},
+		{"plugins", " --binaries-path plugins"},
+		{"./my plugins", " --binaries-path './my plugins'"},
+		{"it's", ` --binaries-path 'it'\''s'`},
+	} {
+		if got := binariesPathOption(tc.dir); got != tc.want {
+			t.Errorf("binariesPathOption(%q) = %q, want %q", tc.dir, got, tc.want)
+		}
+	}
+
+	// A plain pvtr install may not land in the default directory when
+	// --config or binaries-path chose it, so it is named then.
+	for _, key := range []string{"config", "binaries-path"} {
+		viper.Reset()
+		viper.Set(key, def)
+		if got, want := binariesPathOption(def), " --binaries-path "+shellQuote(def); got != want {
+			t.Errorf("with %s set: binariesPathOption(default) = %q, want %q", key, got, want)
+		}
+	}
 }
 
 func TestValidateConfig_AutoInstall(t *testing.T) {
