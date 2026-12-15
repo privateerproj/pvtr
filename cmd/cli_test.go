@@ -1168,6 +1168,98 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			t.Errorf("expected empty stderr, got %q", errBuf.String())
 		}
 	})
+
+	// An unknown shell or help topic must fail with nothing on stdout, so
+	// `pvtr completion zhs > _pvtr` does not save the help text as a script.
+	for _, badCase := range []struct {
+		args           []string
+		wantErrContain string
+	}{
+		{args: []string{"completion", "ksh"}, wantErrContain: `unknown command "ksh" for "pvtr completion"`},
+		{args: []string{"completion", "zhs"}, wantErrContain: `unknown command "zhs" for "pvtr completion"`},
+		{args: []string{"help", "nosuch"}, wantErrContain: `unknown command "nosuch" for "pvtr"`},
+		{args: []string{"help", "doctr"}, wantErrContain: "Did you mean this?"},
+		{args: []string{"help", "config", "nosuch"}, wantErrContain: `unknown command "nosuch" for "pvtr config"`},
+	} {
+		t.Run(strings.Join(badCase.args, " ")+" maps to BadUsage", func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			var errBuf bytes.Buffer
+			got, stdout := captureStdout(t, func() int {
+				c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+				c.rootCmd.SetErr(&errBuf)
+				c.rootCmd.SetArgs(badCase.args)
+				return c.execute()
+			})
+			if got != int(command.BadUsage) {
+				t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.BadUsage), stdout, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), badCase.wantErrContain) {
+				t.Errorf("expected stderr to contain %q, got %q", badCase.wantErrContain, errBuf.String())
+			}
+			if stdout != "" {
+				t.Errorf("expected empty stdout, got %q", stdout)
+			}
+		})
+	}
+
+	t.Run("completion without a shell displays help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{"completion"})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Available Commands:") || !strings.Contains(outBuf.String(), "powershell") {
+			t.Errorf("expected completion help on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("help for a nested command displays its help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{"help", "completion", "bash"})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "pvtr completion bash") {
+			t.Errorf("expected completion bash help on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
 }
 
 func TestWrapCommandValidation_PreservesPreRunHooksAndOrder(t *testing.T) {

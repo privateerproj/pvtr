@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	yaml "go.yaml.in/yaml/v3"
@@ -125,7 +126,8 @@ instead of stopping at the first one. It does not run any plugin.
 
 Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, targets whose names differ only in case, a target
-without a plugin, a plugin that is not
+without a plugin, a setting such as write or require-signed-plugins that is
+not true or false, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, a policy
 written as one comma-separated string, an unknown output, a concurrency that is not a non-negative
@@ -273,6 +275,9 @@ func checkTopLevel(report *validationReport) {
 	if output := strings.ToLower(strings.TrimSpace(viper.GetString("output"))); output != "" && !slices.Contains(validOutputTypes, output) {
 		report.add(severityError, "output", "%q is not an output type; use one of: %s", output, strings.Join(validOutputTypes, ", "))
 	}
+	for _, key := range boolSettings {
+		checkBool(report, key)
+	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
 }
@@ -296,6 +301,32 @@ func checkConcurrency(report *validationReport) {
 	raw := viper.GetString("concurrency")
 	if n, err := strconv.Atoi(raw); err != nil || n < 0 {
 		report.add(severityError, "concurrency", "%q is not a non-negative integer; pvtr run stops on it (0 means one plugin per CPU)", raw)
+	}
+}
+
+// boolSettings are the top-level settings pvtr run reads as true or false.
+var boolSettings = []string{
+	"autoinstall",
+	"benchmark",
+	"benchmark-payload-only",
+	"include-payload",
+	"invasive",
+	"require-signed-plugins",
+	"write",
+}
+
+// checkBool reports a true or false setting set to another value. pvtr run
+// reads such a value as false without saying so, which turns off a setting
+// that is on by default, such as write, or one set to turn a check on, such
+// as require-signed-plugins. YAML reads yes and on as strings, so they are
+// common examples. It accepts what viper's GetBool reads without an error.
+func checkBool(report *validationReport, key string) {
+	value := viper.Get(key)
+	if value == nil {
+		return
+	}
+	if _, err := cast.ToBoolE(value); err != nil {
+		report.add(severityError, key, "%q is not true or false, so pvtr run reads it as false; use true or false", fmt.Sprint(value))
 	}
 }
 
@@ -396,6 +427,7 @@ func checkTarget(report *validationReport, key, name string, reportedPolicy map[
 
 	checkPolicy(report, scope, key, name, reportedPolicy)
 	checkLogLevel(report, scope+".loglevel")
+	checkBool(report, scope+".invasive")
 	for _, field := range []string{"version", "policy"} {
 		checkPlaceholders(report, scope+"."+field, viper.Get(scope+"."+field))
 	}
