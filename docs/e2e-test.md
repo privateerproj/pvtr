@@ -154,6 +154,22 @@ needs no templates, hub or network. It checks that `uninstall`:
   without `local/`, and an empty version, leaving the directory as it was.
 * Still removes a plugin whose binary is already gone.
 
+## Init, validate, and env tests
+
+`test/e2e/init_validate_env_test.go` runs `pvtr init`, `pvtr config validate`,
+and `pvtr env` against stub plugins, so it needs no templates checkout, hub, or
+network:
+
+* Scaffolds a config from an installed stub plugin, validates it with
+  `config validate`, and confirms `--require-signed-plugins` refuses an
+  unsigned local plugin.
+* Refuses to overwrite an existing config without `--force`, overwrites with
+  `--force`, prints pure YAML to stdout with `init -` while keeping the empty
+  plugins hint on stderr, and rejects non-YAML output extensions.
+* Reports valid config and installed plugin states in `env --json` and text
+  output, marks deleted binaries as missing, and reports a missing explicit
+  config as `not found` while `config validate` fails.
+
 ## Output preflight and install-hint tests
 
 `test/e2e/doctor_output_test.go`, `test/e2e/run_output_test.go`, and
