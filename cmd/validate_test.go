@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -81,6 +82,9 @@ func loadConfig(t *testing.T, content, pluginsDir string) string {
 	viper.Set("config", path)
 	command.ReadConfig() // only logs a parse error, which some tests check for
 	viper.Set("binaries-path", pluginsDir)
+	// Keep the default write directory out of the working directory, which
+	// may not be writable; configs and PVTR_WRITE_DIRECTORY still override it.
+	viper.SetDefault("write-directory", filepath.Join(t.TempDir(), "results"))
 	return path
 }
 
@@ -222,7 +226,7 @@ func TestValidateConfig_Concurrency(t *testing.T) {
 		})
 	}
 
-	t.Run("unset", func(t *testing.T) {
+	t.Run("not set in the config", func(t *testing.T) {
 		loadConfig(t, target, plugins)
 		expectNoFindings(t, validateConfig(""))
 	})
@@ -231,6 +235,141 @@ func TestValidateConfig_Concurrency(t *testing.T) {
 		t.Setenv("PVTR_CONCURRENCY", "-3")
 		loadConfig(t, "concurrency: 2\n"+target, plugins)
 		expectFinding(t, validateConfig(""), severityError, "concurrency", `"-3" is not a non-negative integer`)
+	})
+}
+
+// pvtr run's plugins create the write directory when they start, and panic
+// when they cannot, so validate reports one it cannot write to, as doctor does.
+func TestValidateConfig_WriteDirectory(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	target := "targets:\n  a:\n    plugin: acme/a\n" + validPolicy
+	file := filepath.Join(t.TempDir(), "results")
+	if err := os.WriteFile(file, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withDir := func(dir string) string {
+		return fmt.Sprintf("write-directory: %q\n", dir) + target
+	}
+
+	t.Run("unset", func(t *testing.T) {
+		loadConfig(t, target, plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+	t.Run("created on the first run", func(t *testing.T) {
+		loadConfig(t, withDir(filepath.Join(t.TempDir(), "new", "results")), plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+	t.Run("a file", func(t *testing.T) {
+		loadConfig(t, withDir(file), plugins)
+		expectFinding(t, validateConfig(""), severityError, "write-directory", "pvtr run cannot write its results to "+file+": "+file+" is not a directory; move the file aside")
+	})
+	t.Run("under a file", func(t *testing.T) {
+		loadConfig(t, withDir(filepath.Join(file, "nested")), plugins)
+		expectFinding(t, validateConfig(""), severityError, "write-directory", file+" is not a directory")
+	})
+	t.Run("from PVTR_WRITE_DIRECTORY", func(t *testing.T) {
+		t.Setenv("PVTR_WRITE_DIRECTORY", file)
+		loadConfig(t, target, plugins)
+		expectFinding(t, validateConfig(""), severityError, "write-directory", "is not a directory")
+	})
+	t.Run("ignored with write off", func(t *testing.T) {
+		loadConfig(t, "write: false\n"+withDir(file), plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+	t.Run("reported once for several targets", func(t *testing.T) {
+		loadConfig(t, withDir(file)+"  b:\n    plugin: acme/a\n"+validPolicy, plugins)
+		report := validateConfig("")
+		if len(report.Findings) != 1 || report.Findings[0].Scope != "write-directory" {
+			t.Errorf("expected one write-directory finding for both targets, got:\n%s", messages(report))
+		}
+	})
+	t.Run("target directory is a file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loadConfig(t, withDir(dir), plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.write-directory",
+			"pvtr run cannot write its results to "+filepath.Join(dir, "a")+": "+filepath.Join(dir, "a")+" is not a directory")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected only the target's finding, got:\n%s", messages(report))
+		}
+	})
+	t.Run("only the checked target", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "b"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loadConfig(t, withDir(dir)+"  b:\n    plugin: acme/a\n"+validPolicy, plugins)
+		expectNoFindings(t, validateConfig("a"))
+	})
+
+	permissionTest := func(t *testing.T) {
+		t.Helper()
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not stop this user from writing")
+		}
+	}
+	lock := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	}
+	t.Run("parent not writable", func(t *testing.T) {
+		permissionTest(t)
+		parent := filepath.Join(t.TempDir(), "locked")
+		if err := os.Mkdir(parent, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		lock(t, parent)
+		loadConfig(t, withDir(filepath.Join(parent, "results")), plugins)
+		expectFinding(t, validateConfig(""), severityError, "write-directory", "is not writable")
+	})
+	t.Run("target directory not writable", func(t *testing.T) {
+		// Left behind by a run as another user, such as root in a container.
+		permissionTest(t)
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "a")
+		if err := os.Mkdir(targetDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		lock(t, targetDir)
+		loadConfig(t, withDir(dir), plugins)
+		expectFinding(t, validateConfig(""), severityError, "targets.a.write-directory", targetDir+" is not writable")
+	})
+	t.Run("write directory cannot be searched", func(t *testing.T) {
+		// Each target directory then fails to stat, but the cause is the
+		// write directory, so it is reported once and not on each target.
+		permissionTest(t)
+		dir := t.TempDir()
+		for _, name := range []string{"a", "b"} {
+			if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+		}
+		if err := os.Chmod(dir, 0o600); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		loadConfig(t, withDir(dir)+"  b:\n    plugin: acme/a\n"+validPolicy, plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "write-directory", "pvtr run cannot write its results to "+dir+": "+dir+" is not writable")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected one write-directory finding, got:\n%s", messages(report))
+		}
+	})
+	t.Run("writable target directory under a locked one", func(t *testing.T) {
+		permissionTest(t)
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "a"), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		lock(t, dir)
+		loadConfig(t, withDir(dir), plugins)
+		expectNoFindings(t, validateConfig(""))
 	})
 }
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -208,6 +209,11 @@ func doctorCheckConfig() doctorCheck {
 		return check
 	}
 	report := validateConfig(validationTarget(""))
+	// The write-directory check reports a write directory pvtr run cannot
+	// write to, so it is left out here rather than failing two checks.
+	report.Findings = slices.DeleteFunc(report.Findings, func(f finding) bool {
+		return f.Scope == "write-directory"
+	})
 	for _, f := range report.Findings {
 		line := f.Severity + ": "
 		if f.Scope != "" {
@@ -400,28 +406,71 @@ func doctorVerifyFinding(r command.VerifyResult) string {
 // nothing is created.
 func doctorCheckWriteDirectory() doctorCheck {
 	check := doctorCheck{Name: "write-directory"}
-	dir := viper.GetString("write-directory")
-	if dir == "" {
-		dir = "evaluation_results"
+	dir := writeDirectory()
+	existing, notChecked, problem := inspectWriteDirectory(dir)
+	if problem != nil {
+		check.Status = doctorFail
+		check.Detail = problem.detail
+		check.Fix = problem.fix
+		return check
 	}
-	existing := dir
+	check.Status = doctorOK
+	check.Detail = dir
+	if existing != dir {
+		check.Detail += " (created on the first run)"
+	}
+	if notChecked {
+		check.Detail += " (write access not checked on this platform)"
+	}
+	return check
+}
+
+// writeDirectory is the directory pvtr run writes results to, as the config
+// and PVTR_WRITE_DIRECTORY set it, or the SDK's default.
+func writeDirectory() string {
+	if dir := viper.GetString("write-directory"); dir != "" {
+		return dir
+	}
+	return "evaluation_results"
+}
+
+// writeDirectoryProblem is why pvtr run cannot write its results under a
+// write directory, and how to fix it. reason names the path at fault; detail
+// is how doctor words it. fix is empty when there is no one fix.
+type writeDirectoryProblem struct {
+	reason string
+	detail string
+	fix    string
+	// unreadable is set when the path at fault could not be stat'ed, which
+	// may be because its parent cannot be searched.
+	unreadable bool
+}
+
+// inspectWriteDirectory reports whether pvtr run can write its results under
+// dir, which its plugins create when it does not exist yet. existing is dir,
+// or its nearest parent that exists, which must then be a directory the user
+// can create files in. notChecked is true where that cannot be told without
+// writing, on Windows. Nothing is created.
+func inspectWriteDirectory(dir string) (existing string, notChecked bool, problem *writeDirectoryProblem) {
+	existing = dir
 	for {
 		info, err := os.Stat(existing)
 		if err == nil {
 			if !info.IsDir() {
-				check.Status = doctorFail
-				check.Detail = fmt.Sprintf("%s is not a directory", existing)
-				check.Fix = "move the file aside, or set write-directory to a directory"
-				return check
+				reason := fmt.Sprintf("%s is not a directory", existing)
+				return existing, false, &writeDirectoryProblem{
+					reason: reason,
+					detail: reason,
+					fix:    "move the file aside, or set write-directory to a directory",
+				}
 			}
 			break
 		}
 		// A file where a parent directory should be makes stat fail with
 		// ENOTDIR; keep walking up so the file itself is reported.
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			check.Status = doctorFail
-			check.Detail = fmt.Sprintf("cannot read %s: %v", existing, err)
-			return check
+			reason := fmt.Sprintf("cannot read %s: %v", existing, err)
+			return existing, false, &writeDirectoryProblem{reason: reason, detail: reason, unreadable: true}
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
@@ -430,21 +479,18 @@ func doctorCheckWriteDirectory() doctorCheck {
 		existing = parent
 	}
 	err := canCreateIn(existing)
-	if err != nil && !errors.Is(err, errWriteAccessNotChecked) {
-		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("results go to %s, but %s is not writable: %v", dir, existing, err)
-		check.Fix = "fix its permissions, or set write-directory (-w) to a writable directory"
-		return check
-	}
-	check.Status = doctorOK
-	check.Detail = dir
-	if existing != dir {
-		check.Detail += " (created on the first run)"
+	if errors.Is(err, errWriteAccessNotChecked) {
+		return existing, true, nil
 	}
 	if err != nil {
-		check.Detail += " (write access not checked on this platform)"
+		reason := fmt.Sprintf("%s is not writable: %v", existing, err)
+		return existing, false, &writeDirectoryProblem{
+			reason: reason,
+			detail: fmt.Sprintf("results go to %s, but %s", dir, reason),
+			fix:    "fix its permissions, or set write-directory (-w) to a writable directory",
+		}
 	}
-	return check
+	return existing, false, nil
 }
 
 // doctorCheckHub checks the hub answers its anonymous plugin listing, which pvtr
