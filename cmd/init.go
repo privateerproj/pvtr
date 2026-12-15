@@ -169,7 +169,7 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			}
 			refs = append(refs, r)
 		}
-		return dedupe(refs), false, nil
+		return dedupeRefs(refs), false, nil
 	}
 
 	installed, err := loadManifestPlugins(binariesPath)
@@ -241,6 +241,26 @@ func runVersion(version string) string {
 		return version[1:]
 	}
 	return version
+}
+
+// dedupeRefs drops plugin refs that name a plugin and version already given,
+// keeping the first. Versions are compared the way pvtr run reads them, so
+// "x@v1.0.0" and "x@1.0.0" are one ref: two targets for them would run the
+// same plugin version twice. An unpinned ref stays apart from a pinned one.
+func dedupeRefs(refs []string) []string {
+	seen := make(map[string]bool, len(refs))
+	out := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		key := ref
+		if plugin, version, pinned := strings.Cut(ref, "@"); pinned {
+			key = plugin + "@" + runVersion(version)
+		}
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, ref)
+		}
+	}
+	return out
 }
 
 // dedupe drops repeated values, keeping the first occurrence of each.
