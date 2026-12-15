@@ -579,6 +579,20 @@ func TestEnvCmd_JSONKeys(t *testing.T) {
 	}
 }
 
+// An explicitly empty binaries-path (an empty -b flag or binaries-path: "")
+// leaves viper empty, and install, run, list and doctor all then use the home
+// default. env must report and scan that same directory, not "".
+func TestEnvCmd_PluginsDirFallsBackWhenEmpty(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Set("binaries-path", "")
+
+	_, got := runEnvJSON(t, "env", "--json")
+
+	if want := defaultBinariesPath(); got.PluginsDir != want {
+		t.Errorf("PluginsDir = %q, want %q", got.PluginsDir, want)
+	}
+}
+
 func TestEnvCmd_JSONNoConfigNoPlugins(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	viper.Set("binaries-path", t.TempDir())
