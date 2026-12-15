@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
@@ -123,7 +124,8 @@ func (c *CLI) addConfigCmd() {
 instead of stopping at the first one. It does not run any plugin.
 
 Errors are problems that stop or break a run: a config file that is missing or
-cannot be parsed, no targets, a target without a plugin, a plugin that is not
+cannot be parsed, no targets, targets whose names differ only in case, a target
+without a plugin, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
 integer, or a value still left as a <placeholder>. Warnings are worth fixing
@@ -211,6 +213,7 @@ func validateConfig(target string) validationReport {
 		names = []string{match}
 		report.Target = match
 	}
+	checkTargetNameCase(&report, key, names)
 
 	// Shared values are reported once when several targets use them.
 	reportedVars := map[string]bool{}
@@ -306,6 +309,61 @@ func targetsKeyFor(hasTargets bool) string {
 		return "targets"
 	}
 	return "services"
+}
+
+// checkTargetNameCase reports checked targets whose names in the config file
+// differ only in case. Viper lowercases keys as it reads the file, so such
+// targets become one, and pvtr run assesses only one of them. Which one can
+// change from one run to the next.
+func checkTargetNameCase(report *validationReport, key string, checked []string) {
+	byLower := map[string][]string{}
+	for _, name := range targetNamesInFile(report.ConfigFile, key) {
+		lower := strings.ToLower(name)
+		byLower[lower] = append(byLower[lower], name)
+	}
+	for _, name := range checked {
+		spellings := byLower[name]
+		if len(spellings) < 2 {
+			continue
+		}
+		sort.Strings(spellings)
+		quoted := make([]string, len(spellings))
+		for i, s := range spellings {
+			quoted[i] = strconv.Quote(s)
+		}
+		report.add(severityError, key+"."+name, "%s differ only in case, so pvtr run reads them as one target and assesses only one of them; give each target a distinct name", strings.Join(quoted, " and "))
+	}
+}
+
+// targetNamesInFile returns the target names under key as the config file
+// spells them, before viper lowercases them. It returns nil for a file that
+// is not YAML or JSON, which a YAML parser also reads.
+func targetNamesInFile(path, key string) []string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".yml", ".yaml", ".json":
+	default:
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if yaml.Unmarshal(data, &doc) != nil {
+		return nil
+	}
+	var names []string
+	for top, value := range doc {
+		// Viper merges top-level keys that differ only in case too.
+		if !strings.EqualFold(top, key) {
+			continue
+		}
+		targets, _ := value.(map[string]any)
+		for name := range targets {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // checkTarget checks one target the way pvtr run would resolve it.
