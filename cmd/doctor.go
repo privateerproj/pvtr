@@ -244,6 +244,12 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 	info, err := os.Stat(binDir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		if link, ok := brokenSymlinkAt(binDir); ok {
+			check.Status = doctorFail
+			check.Detail = fmt.Sprintf("%s is a broken symlink", link)
+			check.Fix = "remove or repair the broken symlink, or point --binaries-path at a directory"
+			return check
+		}
 		check.Status = doctorWarn
 		check.Detail = fmt.Sprintf("%s does not exist yet", binDir)
 		check.Fix = "it is created on the first pvtr install"
@@ -472,6 +478,16 @@ func inspectWriteDirectory(dir string) (existing string, notChecked bool, proble
 			reason := fmt.Sprintf("cannot read %s: %v", existing, err)
 			return existing, false, &writeDirectoryProblem{reason: reason, detail: reason, unreadable: true}
 		}
+		// os.Stat follows symlinks and returns ErrNotExist/ENOTDIR for a broken
+		// symlink, whereas os.MkdirAll fails with EEXIST because the entry exists.
+		if linfo, lerr := os.Lstat(existing); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			reason := fmt.Sprintf("%s is a broken symlink", existing)
+			return existing, false, &writeDirectoryProblem{
+				reason: reason,
+				detail: reason,
+				fix:    "remove or repair the broken symlink, or set write-directory to a directory",
+			}
+		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
 			break
@@ -491,6 +507,30 @@ func inspectWriteDirectory(dir string) (existing string, notChecked bool, proble
 		}
 	}
 	return existing, false, nil
+}
+
+// brokenSymlinkAt reports whether path or one of its ancestors is a broken
+// symlink (an existing symlink whose target does not exist).
+func brokenSymlinkAt(path string) (string, bool) {
+	for cur := filepath.Clean(path); ; {
+		info, err := os.Lstat(cur)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				if _, statErr := os.Stat(cur); errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
+					return cur, true
+				}
+			}
+			return "", false
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
 }
 
 // doctorCheckHub checks the hub answers its anonymous plugin listing, which pvtr

@@ -285,3 +285,51 @@ func chmodRunOutputTest(t *testing.T, path string, mode os.FileMode) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
 }
+
+func TestValidateConfig_BrokenSymlinkWriteDirectory(t *testing.T) {
+	t.Run("broken symlink at write-directory fails validate and preflight", func(t *testing.T) {
+		base := t.TempDir()
+		broken := filepath.Join(base, "bad-out")
+		if err := os.Symlink(filepath.Join(base, "missing"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		cfg := fmt.Sprintf("write-directory: %q\n", broken) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "write-directory", broken+" is a broken symlink")
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "is a broken symlink") {
+			t.Errorf("preflightRunOutputs() = %v, want broken symlink error", err)
+		}
+	})
+
+	t.Run("broken symlink at target directory fails validate and preflight", func(t *testing.T) {
+		dir := t.TempDir()
+		brokenTarget := filepath.Join(dir, "a")
+		if err := os.Symlink(filepath.Join(dir, "missing"), brokenTarget); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		cfg := fmt.Sprintf("write-directory: %q\n", dir) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.write-directory", brokenTarget+" is a broken symlink")
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "is a broken symlink") {
+			t.Errorf("preflightRunOutputs() = %v, want broken symlink error", err)
+		}
+	})
+
+	t.Run("valid symlink write-directory passes validate and preflight", func(t *testing.T) {
+		base := t.TempDir()
+		realDir := filepath.Join(base, "real-out")
+		mkdirRunOutputTest(t, realDir)
+		link := filepath.Join(base, "good-out")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		cfg := fmt.Sprintf("write-directory: %q\n", link) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		expectNoFindings(t, validateConfig(""))
+		if err := preflightRunOutputs(); err != nil {
+			t.Errorf("preflightRunOutputs() = %v, want nil", err)
+		}
+	})
+}
