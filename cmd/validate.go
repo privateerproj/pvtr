@@ -127,7 +127,8 @@ Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, targets whose names differ only in case, a target
 without a plugin, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
-longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
+longer matches the digest recorded when it was installed, an empty policy, a policy
+written as one comma-separated string, an unknown output, a concurrency that is not a non-negative
 integer, a write-directory pvtr run cannot write results to, or a value
 still left as a <placeholder>. Warnings are worth fixing
 but do not stop a run, such as the legacy services key, an unknown loglevel, or
@@ -672,7 +673,8 @@ func autoinstallBlocker(plugin string) error {
 // placeholder matters only when a checked target uses that field.
 func checkPolicy(report *validationReport, scope, key, name string, reported map[string]bool) {
 	for _, field := range []string{"catalogs", "applicability"} {
-		if len(viper.GetStringSlice(key+"."+name+".policy."+field)) > 0 {
+		if values := viper.GetStringSlice(key + "." + name + ".policy." + field); len(values) > 0 {
+			checkPolicyCommas(report, scope+".policy."+field, values)
 			continue
 		}
 		globalKey := "policy." + field
@@ -684,9 +686,34 @@ func checkPolicy(report *validationReport, scope, key, name string, reported map
 			for i, value := range viper.GetStringSlice(globalKey) {
 				checkPlaceholders(report, fmt.Sprintf("%s[%d]", globalKey, i), value)
 			}
+			checkPolicyCommas(report, globalKey, viper.GetStringSlice(globalKey))
 			reported[field] = true
 		}
 	}
+}
+
+// checkPolicyCommas reports policy values that hold a comma. A policy field
+// written as one string, such as "a, b", is split on spaces only, so pvtr run asks the plugin for "a," and the plugin
+// stops the run because nothing matches. No catalog id or applicability
+// level has a comma in it.
+func checkPolicyCommas(report *validationReport, scope string, values []string) {
+	var quoted, split []string
+	hasComma := false
+	for _, value := range values {
+		quoted = append(quoted, strconv.Quote(value))
+		if strings.Contains(value, ",") {
+			hasComma = true
+		}
+		for _, part := range strings.Split(value, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				split = append(split, part)
+			}
+		}
+	}
+	if !hasComma {
+		return
+	}
+	report.add(severityError, scope, "pvtr run reads this as %s, since it splits a value on spaces and not commas, so the plugin finds nothing to match; write it as a list: [%s]", strings.Join(quoted, ", "), strings.Join(split, ", "))
 }
 
 // checkPlaceholders reports every string under value that is still a

@@ -397,6 +397,35 @@ func TestValidateConfig_LegacyServices(t *testing.T) {
 	})
 }
 
+func TestValidateConfig_PolicyCommas(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	targetWith := func(policy string) string {
+		return "targets:\n  a:\n    plugin: acme/a\n    policy:\n" + policy
+	}
+
+	t.Run("target catalogs as one string", func(t *testing.T) {
+		loadConfig(t, targetWith("      catalogs: \"osps-baseline, other\"\n      applicability: [maturity-1]\n"), plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.policy.catalogs", `pvtr run reads this as "osps-baseline,", "other"`)
+		expectFinding(t, report, severityError, "targets.a.policy.catalogs", "write it as a list: [osps-baseline, other]")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected one finding, got:\n%s", messages(report))
+		}
+	})
+	t.Run("target applicability without spaces", func(t *testing.T) {
+		loadConfig(t, targetWith("      catalogs: [osps-baseline]\n      applicability: maturity-1,maturity-2\n"), plugins)
+		expectFinding(t, validateConfig(""), severityError, "targets.a.policy.applicability", `reads this as "maturity-1,maturity-2"`)
+	})
+	t.Run("top-level policy", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: \"osps-baseline, other\"\n  applicability: [maturity-1]\ntargets:\n  a:\n    plugin: acme/a\n", plugins)
+		expectFinding(t, validateConfig(""), severityError, "policy.catalogs", "write it as a list: [osps-baseline, other]")
+	})
+	t.Run("lists and space-separated strings", func(t *testing.T) {
+		loadConfig(t, targetWith("      catalogs: [osps-baseline, other]\n      applicability: maturity-1 maturity-2\n"), plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+}
+
 func TestValidateConfig_TargetNameCase(t *testing.T) {
 	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a", "acme/b@1.0.0": "b"})
 	target := func(name, plugin string) string {
