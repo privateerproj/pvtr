@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -81,7 +80,7 @@ func (c *CLI) addDoctorCmd() {
   binaries-path    the plugins directory exists and is writable
   plugins          the installed plugins pvtr env lists, from plugins.json
   plugin-binaries  every installed version's binary matches the digest recorded at install
-  write-directory  the results directory can be created and written to
+  write-directory  log and result paths for the selected targets, skipped when writes are disabled
   hub              grc.store answers, for pvtr install and list --installable
 
 On Windows, whether a directory accepts writes cannot be told without
@@ -208,12 +207,7 @@ func doctorCheckConfig() doctorCheck {
 		check.Fix = "pvtr run needs one: pass --config, or create ./config.yml or ~/.privateer/config.yml"
 		return check
 	}
-	report := validateConfig(validationTarget(""))
-	// The write-directory check reports a write directory pvtr run cannot
-	// write to, so it is left out here rather than failing two checks.
-	report.Findings = slices.DeleteFunc(report.Findings, func(f finding) bool {
-		return f.Scope == "write-directory"
-	})
+	report := validateConfigSettings(validationTarget(""))
 	for _, f := range report.Findings {
 		line := f.Severity + ": "
 		if f.Scope != "" {
@@ -412,7 +406,33 @@ func doctorVerifyFinding(r command.VerifyResult) string {
 // nothing is created.
 func doctorCheckWriteDirectory() doctorCheck {
 	check := doctorCheck{Name: "write-directory"}
+	if !runWritesEnabled() {
+		check.Status = doctorSkip
+		check.Detail = "write is disabled"
+		return check
+	}
 	dir := writeDirectory()
+	var report validationReport
+	checked, notChecked := checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), selectedRunOutputTargets())
+	if checked {
+		switch len(report.Findings) {
+		case 0:
+			_, err := os.Stat(dir)
+			return doctorWriteDirectoryOK(check, dir, errors.Is(err, os.ErrNotExist), notChecked)
+		case 1:
+			check.Detail = report.Findings[0].Message
+		default:
+			check.Detail = fmt.Sprintf("%d output path problems", len(report.Findings))
+			for _, f := range report.Findings {
+				check.Findings = append(check.Findings, f.Scope+": "+f.Message)
+			}
+		}
+		check.Status = doctorFail
+		check.Fix = "fix the blocked output paths, or set write-directory (-w) to a writable directory"
+		return check
+	}
+
+	// With no applicable targets, diagnose the base path for a future run.
 	existing, notChecked, problem := inspectWriteDirectory(dir)
 	if problem != nil {
 		check.Status = doctorFail
@@ -420,9 +440,13 @@ func doctorCheckWriteDirectory() doctorCheck {
 		check.Fix = problem.fix
 		return check
 	}
+	return doctorWriteDirectoryOK(check, dir, existing != dir, notChecked)
+}
+
+func doctorWriteDirectoryOK(check doctorCheck, dir string, createdOnRun, notChecked bool) doctorCheck {
 	check.Status = doctorOK
 	check.Detail = dir
-	if existing != dir {
+	if createdOnRun {
 		check.Detail += " (created on the first run)"
 	}
 	if notChecked {

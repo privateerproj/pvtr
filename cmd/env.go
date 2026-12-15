@@ -14,6 +14,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/config"
 )
 
 func (c *CLI) addEnvCmd() {
@@ -122,7 +124,10 @@ func (c *CLI) collectEnvInfo() envInfo {
 		}
 	}
 
-	pluginsDir := viper.GetString("binaries-path")
+	// The same resolution install, run, list and doctor use: an empty value
+	// (an explicit -b "" or binaries-path: "") means the home default, not
+	// an empty directory.
+	pluginsDir := config.GetBinariesPath()
 
 	return envInfo{
 		Binary:     binaryPath,

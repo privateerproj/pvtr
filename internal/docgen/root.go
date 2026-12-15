@@ -49,18 +49,26 @@ func initHelpFlags(c *cobra.Command) {
 
 // PortableDefaults rewrites every flag default in the tree under home to
 // start with HomePlaceholder instead, with forward slashes, so a default such
-// as --binaries-path reads ~/.privateer/bin on every OS.
+// as --binaries-path reads ~/.privateer/bin on every OS. That includes a home
+// that is a filesystem root, such as / for a user with no home directory in a
+// container, where every absolute default is under it.
 func PortableDefaults(root *cobra.Command, home string) {
 	if home == "" {
 		return
 	}
 	home = filepath.Clean(home)
 	rewrite := func(f *pflag.Flag) {
-		def := filepath.Clean(f.DefValue)
-		if def != home && !strings.HasPrefix(def, home+string(filepath.Separator)) {
+		// Rel fails for a relative default, such as evaluation_results, and
+		// starts with .. for one outside home.
+		rel, err := filepath.Rel(home, filepath.Clean(f.DefValue))
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return
 		}
-		f.DefValue = HomePlaceholder + filepath.ToSlash(strings.TrimPrefix(def, home))
+		if rel == "." {
+			f.DefValue = HomePlaceholder
+			return
+		}
+		f.DefValue = HomePlaceholder + "/" + filepath.ToSlash(rel)
 	}
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
