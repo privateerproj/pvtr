@@ -158,6 +158,9 @@ To start from a generated file, run `pvtr init`. It writes `./config.yml` with o
 pvtr init --plugin openssf/github-repo --catalog osps-baseline --applicability maturity-1
 ```
 
+When a plugin named with `--plugin` is not installed at the requested version, `pvtr init` includes the required `pvtr install` command in its next steps.
+If the plugin manifest cannot be read, init still writes the config and asks you to check the manifest; it does not assume the plugin is missing.
+
 For a custom output path, use a filename ending in `.yml` or `.yaml`. Use `pvtr init -` to print the YAML to stdout.
 
 `openssf/github-repo` needs a GitHub token; its [example config](https://github.com/ossf/pvtr-github-repo-scanner/blob/main/example-config.yml) lists the scopes. Don't commit a config that holds a token.

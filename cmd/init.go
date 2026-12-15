@@ -118,7 +118,15 @@ by hand; see the plugin's README.`,
 			if fromExample {
 				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install%s %s\n", initExamplePlugin, binariesFlag, initExamplePlugin)
 			}
-			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, binariesPath)
+			var missing []string
+			if len(plugins) > 0 {
+				var manifestErr error
+				missing, manifestErr = missingRequestedPlugins(targets, config.GetBinariesPath())
+				if manifestErr != nil {
+					_, _ = fmt.Fprintf(notes, "Could not check installed plugins: %v; review the plugin manifest before running.\n", manifestErr)
+				}
+			}
+			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, binariesPath, missing)
 			return nil
 		},
 	}
@@ -199,6 +207,34 @@ func installedVersions(binariesPath, name string) []string {
 		}
 	}
 	return versions
+}
+
+// missingRequestedPlugins finds requested plugins absent from the manifest.
+// An unreadable manifest leaves installation state unknown; it does not
+// prevent init from writing a config for explicit --plugin values.
+func missingRequestedPlugins(targets []initTarget, binariesPath string) ([]string, error) {
+	installed, err := loadManifestPlugins(binariesPath)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, target := range targets {
+		found := false
+		for _, p := range installed {
+			if p.Name == target.Plugin && (target.Version == "" || p.Version == runVersion(target.Version)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			ref := target.Plugin
+			if target.Version != "" {
+				ref += "@" + target.Version
+			}
+			missing = append(missing, ref)
+		}
+	}
+	return missing, nil
 }
 
 // runVersion is the version pvtr run looks a pin up by: one leading "v"
@@ -382,7 +418,7 @@ func writeInitConfig(path string, data []byte, force bool) error {
 
 // printInitNextSteps tells the user what to fill in before running, and how
 // to check and run the config.
-func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPath string) {
+func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPath string, missing []string) {
 	binariesFlag := ""
 	if binariesPath != "" {
 		binariesFlag = " --binaries-path " + shellQuote(binariesPath)
@@ -399,6 +435,9 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 		}
 	}
 	_, _ = fmt.Fprintln(w, "Next steps:")
+	for _, ref := range missing {
+		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: pvtr install%s %s\n", binariesFlag, shellQuote(ref))
+	}
 	if placeholders {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
 	}
