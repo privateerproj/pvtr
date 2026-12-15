@@ -133,6 +133,8 @@ Print the installed version with `pvtr --version`. Use `pvtr version --verbose` 
 
 To check that pvtr is set up to install and run plugins, run `pvtr doctor`. Its hub check warns when a response within 1 MiB cannot be decoded as the plugin list used by `pvtr list --installable`. A larger response gives an inconclusive warning; try `pvtr list --installable` to check it directly. Use `pvtr doctor --offline` to skip the hub check.
 
+Doctor's `write-directory` check uses the selected targets' log and result paths. It skips the check when writes are disabled. Existing writable outputs can be reused in a directory that disallows file creation.
+
 To see a plugin's grc.store releases and signer next to what is installed, run `pvtr info <namespace>/<plugin_id>`.
 
 ### Step 5: Write a Config

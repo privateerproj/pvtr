@@ -177,19 +177,16 @@ func TestDoctorCheckConfig(t *testing.T) {
 		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorFail, "is not writable")
 	})
 	t.Run("target's own write directory", func(t *testing.T) {
-		// The write-directory check does not look at target directories, so
-		// a problem there stays a config finding.
 		binDir := doctorEnv(t)
 		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
-		doctorConfig(t, "targets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+		path := doctorConfig(t, "targets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "a"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		viper.Set("write-directory", dir)
-		check := doctorCheckConfig()
-		expectDoctorCheck(t, check, doctorFail, "1 error")
-		expectDoctorFinding(t, check, "error: targets.a.write-directory: ")
+		expectDoctorCheck(t, doctorCheckConfig(), doctorOK, path+" (1 target checked)")
+		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorFail, filepath.Join(dir, "a")+" is not a directory")
 	})
 	t.Run("plugin not installed", func(t *testing.T) {
 		doctorEnv(t)
@@ -332,6 +329,36 @@ func TestDoctor_DefaultBinariesPath(t *testing.T) {
 }
 
 func TestDoctorCheckWriteDirectory(t *testing.T) {
+	t.Run("write disabled skips blocked destination", func(t *testing.T) {
+		doctorEnv(t)
+		doctorConfig(t, "write: false\n")
+		blocked := filepath.Join(t.TempDir(), "results")
+		writeRunOutputTest(t, blocked, "keep")
+		viper.Set("write-directory", blocked)
+		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorSkip, "write is disabled")
+		assertRunOutputTest(t, blocked, "keep")
+	})
+	t.Run("existing outputs need no directory write access", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not stop this user from writing")
+		}
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		doctorConfig(t, runOutputTarget)
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "a")
+		mkdirRunOutputTest(t, targetDir)
+		log := filepath.Join(targetDir, "a.log")
+		result := filepath.Join(targetDir, "a.yaml")
+		writeRunOutputTest(t, log, "previous log")
+		writeRunOutputTest(t, result, "previous result")
+		chmodRunOutputTest(t, targetDir, 0o555)
+		chmodRunOutputTest(t, dir, 0o555)
+		viper.Set("write-directory", dir)
+		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorOK, dir)
+		assertRunOutputTest(t, log, "previous log")
+		assertRunOutputTest(t, result, "previous result")
+	})
 	t.Run("created on first run", func(t *testing.T) {
 		doctorEnv(t)
 		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorOK, "(created on the first run)")
