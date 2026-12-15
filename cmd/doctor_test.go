@@ -145,6 +145,33 @@ func TestDoctorCheckConfig(t *testing.T) {
 			t.Errorf("unexpected findings %q, fix %q", check.Findings, check.Fix)
 		}
 	})
+	t.Run("write directory left to its own check", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		path := doctorConfig(t, "targets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+		file := filepath.Join(t.TempDir(), "results")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		viper.Set("write-directory", file)
+		expectDoctorCheck(t, doctorCheckConfig(), doctorOK, path+" (1 target checked)")
+		expectDoctorCheck(t, doctorCheckWriteDirectory(), doctorFail, "is not a directory")
+	})
+	t.Run("target's own write directory", func(t *testing.T) {
+		// The write-directory check does not look at target directories, so
+		// a problem there stays a config finding.
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		doctorConfig(t, "targets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		viper.Set("write-directory", dir)
+		check := doctorCheckConfig()
+		expectDoctorCheck(t, check, doctorFail, "1 error")
+		expectDoctorFinding(t, check, "error: targets.a.write-directory: ")
+	})
 	t.Run("plugin not installed", func(t *testing.T) {
 		doctorEnv(t)
 		doctorConfig(t, "targets:\n  absent:\n    plugin: acme/absent\n")

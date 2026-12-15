@@ -220,6 +220,7 @@ func validateConfig(target string) validationReport {
 		checkTarget(&report, key, name, reportedPolicy)
 		checkVars(&report, key, name, reportedVars)
 	}
+	checkWriteDirectory(&report, key, names)
 	report.Targets = names
 	return report
 }
@@ -263,28 +264,46 @@ func checkTopLevel(report *validationReport) {
 	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
-	checkWriteDirectory(report)
 }
 
-// checkWriteDirectory reports a write directory pvtr run cannot write its
-// results and logs to, with the check pvtr doctor makes. pvtr run does not
-// check it first: each plugin creates the directory when it starts, and when
-// it cannot, the plugin panics and the run exits with an internal error. With
-// write off a run writes no files, so there is nothing to check.
-func checkWriteDirectory(report *validationReport) {
+// checkWriteDirectory reports the checked targets pvtr run cannot write
+// results for. Each target's plugin writes its log and results to
+// <write-directory>/<target>, creating it when it does not exist; when it
+// cannot, the plugin panics and the run exits with an internal error. A
+// problem with a target's own directory is reported on that target. One
+// higher up, such as a write directory that is a file, is the same for every
+// target and is reported once under write-directory, as pvtr doctor reports
+// it. With write off a run writes no files, so there is nothing to check.
+func checkWriteDirectory(report *validationReport, key string, targets []string) {
 	if viper.IsSet("write") && !viper.GetBool("write") {
 		return
 	}
 	dir := writeDirectory()
-	_, _, problem := inspectWriteDirectory(dir)
-	if problem == nil {
-		return
+	reportedShared := false
+	for _, name := range targets {
+		targetDir := filepath.Join(dir, name)
+		atFault, _, problem := inspectWriteDirectory(targetDir)
+		if problem == nil {
+			continue
+		}
+		if atFault == targetDir {
+			report.add(severityError, key+"."+name+".write-directory", "%s", writeDirectoryMessage(targetDir, problem))
+			continue
+		}
+		if !reportedShared {
+			report.add(severityError, "write-directory", "%s", writeDirectoryMessage(dir, problem))
+			reportedShared = true
+		}
 	}
+}
+
+// writeDirectoryMessage words a problem writing results to dir.
+func writeDirectoryMessage(dir string, problem *writeDirectoryProblem) string {
 	msg := fmt.Sprintf("pvtr run cannot write its results to %s: %s", dir, problem.reason)
 	if problem.fix != "" {
 		msg += "; " + problem.fix
 	}
-	report.add(severityError, "write-directory", "%s", msg)
+	return msg
 }
 
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run

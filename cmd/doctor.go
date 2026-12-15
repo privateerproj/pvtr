@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -208,6 +209,11 @@ func doctorCheckConfig() doctorCheck {
 		return check
 	}
 	report := validateConfig(validationTarget(""))
+	// The write-directory check reports a write directory pvtr run cannot
+	// write to, so it is left out here rather than failing two checks.
+	report.Findings = slices.DeleteFunc(report.Findings, func(f finding) bool {
+		return f.Scope == "write-directory"
+	})
 	for _, f := range report.Findings {
 		line := f.Severity + ": "
 		if f.Scope != "" {
