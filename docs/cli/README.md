@@ -25,6 +25,8 @@ Run `pvtr <command> --help` for the same text in a terminal.
 | [pvtr login](pvtr_login.md) | Sign in to grc.store (OIDC device grant) for `pvtr publish`. |
 | [pvtr logout](pvtr_logout.md) | Forget stored grc.store credentials. |
 | [pvtr outdated](pvtr_outdated.md) | Show installed plugins that have a newer version on grc.store. |
+| [pvtr plan](pvtr_plan.md) | Preview configured assessment targets and requested policy |
+| [pvtr plan compare](pvtr_plan_compare.md) | Compare two saved plan JSON files |
 | [pvtr publish](pvtr_publish.md) | Assemble, push, and sync a plugin's OCI index to grc.store. |
 | [pvtr run](pvtr_run.md) | Run plugins that have been specified in the config. |
 | [pvtr search](pvtr_search.md) | Find plugins published on grc.store by name. |

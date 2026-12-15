@@ -616,6 +616,15 @@ func checkPolicy(report *validationReport, scope, key, name string, reported map
 	}
 }
 
+// targetPolicyValues returns the target policy value, falling back to the
+// corresponding top-level list as the SDK does.
+func targetPolicyValues(key, name, field string) []string {
+	if values := viper.GetStringSlice(key + "." + name + ".policy." + field); len(values) > 0 {
+		return values
+	}
+	return viper.GetStringSlice("policy." + field)
+}
+
 // checkPlaceholders reports every string under value that is still a
 // <placeholder>, naming each by its key path.
 func checkPlaceholders(report *validationReport, scope string, value any) {

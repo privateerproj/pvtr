@@ -164,6 +164,9 @@ For a custom output path, use a filename ending in `.yml` or `.yaml`. Use `pvtr 
 
 Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a missing plugin, a plugin binary with no execute permission on Unix, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step. A top-level policy value is checked when a selected target inherits it; a target policy value overrides that field.
 
+Use [`pvtr plan` and `pvtr plan compare`](docs/plan.md) to preview what an
+assessment would evaluate and compare that scope against a saved baseline.
+
 ### Step 6: Run and Read the Results
 
 ```bash
