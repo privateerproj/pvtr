@@ -42,6 +42,13 @@ archives:
       {{- else if eq .Arch "386" }}i386
       {{- else }}{{ .Arch }}{{ end }}
       {{- if .Arm }}v{{ .Arm }}{{ end }}
+    # Listing files replaces GoReleaser's defaults, so the license and README
+    # are named here as well.
+    files:
+      - LICENSE*
+      - README*
+      - completions/*
+      - manpages/*
     # use zip for windows archives
     format_overrides:
       - goos: windows

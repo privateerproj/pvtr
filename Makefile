@@ -35,11 +35,23 @@ BUILD_LINUX_ARM64=$(call BUILD_TARGET,linux,arm64,pvtr-linux-arm64)
 BUILD_MAC_AMD64=$(call BUILD_TARGET,darwin,amd64,pvtr-darwin-amd64)
 BUILD_MAC_ARM64=$(call BUILD_TARGET,darwin,arm64,pvtr-darwin-arm64)
 
-.PHONY: build test test-race test-e2e testcov release binary tidy test-cov clean release-candidate release-nix release-nix-amd64 release-nix-arm64 release-win release-win-amd64 release-win-arm64 release-mac release-mac-amd64 release-mac-arm64 todo
+.PHONY: build docs test test-race test-e2e testcov release binary tidy test-cov clean release-candidate release-nix release-nix-amd64 release-nix-arm64 release-win release-win-amd64 release-win-arm64 release-mac release-mac-amd64 release-mac-arm64 todo
 
-build: tidy test binary
-testcov: test test-cov
-release: tidy test release-nix release-win release-mac
+# Order pipeline phases via recursive $(MAKE) so `make -j` cannot start
+# tests before tidy or compilation before tests pass (GNU Make 3.81 compatible).
+build:
+	@$(MAKE) tidy
+	@$(MAKE) test
+	@$(MAKE) binary
+
+testcov:
+	@$(MAKE) test
+	@$(MAKE) test-cov
+
+release:
+	@$(MAKE) tidy
+	@$(MAKE) test
+	@$(MAKE) release-nix release-win release-mac
 
 binary:
 	@echo "  >  Building binary ..."
@@ -50,6 +62,9 @@ test:
 ifeq ($(BASH_USABLE),)
 	@echo "  >  usable bash with go on PATH not found; skipping script tests (Go tests still run)"
 else
+ifndef PVTR_IN_MAKEFILE_TEST
+	@bash ./test/makefile_test.sh
+endif
 	@bash ./test/install_test.sh
 	@bash ./test/update_formula_test.sh
 endif
@@ -65,6 +80,12 @@ test-race:
 test-e2e:
 	@echo "  >  Running the local plugin end to end test ..."
 	@go test -count=1 -v ./test/e2e/
+
+# Regenerates docs/cli, manpages and completions from pvtr's commands. make
+# test fails while any is out of date, so run this after changing a command.
+docs:
+	@echo "  >  Writing the command reference, man pages and completions ..."
+	@go run ./internal/docgen/gendocs -out docs/cli -man manpages -completions completions
 
 tidy:
 	@echo "  >  Tidying go.mod ..."
@@ -92,7 +113,9 @@ else
 	@bash ./test/coverage.sh coverage.out $(or $(TESTCOVERAGE_THRESHOLD),80)
 endif
 
-release-candidate: tidy test
+release-candidate:
+	@$(MAKE) tidy
+	@$(MAKE) test
 	@echo "  >  Building release candidate for Linux (amd64)..."
 	$(BUILD_LINUX_AMD64) -ldflags="$(BUILD_FLAGS) -X 'main.VersionPostfix=nix-rc'"
 	@echo "  >  Building release candidate for Linux (arm64)..."

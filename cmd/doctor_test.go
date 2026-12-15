@@ -295,7 +295,11 @@ func TestDoctorCheckWriteDirectory(t *testing.T) {
 		dir := t.TempDir()
 		viper.Set("write-directory", dir)
 		check := doctorCheckWriteDirectory()
-		if check.Status != doctorOK || check.Detail != dir {
+		want := dir
+		if runtime.GOOS == "windows" {
+			want += " (write access not checked on this platform)"
+		}
+		if check.Status != doctorOK || check.Detail != want {
 			t.Errorf("got %+v", check)
 		}
 	})
@@ -385,6 +389,53 @@ func TestDoctorCheckHub(t *testing.T) {
 		t.Errorf("unexpected fix %q", unreachable.Fix)
 	}
 	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://bad host"), doctorFail, "the hub URL is not a valid http or https URL")
+}
+
+func TestDoctorCheckHub_InvalidPluginList(t *testing.T) {
+	for _, body := range []string{"<html>not a plugin list</html>", `{"items":{}}`} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/plugins" {
+					t.Errorf("unexpected request path %q", r.URL.Path)
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(srv.Close)
+
+			check := doctorCheckHub(context.Background(), srv.URL)
+			expectDoctorCheck(t, check, doctorWarn, "invalid plugin list")
+			if strings.Contains(check.Detail, body) {
+				t.Errorf("hub response appeared in diagnostic: %q", check.Detail)
+			}
+		})
+	}
+}
+
+func TestDoctorCheckHub_ResponseLimit(t *testing.T) {
+	const limit = 1 << 20
+	const prefix = `{"items":[],"padding":"`
+	const suffix = `"}`
+	padding := limit - len(prefix) - len(suffix)
+	cases := []struct {
+		name, body, status, detail string
+	}{
+		{"at limit", prefix + strings.Repeat("x", padding) + suffix, doctorOK, ""},
+		{"above limit", prefix + strings.Repeat("x", padding+1) + suffix, doctorWarn, "inconclusive"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+
+			check := doctorCheckHub(context.Background(), srv.URL)
+			expectDoctorCheck(t, check, tc.status, tc.detail)
+			if strings.Contains(check.Detail, "invalid plugin list") {
+				t.Errorf("valid plugin list was called invalid: %q", check.Detail)
+			}
+		})
+	}
 }
 
 // A hub's reason phrase is never printed, so a hostile hub cannot put escape

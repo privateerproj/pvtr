@@ -1,0 +1,70 @@
+.nh
+.TH "PVTR-BENCHMARK" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-benchmark - Time a plugin's payload retrieval and every step, and print a cost breakdown.
+
+
+.SH SYNOPSIS
+\fBpvtr benchmark <plugin-binary> [flags]\fP
+
+
+.SH DESCRIPTION
+Run a plugin once with benchmark instrumentation enabled and print a breakdown of where the time went: payload retrieval (the loader) separately from each individual assessment step, using monotonic sub-millisecond durations.
+
+.PP
+Takes the path to a compiled plugin binary — the plugin runs as a separate process, so build it first (\fBmake build\fR, or \fBgo build -o <name> .\fR) and pass the resulting executable. The named --target (or its legacy alias --service) must exist in the config file so the plugin has its vars, catalogs, and applicability.
+
+
+.SH OPTIONS
+\fB--json\fP[=false]
+	Emit the machine-readable benchmark report as JSON (for diffing runs in CI)
+
+.PP
+\fB--payload-only\fP[=false]
+	Stop after payload retrieval and time only the loader (skip assessment steps)
+
+.PP
+\fB-s\fP, \fB--service\fP=""
+	Named service from the config to evaluate (alias for --target)
+
+.PP
+\fB--target\fP=""
+	Named target from the config to evaluate (required)
+
+.PP
+\fB-w\fP, \fB--write-directory\fP=""
+	Directory for the run's results and report (default: a temp directory)
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

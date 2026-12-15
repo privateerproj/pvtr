@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -253,6 +254,56 @@ func TestPersistentPreRun_NonRunSkipsTargetLogFileAndJSON(t *testing.T) {
 	logFilePath := filepath.Join(tmpDir, "mytarget", "mytarget.log")
 	if _, err := os.Stat(logFilePath); !os.IsNotExist(err) {
 		t.Errorf("expected non-run command not to create target log file %s, but it exists", logFilePath)
+	}
+}
+
+// A run scoped to one target must leave that target's log file to the plugin,
+// which opens and truncates it for itself, and still log as JSON when the
+// results are JSON.
+func TestPersistentPreRun_ScopedRunLeavesTargetLogFileToPlugin(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	viper.Set("target", "mytarget")
+	viper.Set("write", true)
+	viper.Set("write-directory", tmpDir)
+	viper.Set("output", " JSON ")
+
+	runCmd := &cobra.Command{Use: "run"}
+	c := &CLI{}
+
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create stderr pipe: %v", err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+
+	c.persistentPreRun(runCmd, []string{})
+	c.logger.Error("json-check")
+	_ = w.Close()
+	os.Stderr = origStderr
+
+	var logBuf bytes.Buffer
+	if _, err := logBuf.ReadFrom(r); err != nil {
+		t.Fatalf("failed to read captured stderr: %v", err)
+	}
+	_ = r.Close()
+
+	var line map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(logBuf.Bytes()), &line); err != nil || line["@message"] != "json-check" {
+		t.Errorf("expected run logger to write JSON to stderr when output is json, got %q", logBuf.String())
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected run not to create anything in the write directory, the plugin's log included; found %s", entries[0].Name())
 	}
 }
 
@@ -812,6 +863,38 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
 		}
 		if !strings.Contains(errBuf.String(), "writing env output") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("doctor output failure returns InternalError", func(t *testing.T) {
+		doctorEnv(t)
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetErr(&errBuf)
+		c.addDoctorCmd()
+		c.rootCmd.SetArgs([]string{"doctor", "--offline"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing doctor output") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("config validate output failure returns InternalError", func(t *testing.T) {
+		loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n"+validPolicy,
+			pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(io.Discard, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&failingWriter{})
+		c.rootCmd.SetErr(&errBuf)
+		c.addConfigCmd()
+		c.rootCmd.SetArgs([]string{"config", "validate"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing validation report") {
 			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
 		}
 	})
@@ -1546,6 +1629,19 @@ type foreignExitCodeError struct{ code int }
 
 func (e foreignExitCodeError) Error() string { return "child exited" }
 func (e foreignExitCodeError) ExitCode() int { return e.code }
+
+func TestCLI_RootHasEveryCommand(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	root := NewCLI("", "", "").Root()
+	if root == nil || root.Name() != "pvtr" {
+		t.Fatalf("expected the pvtr root command, got %v", root)
+	}
+	for _, name := range []string{"run", "install", "list", "config"} {
+		if c, _, err := root.Find([]string{name}); err != nil || c.Name() != name {
+			t.Errorf("expected %s under the root, got %v, %v", name, c, err)
+		}
+	}
+}
 
 func TestNewCLI_CommandNamesAndAliasesAreUnique(t *testing.T) {
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")

@@ -1,0 +1,64 @@
+.nh
+.TH "PVTR" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr - Run security and compliance checks with plugins
+
+
+.SH SYNOPSIS
+\fBpvtr [flags]\fP
+
+
+.SH DESCRIPTION
+pvtr is a validation framework for security and compliance checks.
+It runs plugins against your targets and writes the results to files.
+
+.PP
+Get started:
+  pvtr list --installable   see which plugins you can install
+  pvtr install <plugin>     install one, e.g. openssf/github-repo
+  pvtr verify               check installed plugin digests
+  pvtr outdated             see which installed plugins have updates
+  pvtr uninstall <plugin>   remove an installed plugin
+  pvtr doctor               check that pvtr is set up to install and run plugins
+  pvtr info <plugin>        show a plugin's grc.store releases and signer
+  pvtr init                 write a starter config.yml
+  pvtr config validate      check the config for problems
+  pvtr run -c config.yml    run the plugins listed in your config
+
+
+.SH OPTIONS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+.PP
+\fB-v\fP, \fB--version\fP[=false]
+	version for pvtr
+
+
+.SH SEE ALSO
+\fBpvtr-benchmark(1)\fP, \fBpvtr-compare(1)\fP, \fBpvtr-completion(1)\fP, \fBpvtr-config(1)\fP, \fBpvtr-doctor(1)\fP, \fBpvtr-env(1)\fP, \fBpvtr-generate-plugin(1)\fP, \fBpvtr-info(1)\fP, \fBpvtr-init(1)\fP, \fBpvtr-install(1)\fP, \fBpvtr-list(1)\fP, \fBpvtr-login(1)\fP, \fBpvtr-logout(1)\fP, \fBpvtr-outdated(1)\fP, \fBpvtr-publish(1)\fP, \fBpvtr-run(1)\fP, \fBpvtr-search(1)\fP, \fBpvtr-uninstall(1)\fP, \fBpvtr-verify(1)\fP, \fBpvtr-version(1)\fP
