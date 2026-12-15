@@ -436,7 +436,7 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 	}
 	_, _ = fmt.Fprintln(w, "Next steps:")
 	for _, ref := range missing {
-		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: pvtr install%s %s\n", binariesFlag, shellQuote(ref))
+		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: %s\n", pluginInstallCommand(ref, binariesPath, true))
 	}
 	if placeholders {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
