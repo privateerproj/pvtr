@@ -126,7 +126,8 @@ Errors are problems that stop or break a run: a config file that is missing or
 cannot be parsed, no targets, a target without a plugin, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
-integer, or a value still left as a <placeholder>. Warnings are worth fixing
+integer, a write-directory pvtr run cannot write results to, or a value
+still left as a <placeholder>. Warnings are worth fixing
 but do not stop a run, such as the legacy services key, an unknown loglevel, or
 a missing plugin that autoinstall will install. With autoinstall on, a missing
 plugin is still an error when the installer would refuse it before reaching
@@ -262,6 +263,28 @@ func checkTopLevel(report *validationReport) {
 	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
+	checkWriteDirectory(report)
+}
+
+// checkWriteDirectory reports a write directory pvtr run cannot write its
+// results and logs to, with the check pvtr doctor makes. pvtr run does not
+// check it first: each plugin creates the directory when it starts, and when
+// it cannot, the plugin panics and the run exits with an internal error. With
+// write off a run writes no files, so there is nothing to check.
+func checkWriteDirectory(report *validationReport) {
+	if viper.IsSet("write") && !viper.GetBool("write") {
+		return
+	}
+	dir := writeDirectory()
+	_, _, problem := inspectWriteDirectory(dir)
+	if problem == nil {
+		return
+	}
+	msg := fmt.Sprintf("pvtr run cannot write its results to %s: %s", dir, problem.reason)
+	if problem.fix != "" {
+		msg += "; " + problem.fix
+	}
+	report.add(severityError, "write-directory", "%s", msg)
 }
 
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run

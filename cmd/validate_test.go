@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -231,6 +232,58 @@ func TestValidateConfig_Concurrency(t *testing.T) {
 		t.Setenv("PVTR_CONCURRENCY", "-3")
 		loadConfig(t, "concurrency: 2\n"+target, plugins)
 		expectFinding(t, validateConfig(""), severityError, "concurrency", `"-3" is not a non-negative integer`)
+	})
+}
+
+// pvtr run's plugins create the write directory when they start, and panic
+// when they cannot, so validate reports one it cannot write to, as doctor does.
+func TestValidateConfig_WriteDirectory(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	target := "targets:\n  a:\n    plugin: acme/a\n" + validPolicy
+	file := filepath.Join(t.TempDir(), "results")
+	if err := os.WriteFile(file, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withDir := func(dir string) string {
+		return fmt.Sprintf("write-directory: %q\n", dir) + target
+	}
+
+	t.Run("unset", func(t *testing.T) {
+		loadConfig(t, target, plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+	t.Run("created on the first run", func(t *testing.T) {
+		loadConfig(t, withDir(filepath.Join(t.TempDir(), "new", "results")), plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+	t.Run("a file", func(t *testing.T) {
+		loadConfig(t, withDir(file), plugins)
+		expectFinding(t, validateConfig(""), severityError, "write-directory", "pvtr run cannot write its results to "+file+": "+file+" is not a directory; move the file aside")
+	})
+	t.Run("under a file", func(t *testing.T) {
+		loadConfig(t, withDir(filepath.Join(file, "nested")), plugins)
+		expectFinding(t, validateConfig(""), severityError, "write-directory", file+" is not a directory")
+	})
+	t.Run("from PVTR_WRITE_DIRECTORY", func(t *testing.T) {
+		t.Setenv("PVTR_WRITE_DIRECTORY", file)
+		loadConfig(t, target, plugins)
+		expectFinding(t, validateConfig(""), severityError, "write-directory", "is not a directory")
+	})
+	t.Run("ignored with write off", func(t *testing.T) {
+		loadConfig(t, "write: false\n"+withDir(file), plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+	t.Run("parent not writable", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not stop this user from writing")
+		}
+		parent := filepath.Join(t.TempDir(), "locked")
+		if err := os.Mkdir(parent, 0o555); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+		loadConfig(t, withDir(filepath.Join(parent, "results")), plugins)
+		expectFinding(t, validateConfig(""), severityError, "write-directory", "is not writable")
 	})
 }
 
