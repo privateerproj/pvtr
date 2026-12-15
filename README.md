@@ -179,7 +179,7 @@ pvtr run -l info
 
 pvtr logs at `error` level by default, so a run where every check passes prints nothing. `-l info` prints each passing check as well. If the config is missing a var the plugin requires, the run stops before any check with `missing required variables: [...]`.
 
-Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
+Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it. If another `pvtr run` is still writing a target's results, the run says so and waits for it. Each results directory keeps a `.run.lock` file for this. To run the same target twice at once, give each run its own `--write-directory`.
 
 Every command and flag is described in the [command reference](docs/cli/README.md).
 
