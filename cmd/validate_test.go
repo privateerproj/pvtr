@@ -258,6 +258,39 @@ func TestValidateConfig_LegacyServices(t *testing.T) {
 	})
 }
 
+func TestValidateConfig_BoolSettings(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	target := "targets:\n  a:\n    plugin: acme/a\n" + validPolicy
+
+	for _, key := range boolSettings {
+		t.Run(key+" yes", func(t *testing.T) {
+			loadConfig(t, key+": yes\n"+target, plugins)
+			report := validateConfig("")
+			expectFinding(t, report, severityError, key, `"yes" is not true or false, so pvtr run reads it as false`)
+			if len(report.Findings) != 1 {
+				t.Errorf("expected only the %s finding, got:\n%s", key, messages(report))
+			}
+		})
+	}
+	t.Run("values GetBool reads", func(t *testing.T) {
+		loadConfig(t, "write: true\nautoinstall: false\ninvasive: \"true\"\nbenchmark: 0\ninclude-payload: FALSE\nrequire-signed-plugins: f\n"+target, plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+	t.Run("on", func(t *testing.T) {
+		loadConfig(t, "require-signed-plugins: on\n"+target, plugins)
+		expectFinding(t, validateConfig(""), severityError, "require-signed-plugins", `"on" is not true or false`)
+	})
+	t.Run("from the environment", func(t *testing.T) {
+		t.Setenv("PVTR_REQUIRE_SIGNED_PLUGINS", "yes")
+		loadConfig(t, target, plugins)
+		expectFinding(t, validateConfig(""), severityError, "require-signed-plugins", `"yes" is not true or false`)
+	})
+	t.Run("target invasive", func(t *testing.T) {
+		loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n    invasive: yes\n"+validPolicy, plugins)
+		expectFinding(t, validateConfig(""), severityError, "targets.a.invasive", `"yes" is not true or false`)
+	})
+}
+
 func TestValidateConfig_TargetNameCase(t *testing.T) {
 	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a", "acme/b@1.0.0": "b"})
 	target := func(name, plugin string) string {
