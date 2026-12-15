@@ -111,12 +111,8 @@ by hand; see the plugin's README.`,
 			if (flag == nil || !flag.Changed) && filepath.Clean(binariesPath) == filepath.Clean(defaultBinariesPath()) {
 				binariesPath = ""
 			}
-			binariesFlag := ""
-			if binariesPath != "" {
-				binariesFlag = " --binaries-path " + shellQuote(binariesPath)
-			}
 			if fromExample {
-				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install%s %s\n", initExamplePlugin, binariesFlag, initExamplePlugin)
+				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: %s\n", initExamplePlugin, pluginInstallCommand(initExamplePlugin, binariesPath, true))
 			}
 			var missing []string
 			if len(plugins) > 0 {
