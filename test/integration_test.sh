@@ -1,7 +1,5 @@
 #!/bin/sh
 
-set -x
-
 STATUS=0
 
 # expect_exit asserts that the previous command's exit code matches.
@@ -24,6 +22,10 @@ if [ -z "$GITHUB_TOKEN" ]; then
   echo "  export GITHUB_TOKEN=\$(gh auth token)"
   exit 1
 fi
+
+# Trace commands only from here on: the check above expands GITHUB_TOKEN, and
+# set -x would print it. Keep the token out of every traced command below.
+set -x
 
 # Resolve script paths and isolate all test state inside a single temp dir.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

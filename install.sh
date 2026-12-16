@@ -501,11 +501,13 @@ update_path() {
             path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         zsh)
-            config_file="$HOME/.zshrc"
+            config_file="${ZDOTDIR:-$HOME}/.zshrc"
             path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         fish)
-            config_file="$HOME/.config/fish/config.fish"
+            # fish reads its config from XDG_CONFIG_HOME when that is set, as
+            # it does the completions install_completions writes there.
+            config_file="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
             path_line="fish_add_path $(fish_quote "$install_dir")"
             ;;
         *)

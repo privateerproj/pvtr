@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,9 @@ const (
 //     (command.ErrPluginVerification / manifest.Load vs absent plugin) and
 //     install.Local's "local/" + validNameSegmentRegex naming (exact lowercase;
 //     the SDK does not export validNameSegmentRegex).
+//   - checkPolicyBlank: pluginkit.EvaluationOrchestrator.planSuites and
+//     checkApplicability (all-blank lists fail the run; mixed lists warn and
+//     continue).
 //
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
@@ -93,7 +97,11 @@ type validationReport struct {
 }
 
 func (r *validationReport) add(severity, scope, format string, args ...any) {
-	r.Findings = append(r.Findings, finding{Severity: severity, Scope: scope, Message: fmt.Sprintf(format, args...)})
+	r.Findings = append(r.Findings, finding{
+		Severity: severity,
+		Scope:    scope,
+		Message:  printableText(fmt.Sprintf(format, args...)),
+	})
 }
 
 // count returns how many findings have the given severity.
@@ -130,7 +138,7 @@ without a plugin, a setting such as write or require-signed-plugins that is
 not true or false, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, a policy
-written as one comma-separated string, an unknown output, a concurrency that is not a non-negative
+written as one comma-separated string, an unknown output, an invalid hub-url, a concurrency that is not a non-negative
 integer, a write-directory pvtr run cannot write results to, or a value
 still left as a <placeholder>. Warnings are worth fixing
 but do not stop a run, such as the legacy services key, an unknown loglevel, or
@@ -238,13 +246,17 @@ func validateConfigSettings(target string) validationReport {
 	return report
 }
 
+// noConfigFileMessage is what validate and run say when no config file was
+// found, so the two point at the same places to put one.
+const noConfigFileMessage = "no config file found: pass --config, or create ./config.yml or ~/.privateer/config.yml"
+
 // checkConfigFile reports a config file that is missing or cannot be parsed,
 // and returns false when there is nothing further to check. ReadConfig only
 // logs these failures, so they are read again here to report them.
 func checkConfigFile(report *validationReport) bool {
 	path := report.ConfigFile
 	if path == "" {
-		report.add(severityError, "", "no config file found: pass --config, or create ./config.yml or ~/.privateer/config.yml")
+		report.add(severityError, "", "%s", noConfigFileMessage)
 		return false
 	}
 	info, err := os.Stat(path)
@@ -280,6 +292,22 @@ func checkTopLevel(report *validationReport) {
 	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
+	checkHubURL(report)
+}
+
+// checkHubURL reports an effective hub-url that is not a valid http or https
+// URL (or is still a <placeholder>), using the same check as pvtr doctor's hub
+// check. The raw URL is not echoed on parse or scheme errors so embedded
+// credentials or query tokens cannot leak into terminal or CI logs.
+func checkHubURL(report *validationReport) {
+	hubURL := harness.HubURL()
+	if placeholderPattern.MatchString(hubURL) {
+		report.add(severityError, "hub-url", "still the placeholder %s", hubURL)
+		return
+	}
+	if _, _, ok := hubPluginsRequest(context.Background(), hubURL); !ok {
+		report.add(severityError, "hub-url", "the hub URL is not a valid http or https URL; check --hub-url, hub-url in your config file, or PVTR_HUB_URL")
+	}
 }
 
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run
@@ -529,7 +557,7 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 			// Skip install hints when plugins.json itself could not be read;
 			// the plugin may already be installed once the manifest is fixed.
 			if _, manifestErr := loadManifestPlugins(config.GetBinariesPath()); manifestErr == nil {
-				hint = missingPluginInstallHint(plugin, version, requireSigned)
+				hint = missingPluginInstallHint(plugin, version, config.GetBinariesPath(), requireSigned)
 			}
 		}
 		report.add(severityError, scope, "%v%s", pkg.Error, hint)
@@ -578,13 +606,8 @@ func checkPluginDigest(report *validationReport, scope, plugin, version, binaryP
 			_ = f.Close()
 		}
 	}
-	var out bytes.Buffer
-	opts := command.VerifyOptions{JSON: true, Plugins: []string{entry.Name + "@" + entry.Version}}
-	if err := command.VerifyInstalledPlugins(&out, opts); err != nil && !errors.Is(err, command.ErrVerifyFailed) {
-		return
-	}
-	var results []command.VerifyResult
-	if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+	results, err := verifyInstalledPluginsJSON(entry.Name + "@" + entry.Version)
+	if err != nil {
 		return
 	}
 	for _, r := range results {
@@ -596,28 +619,72 @@ func checkPluginDigest(report *validationReport, scope, plugin, version, binaryP
 	}
 }
 
+type verifyDecodeError struct{ err error }
+
+func (e *verifyDecodeError) Error() string { return e.err.Error() }
+func (e *verifyDecodeError) Unwrap() error { return e.err }
+
+// verifyInstalledPluginsJSON runs the SDK's verify command in JSON mode and
+// decodes its report, ignoring ErrVerifyFailed (which indicates failed plugin
+// checks rather than an execution failure).
+func verifyInstalledPluginsJSON(plugins ...string) ([]command.VerifyResult, error) {
+	var out bytes.Buffer
+	opts := command.VerifyOptions{JSON: true, Plugins: plugins}
+	if err := command.VerifyInstalledPlugins(&out, opts); err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+		return nil, err
+	}
+	var results []command.VerifyResult
+	if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+		return nil, &verifyDecodeError{err: err}
+	}
+	return results, nil
+}
+
 // missingPluginInstallHint returns the install suggestion suffix for a plugin
 // that is genuinely absent from plugins.json. Non-grc.store names (such as
 // local/...) cannot be installed with `pvtr install <name>`, and `--local` is
 // omitted when requireSigned is true because `pvtr install --local` refuses it.
-func missingPluginInstallHint(plugin, version string, requireSigned bool) string {
+// The suggested command installs into binariesPath, the directory checked.
+func missingPluginInstallHint(plugin, version, binariesPath string, requireSigned bool) string {
+	option := binariesPathOption(binariesPath)
 	if harness.ValidateCoordinate(plugin) == nil {
 		ref := plugin
 		if version != "" {
 			ref += "@" + version
 		}
-		return "; install it with: " + pluginInstallCommand(ref, "", false)
+		return "; install it with: " + pluginInstallCommand(ref, "", false) + option
 	}
 	if !requireSigned {
 		if binName, isLocal := localBinaryName(plugin); isLocal {
-			return fmt.Sprintf("; install it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+			return fmt.Sprintf("; install it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
 		}
 	}
 	return ""
 }
 
+// binariesPathOption returns the --binaries-path option a suggested pvtr
+// install needs to install into binariesPath, the directory pvtr looked in.
+// A plain pvtr install takes its directory from the config it finds on its
+// own (./config.yml, then ~/.privateer/config.yml), not from a --config this
+// command was given, so the option is left out only when binariesPath is the
+// default and neither --config nor binaries-path chose it. It goes after the
+// rest of the command, which keeps the "pvtr install <ref>" wording the hints
+// have always used.
+func binariesPathOption(binariesPath string) string {
+	if binariesPath == "" {
+		return ""
+	}
+	if filepath.Clean(binariesPath) == filepath.Clean(defaultBinariesPath()) &&
+		viper.GetString("config") == "" && !viper.IsSet("binaries-path") {
+		return ""
+	}
+	return " --binaries-path " + shellQuote(binariesPath)
+}
+
 // pluginInstallCommand builds the command shown by init and validate. Init
-// shell-quotes the reference; validate retains its existing unquoted text.
+// shell-quotes the reference and passes binariesPath; validate retains its
+// existing unquoted text and appends binariesPathOption after the command
+// instead, so its hints keep reading "pvtr install <ref>".
 func pluginInstallCommand(ref, binariesPath string, quoteRef bool) string {
 	if quoteRef {
 		ref = shellQuote(ref)
@@ -653,6 +720,7 @@ func localBinaryName(plugin string) (string, bool) {
 //   - Non-empty Coordinate: reinstall with `pvtr install <coord>[@<version>]`,
 //     also telling the user to update `plugin:` when Name differs from Coordinate.
 func missingBinaryHint(binariesPath, plugin, version, binaryPath string, requireSigned bool) string {
+	option := binariesPathOption(binariesPath)
 	entry, ok, err := lookupManifestPlugin(binariesPath, plugin, version, binaryPath)
 	if err != nil || !ok {
 		if requireSigned {
@@ -663,20 +731,20 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 	if entry.Coordinate == "" {
 		if !requireSigned {
 			if binName, isLocal := localBinaryName(entry.Name); isLocal {
-				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
 			}
-			return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>) or as a local binary (pvtr install --local <path-to-binary>), and update plugin: in your config to match the newly installed name"
+			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s) or as a local binary (pvtr install --local <path-to-binary>%s), and update plugin: in your config to match the newly installed name", option, option)
 		}
-		return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>), and update plugin: in your config to match the newly installed name"
+		return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s), and update plugin: in your config to match the newly installed name", option)
 	}
 	ref := entry.Coordinate
 	if entry.Version != "" {
 		ref += "@" + entry.Version
 	}
 	if entry.Name != entry.Coordinate {
-		return fmt.Sprintf("reinstall it with: pvtr install %s, and update plugin: in your config to %s", ref, entry.Coordinate)
+		return fmt.Sprintf("reinstall it with: pvtr install %s%s, and update plugin: in your config to %s", ref, option, entry.Coordinate)
 	}
-	return "reinstall it with: pvtr install " + ref
+	return "reinstall it with: pvtr install " + ref + option
 }
 
 // lookupManifestPlugin mirrors command.PluginPkg.getBinary's manifest lookup
@@ -727,18 +795,21 @@ func checkPolicy(report *validationReport, scope, key, name string, reported map
 	for _, field := range []string{"catalogs", "applicability"} {
 		if values := viper.GetStringSlice(key + "." + name + ".policy." + field); len(values) > 0 {
 			checkPolicyCommas(report, scope+".policy."+field, values)
+			checkPolicyBlank(report, scope+".policy."+field, values)
 			continue
 		}
 		globalKey := "policy." + field
-		if len(viper.GetStringSlice(globalKey)) == 0 {
+		globalValues := viper.GetStringSlice(globalKey)
+		if len(globalValues) == 0 {
 			report.add(severityError, scope+".policy."+field, "empty; set it on the target or at the top level")
 			continue
 		}
 		if !reported[field] {
-			for i, value := range viper.GetStringSlice(globalKey) {
+			for i, value := range globalValues {
 				checkPlaceholders(report, fmt.Sprintf("%s[%d]", globalKey, i), value)
 			}
-			checkPolicyCommas(report, globalKey, viper.GetStringSlice(globalKey))
+			checkPolicyCommas(report, globalKey, globalValues)
+			checkPolicyBlank(report, globalKey, globalValues)
 			reported[field] = true
 		}
 	}
@@ -766,6 +837,31 @@ func checkPolicyCommas(report *validationReport, scope string, values []string) 
 		return
 	}
 	report.add(severityError, scope, "pvtr run reads this as %s, since it splits a value on spaces and not commas, so the plugin finds nothing to match; write it as a list: [%s]", strings.Join(quoted, ", "), strings.Join(split, ", "))
+}
+
+// checkPolicyBlank reports blank or whitespace-only entries in a policy list.
+// When every entry is blank, pvtr run finds no matching catalog or requirement
+// and exits 4. When valid entries are also present, pvtr run warns on the
+// unmatched blank entry and continues, so validate reports a warning.
+func checkPolicyBlank(report *validationReport, scope string, values []string) {
+	blanks := 0
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			blanks++
+		}
+	}
+	if blanks == 0 {
+		return
+	}
+	if blanks == len(values) {
+		report.add(severityError, scope, "all entries are blank, so pvtr run finds nothing to match; set at least one non-blank value")
+		return
+	}
+	if blanks == 1 {
+		report.add(severityWarning, scope, "contains a blank entry that matches nothing in pvtr run; remove it")
+		return
+	}
+	report.add(severityWarning, scope, "contains %d blank entries that match nothing in pvtr run; remove them", blanks)
 }
 
 // checkPlaceholders reports every string under value that is still a
@@ -800,21 +896,21 @@ func writeValidationReport(w io.Writer, report validationReport) error {
 		return err
 	}
 	if report.ConfigFile != "" {
-		if err := write("Config: %s\n", report.ConfigFile); err != nil {
+		if err := write("Config: %s\n", printableText(report.ConfigFile)); err != nil {
 			return err
 		}
 	}
 	if report.Target != "" {
-		if err := write("Target: %s\n", report.Target); err != nil {
+		if err := write("Target: %s\n", printableText(report.Target)); err != nil {
 			return err
 		}
 	}
 	for _, f := range report.Findings {
 		var err error
 		if f.Scope == "" {
-			err = write("%s: %s\n", f.Severity, f.Message)
+			err = write("%s: %s\n", printableText(f.Severity), printableText(f.Message))
 		} else {
-			err = write("%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+			err = write("%s: %s: %s\n", printableText(f.Severity), printableText(f.Scope), printableText(f.Message))
 		}
 		if err != nil {
 			return err
@@ -822,7 +918,7 @@ func writeValidationReport(w io.Writer, report validationReport) error {
 	}
 	for _, name := range report.Targets {
 		if !targetHasFindings(report, name) {
-			if err := write("ok: %s\n", name); err != nil {
+			if err := write("ok: %s\n", printableText(name)); err != nil {
 				return err
 			}
 		}
