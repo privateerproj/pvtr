@@ -931,6 +931,34 @@ test_fish_gets_native_path_syntax() {
     assert_contains "$(cat "$work_dir/home/.config/fish/config.fish")" "fish_add_path '$work_dir/install'"
 }
 
+test_fish_path_honours_xdg_config_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/usr/local/bin/fish
+    SANDBOX_XDG_CONFIG_HOME="$work_dir/xdg-config"
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install")"
+    assert_contains "$(cat "$work_dir/xdg-config/fish/config.fish")" "fish_add_path '$work_dir/install'"
+    assert_contains "$output" "Added $work_dir/install to PATH in $work_dir/xdg-config/fish/config.fish"
+    [[ ! -e "$work_dir/home/.config/fish/config.fish" ]] || fail "must not write ~/.config/fish/config.fish, which fish does not read when XDG_CONFIG_HOME is set"
+}
+
+test_fish_path_already_in_xdg_config_is_not_added_again() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/usr/local/bin/fish
+    SANDBOX_XDG_CONFIG_HOME="$work_dir/xdg-config"
+    mkdir -p "$work_dir/xdg-config/fish"
+    printf 'fish_add_path %s\n' "$work_dir/install" > "$work_dir/xdg-config/fish/config.fish"
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install")"
+    assert_contains "$output" "already references $work_dir/install"
+    assert_equals "$(grep -c fish_add_path "$work_dir/xdg-config/fish/config.fish")" "1"
+    [[ ! -e "$work_dir/home/.config/fish/config.fish" ]] || fail "must not write ~/.config/fish/config.fish"
+}
+
 test_zsh_uses_zshrc() {
     local work_dir; setup
     trap 'rm -rf "$work_dir"' RETURN
@@ -939,6 +967,32 @@ test_zsh_uses_zshrc() {
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
     assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH='$work_dir/install':\"\$PATH\""
     [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not write .bashrc for zsh"
+}
+
+test_zsh_path_uses_zdotdir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/bin/zsh
+    local config_dir="$work_dir/zsh config" output
+    run_in_sandbox "$work_dir" 'export ZDOTDIR="$2"; update_path "$1" true' \
+        "$work_dir/install" "$config_dir" > /dev/null
+    assert_contains "$(cat "$config_dir/.zshrc")" "export PATH='$work_dir/install':\"\$PATH\""
+    [[ ! -e "$work_dir/home/.zshrc" ]] || fail "must not write HOME/.zshrc with ZDOTDIR set"
+
+    output="$(run_in_sandbox "$work_dir" 'export ZDOTDIR="$2"; update_path "$1" true' \
+        "$work_dir/install" "$config_dir" 2>&1)"
+    assert_contains "$output" "already references"
+    assert_equals "$(grep -c 'export PATH=' "$config_dir/.zshrc")" "1"
+}
+
+test_zsh_path_uses_home_when_zdotdir_unset() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/bin/zsh
+    run_in_sandbox "$work_dir" 'unset ZDOTDIR; update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH='$work_dir/install':\"\$PATH\""
 }
 
 test_unsupported_shell_prints_manual_path_instruction() {
@@ -1437,7 +1491,11 @@ test_eof_at_prompt_declines_without_aborting
 test_bash_on_macos_uses_bash_profile
 test_bash_on_linux_uses_bashrc
 test_fish_gets_native_path_syntax
+test_fish_path_honours_xdg_config_home
+test_fish_path_already_in_xdg_config_is_not_added_again
 test_zsh_uses_zshrc
+test_zsh_path_uses_zdotdir
+test_zsh_path_uses_home_when_zdotdir_unset
 test_unsupported_shell_prints_manual_path_instruction
 test_skips_path_update_when_already_on_path
 test_commented_out_path_line_is_not_treated_as_configured

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"text/tabwriter"
 
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/spf13/viper"
@@ -263,7 +264,24 @@ func TestDoctorCheckPlugins(t *testing.T) {
 	t.Run("nothing installed", func(t *testing.T) {
 		binDir := doctorEnv(t)
 		manifest, err := loadManifestPlugins(binDir)
-		expectDoctorCheck(t, doctorCheckPlugins(binDir, manifest, err), doctorWarn, "no plugins installed")
+		check := doctorCheckPlugins(binDir, manifest, err)
+		expectDoctorCheck(t, check, doctorWarn, "no plugins installed")
+		// The suggested install must go where doctor looked.
+		if want := "install one with: pvtr install <namespace>/<plugin_id> --binaries-path " + shellQuote(binDir); check.Fix != want {
+			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
+	})
+	t.Run("nothing installed in the default directory", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		binDir := defaultBinariesPath()
+		check := doctorCheckPlugins(binDir, nil, nil)
+		if want := "install one with: pvtr install <namespace>/<plugin_id>"; check.Fix != want {
+			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
 	})
 	t.Run("does not parse", func(t *testing.T) {
 		binDir := doctorEnv(t)
@@ -462,6 +480,7 @@ func TestDoctorCheckHub(t *testing.T) {
 		t.Errorf("unexpected fix %q", unreachable.Fix)
 	}
 	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://bad host"), doctorFail, "the hub URL is not a valid http or https URL")
+	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://:8080"), doctorFail, "the hub URL is not a valid http or https URL")
 }
 
 func TestDoctorCheckHub_InvalidPluginList(t *testing.T) {
@@ -811,6 +830,20 @@ func TestDoctorCheckBinariesPath_BrokenSymlink(t *testing.T) {
 		expectDoctorCheck(t, check, doctorFail, broken+" is a broken symlink")
 	})
 
+	t.Run("symlink through regular file fails as broken symlink", func(t *testing.T) {
+		base := t.TempDir()
+		regular := filepath.Join(base, "file")
+		if err := os.WriteFile(regular, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(base, "bad-enotdir")
+		if err := os.Symlink(filepath.Join(regular, "sub"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(broken)
+		expectDoctorCheck(t, check, doctorFail, broken+" is a broken symlink")
+	})
+
 	t.Run("broken symlink at parent of binaries-path fails", func(t *testing.T) {
 		base := t.TempDir()
 		brokenParent := filepath.Join(base, "bad-parent")
@@ -858,6 +891,28 @@ func TestInspectWriteDirectory_BrokenSymlink(t *testing.T) {
 		}
 	})
 
+	t.Run("symlink through regular file reports broken symlink", func(t *testing.T) {
+		base := t.TempDir()
+		regular := filepath.Join(base, "file")
+		if err := os.WriteFile(regular, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(base, "bad-enotdir")
+		if err := os.Symlink(filepath.Join(regular, "sub"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		atFault, _, problem := inspectWriteDirectory(filepath.Join(broken, "target"))
+		if problem == nil {
+			t.Fatal("expected problem for ENOTDIR symlink write-directory, got nil")
+		}
+		if atFault != broken {
+			t.Errorf("atFault = %q, want %q", atFault, broken)
+		}
+		if !strings.Contains(problem.reason, "is a broken symlink") {
+			t.Errorf("reason = %q, want broken symlink message", problem.reason)
+		}
+	})
+
 	t.Run("valid symlink to writable directory passes", func(t *testing.T) {
 		base := t.TempDir()
 		realDir := filepath.Join(base, "real-out")
@@ -872,5 +927,177 @@ func TestInspectWriteDirectory_BrokenSymlink(t *testing.T) {
 		if problem != nil {
 			t.Errorf("expected nil problem for valid symlink directory, got %+v", problem)
 		}
+	})
+}
+
+func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
+	t.Run("escapes and tabs in plugins.json are stripped", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		evil := manifestPlugin{
+			Name:       "acme/a\x1b[2J\n[ok]\thub",
+			Version:    "1.0.0\r\x07",
+			BinaryPath: "acme/a/1.0.0/bin",
+		}
+		doctorInstall(t, binDir, []manifestPlugin{evil})
+
+		manifest, err := loadManifestPlugins(binDir)
+		check := doctorCheckPlugins(binDir, manifest, err)
+		if strings.ContainsAny(check.Detail, "\x1b\x07\r\n\t") {
+			t.Errorf("plugins check detail keeps control runes: %q", check.Detail)
+		}
+		if !strings.Contains(check.Detail, "acme/a[2J[ok]hub@1.0.0") {
+			t.Errorf("expected sanitized plugin name in detail, got %q", check.Detail)
+		}
+	})
+
+	t.Run("escapes in config and write-directory are stripped", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		doctorConfig(t, "targets:\n  \"evil\\u001b[2J\":\n    plugin: \"<bad\\u001b[2J\\n[ok]>\"\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+		viper.Set("binaries-path", binDir+"\x1b[2J\n[ok]")
+		viper.Set("write-directory", filepath.Join(t.TempDir(), "out\x1b[2J\t[ok]"))
+
+		cfgCheck := doctorCheckConfig()
+		if len(cfgCheck.Findings) == 0 {
+			t.Fatal("expected config findings")
+		}
+		for _, text := range append([]string{cfgCheck.Detail, cfgCheck.Fix}, cfgCheck.Findings...) {
+			if strings.ContainsAny(text, "\x1b\r\n\t") {
+				t.Errorf("config check keeps control runes: %q", text)
+			}
+		}
+
+		binCheck := doctorCheckBinariesPath(viper.GetString("binaries-path"))
+		if strings.ContainsAny(binCheck.Detail, "\x1b\r\n\t") {
+			t.Errorf("binaries-path check keeps control runes: %q", binCheck.Detail)
+		}
+
+		writeCheck := doctorCheckWriteDirectory()
+		if strings.ContainsAny(writeCheck.Detail, "\x1b\r\n\t") {
+			t.Errorf("write-directory check keeps control runes: %q", writeCheck.Detail)
+		}
+	})
+
+	t.Run("writeDoctorReport drops escapes and control chars across fields", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := tabwriter.NewWriter(&buf, 1, 1, 1, ' ', 0)
+		report := doctorReport{
+			Version: "1.0.0\x1b[2J\n",
+			Checks: []doctorCheck{
+				{
+					Name:     "config",
+					Status:   doctorFail,
+					Detail:   "bad\x1b[31m\t\n[ok]\thub\tok",
+					Findings: []string{"error: targets.a: <foo\x1b[2J\n[ok]>"},
+					Fix:      "fix\x07\r\n\tline",
+				},
+			},
+		}
+		if err := writeDoctorReport(w, report); err != nil {
+			t.Fatalf("writeDoctorReport: %v", err)
+		}
+		out := buf.String()
+		if strings.ContainsAny(out, "\x1b\x07\r") {
+			t.Errorf("doctor report kept control bytes: %q", out)
+		}
+		if strings.Contains(out, "\n[ok]") {
+			t.Errorf("doctor report allowed newline-forged row: %q", out)
+		}
+	})
+}
+
+func TestDoctorCmd_OfflineFailsInvalidHubURL(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+
+	t.Run("from config file", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		doctorConfig(t, "hub-url: \"ftp://ci-user:s3cret@hub.example\"\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+
+		var stdout, stderr bytes.Buffer
+		c := newTestCLI(&stdout, "1.2.3", "abc", "now")
+		c.addDoctorCmd()
+		c.rootCmd.SetOut(&stdout)
+		c.rootCmd.SetErr(&stderr)
+		c.rootCmd.SetArgs([]string{"doctor", "--offline", "--json"})
+
+		err := c.rootCmd.Execute()
+		if err == nil || err.Error() != "2 checks failed" {
+			t.Fatalf("expected 2 failed checks, got %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		for _, output := range []string{stdout.String(), stderr.String()} {
+			if strings.Contains(output, "s3cret") || strings.Contains(output, "ci-user") {
+				t.Errorf("credentials leaked in doctor output:\n%s", output)
+			}
+		}
+		var report doctorReport
+		if jerr := json.Unmarshal(stdout.Bytes(), &report); jerr != nil {
+			t.Fatalf("invalid JSON: %v\n%s", jerr, stdout.String())
+		}
+		if report.Healthy {
+			t.Errorf("expected Healthy=false, got report: %+v", report)
+		}
+		var cfgCheck, hubCheck *doctorCheck
+		for i := range report.Checks {
+			switch report.Checks[i].Name {
+			case "config":
+				cfgCheck = &report.Checks[i]
+			case "hub":
+				hubCheck = &report.Checks[i]
+			}
+		}
+		if cfgCheck == nil || cfgCheck.Status != doctorFail {
+			t.Fatalf("expected failing config check, got %+v", cfgCheck)
+		}
+		expectDoctorFinding(t, *cfgCheck, "error: hub-url: the hub URL is not a valid http or https URL")
+		if hubCheck == nil || hubCheck.Status != doctorFail {
+			t.Fatalf("expected failing hub check under --offline, got %+v", hubCheck)
+		}
+		expectDoctorCheck(t, *hubCheck, doctorFail, "the hub URL is not a valid http or https URL")
+	})
+
+	t.Run("from PVTR_HUB_URL without config file", func(t *testing.T) {
+		doctorEnv(t)
+		t.Setenv("PVTR_HUB_URL", "ftp://ci-user:s3cret@hub.example")
+
+		var stdout, stderr bytes.Buffer
+		c := newTestCLI(&stdout, "1.2.3", "abc", "now")
+		c.addDoctorCmd()
+		c.rootCmd.SetOut(&stdout)
+		c.rootCmd.SetErr(&stderr)
+		c.rootCmd.SetArgs([]string{"doctor", "--offline", "--json"})
+
+		err := c.rootCmd.Execute()
+		if err == nil || err.Error() != "1 check failed" {
+			t.Fatalf("expected 1 failed check, got %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		for _, output := range []string{stdout.String(), stderr.String()} {
+			if strings.Contains(output, "s3cret") || strings.Contains(output, "ci-user") {
+				t.Errorf("credentials leaked in doctor output:\n%s", output)
+			}
+		}
+		var report doctorReport
+		if jerr := json.Unmarshal(stdout.Bytes(), &report); jerr != nil {
+			t.Fatalf("invalid JSON: %v\n%s", jerr, stdout.String())
+		}
+		if report.Healthy {
+			t.Errorf("expected Healthy=false, got report: %+v", report)
+		}
+		var cfgCheck, hubCheck *doctorCheck
+		for i := range report.Checks {
+			switch report.Checks[i].Name {
+			case "config":
+				cfgCheck = &report.Checks[i]
+			case "hub":
+				hubCheck = &report.Checks[i]
+			}
+		}
+		if cfgCheck == nil || cfgCheck.Status != doctorWarn {
+			t.Fatalf("expected warning config check without config file, got %+v", cfgCheck)
+		}
+		if hubCheck == nil || hubCheck.Status != doctorFail {
+			t.Fatalf("expected failing hub check under --offline, got %+v", hubCheck)
+		}
+		expectDoctorCheck(t, *hubCheck, doctorFail, "the hub URL is not a valid http or https URL")
 	})
 }

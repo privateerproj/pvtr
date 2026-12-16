@@ -81,6 +81,7 @@ func TestNewCLI_WriterIsNonNil(t *testing.T) {
 	}
 }
 func TestRunCmd_DoesNotPanicWithoutPersistentPreRun(t *testing.T) {
+	useRunConfig(t)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	originalRunFn := runFn
@@ -529,6 +530,27 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			wantUsageOut:   true,
 		},
 		{
+			name:           "coordinate with --local on install maps to BadUsage",
+			args:           []string{"install", "acme/scanner", "--local", "./scanner"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "a plugin coordinate cannot be used with --local or --from-config",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "coordinate with --from-config on install maps to BadUsage",
+			args:           []string{"install", "acme/scanner", "--from-config"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "a plugin coordinate cannot be used with --local or --from-config",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "--local with --from-config on install maps to BadUsage",
+			args:           []string{"install", "--local", "./scanner", "--from-config"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "--local and --from-config cannot be used together",
+			wantUsageOut:   true,
+		},
+		{
 			name:           "missing positional argument on uninstall maps to BadUsage",
 			args:           []string{"uninstall"},
 			wantCode:       int(command.BadUsage),
@@ -817,6 +839,9 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			t.Setenv("HOME", tmpHome)
 			t.Setenv("USERPROFILE", tmpHome)
 			t.Setenv("PVTR_LOGLEVEL", "")
+			if len(tc.args) > 0 && tc.args[0] == "run" {
+				useRunConfig(t)
+			}
 			t.Cleanup(viper.Reset)
 			origLogWriter := log.Writer()
 			t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -1428,6 +1453,7 @@ func TestCLI_ReuseDoesNotLeakSilenceFlags(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	useRunConfig(t)
 	t.Cleanup(viper.Reset)
 	origLogWriter := log.Writer()
 	t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -1511,6 +1537,7 @@ func TestExecuteWithContext_PropagatesContext(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	useRunConfig(t)
 	t.Cleanup(viper.Reset)
 	origLogWriter := log.Writer()
 	t.Cleanup(func() { log.SetOutput(origLogWriter) })
