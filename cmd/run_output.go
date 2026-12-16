@@ -84,6 +84,12 @@ func checkExistingRunOutputs(report *validationReport, scope, dir, target, forma
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
+			if linfo, lerr := os.Lstat(path); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+				if symErr := checkDanglingOutputSymlink(path); symErr != nil {
+					report.add(severityError, scope, "pvtr run cannot write output file %s: %v", path, symErr)
+				}
+				continue
+			}
 			needsDirectoryWrite = true
 			continue
 		}
@@ -112,6 +118,49 @@ func checkRunOutputFileAccess(path string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// checkDanglingOutputSymlink resolves a symlink whose target does not exist yet
+// and reports an error only if the target cannot be created by O_CREATE (for
+// example, missing or unwritable target parent directory).
+func checkDanglingOutputSymlink(path string) error {
+	const maxHops = 40
+	cur := path
+	for range maxHops {
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			parent := filepath.Dir(cur)
+			pinfo, perr := os.Stat(parent)
+			if perr != nil {
+				if errors.Is(perr, fs.ErrNotExist) {
+					return errors.New("is a broken symlink")
+				}
+				return perr
+			}
+			if !pinfo.IsDir() {
+				return fmt.Errorf("%s is not a directory", parent)
+			}
+			if werr := canCreateIn(parent); werr != nil && !errors.Is(werr, errWriteAccessNotChecked) {
+				return fmt.Errorf("%s is not writable: %w", parent, werr)
+			}
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return nil
+		}
+		target, err := os.Readlink(cur)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(cur), target)
+		}
+		cur = target
+	}
+	return errors.New("too many levels of symbolic links")
 }
 
 func selectedRunOutputTargets() []string {
