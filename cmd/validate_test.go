@@ -1391,3 +1391,57 @@ func TestValidateConfig_BoolSettings(t *testing.T) {
 		expectFinding(t, validateConfig(""), severityError, "targets.a.invasive", `"yes" is not true or false`)
 	})
 }
+
+func TestValidateConfig_SanitizesUntrustedOutput(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+
+	t.Run("findings from config strip escapes and newlines", func(t *testing.T) {
+		loadConfig(t, "targets:\n  \"bad\\u001b[2J\\nok: forged\":\n    plugin: \"acme/a@1.0\\u001b[31m\\nok: forged\"\n    policy:\n      catalogs: [\"<cat\\u001b[2J>\"]\n      applicability: [x]\n", plugins)
+		report := validateConfig("")
+		if len(report.Findings) == 0 {
+			t.Fatal("expected findings")
+		}
+		for _, f := range report.Findings {
+			if strings.ContainsAny(f.Message, "\x1b\r\n\t") {
+				t.Errorf("finding message kept control runes: %q", f.Message)
+			}
+		}
+
+		var buf bytes.Buffer
+		if err := writeValidationReport(&buf, report); err != nil {
+			t.Fatalf("writeValidationReport: %v", err)
+		}
+		out := buf.String()
+		if strings.ContainsAny(out, "\x1b\r\t") {
+			t.Errorf("validation output kept control bytes: %q", out)
+		}
+		if strings.Contains(out, "\nok:") {
+			t.Errorf("failing target with control chars forged or received ok line:\n%s", out)
+		}
+	})
+
+	t.Run("writeValidationReport sanitizes direct report fields", func(t *testing.T) {
+		var buf bytes.Buffer
+		report := validationReport{
+			ConfigFile: "/tmp/\x1b[2Jconfig.yml",
+			Target:     "tgt\x1b[31m\nok: forged",
+			Targets:    []string{"clean\x1b[2J\nok: forged", "broken\x1b[2J"},
+			Findings: []finding{
+				{Severity: severityError, Scope: "targets.broken\x1b[2J", Message: "bad\x1b[2J\nok: forged"},
+			},
+		}
+		if err := writeValidationReport(&buf, report); err != nil {
+			t.Fatalf("writeValidationReport: %v", err)
+		}
+		out := buf.String()
+		if strings.ContainsAny(out, "\x1b\r\t") {
+			t.Errorf("validation output kept control bytes: %q", out)
+		}
+		if strings.Contains(out, "\nok: forged") {
+			t.Errorf("validation output allowed newline-forged ok line:\n%s", out)
+		}
+		if strings.Contains(out, "ok: broken") {
+			t.Errorf("broken target with control chars was marked ok:\n%s", out)
+		}
+	})
+}

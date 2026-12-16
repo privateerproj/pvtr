@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
-	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -150,13 +149,29 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 		checks = append(checks, doctorCheckHub(ctx, harness.HubURL()))
 	}
 
-	report := doctorReport{Version: c.buildVersion, Checks: checks, Healthy: true}
+	for i, check := range checks {
+		checks[i] = sanitizeDoctorCheck(check)
+	}
+
+	report := doctorReport{Version: printableText(c.buildVersion), Checks: checks, Healthy: true}
 	for _, check := range checks {
 		if check.Status == doctorFail {
 			report.Healthy = false
 		}
 	}
 	return report
+}
+
+// sanitizeDoctorCheck drops unprintable runes from a check's text fields so
+// untrusted config values, paths, or manifest entries cannot emit terminal
+// escapes or control characters in text or JSON output.
+func sanitizeDoctorCheck(check doctorCheck) doctorCheck {
+	check.Detail = printableText(check.Detail)
+	check.Fix = printableText(check.Fix)
+	for i, f := range check.Findings {
+		check.Findings[i] = printableText(f)
+	}
+	return check
 }
 
 // doctorCheckPvtrBinary reports the running binary, and warns when the first pvtr
@@ -181,7 +196,7 @@ func doctorCheckPvtrBinary() doctorCheck {
 		check.Detail = fmt.Sprintf("%s, but %s comes first on PATH", self, onPath)
 		check.Fix = fmt.Sprintf("remove or reorder %s so the pvtr you expect runs", filepath.Dir(onPath))
 	}
-	return check
+	return sanitizeDoctorCheck(check)
 }
 
 // sameFile reports whether a and b are the same file once symlinks are
@@ -224,11 +239,11 @@ func doctorCheckConfig() doctorCheck {
 	default:
 		check.Status = doctorOK
 		check.Detail = fmt.Sprintf("%s (%s checked)", report.ConfigFile, plural(len(report.Targets), "target"))
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	check.Detail = fmt.Sprintf("%s: %s, %s", report.ConfigFile, plural(errs, "error"), plural(warns, "warning"))
 	check.Fix = "fix each finding above; pvtr config validate reports the same list"
-	return check
+	return sanitizeDoctorCheck(check)
 }
 
 // doctorCheckBinariesPath checks the plugins directory exists and is writable,
@@ -241,32 +256,32 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 		check.Status = doctorWarn
 		check.Detail = fmt.Sprintf("%s does not exist yet", binDir)
 		check.Fix = "it is created on the first pvtr install"
-		return check
+		return sanitizeDoctorCheck(check)
 	case err != nil:
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("cannot read %s: %v", binDir, err)
-		return check
+		return sanitizeDoctorCheck(check)
 	case !info.IsDir():
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%s is not a directory", binDir)
 		check.Fix = "move the file aside, or point --binaries-path at a directory"
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	err = canCreateIn(binDir)
 	switch {
 	case errors.Is(err, errWriteAccessNotChecked):
 		check.Status = doctorOK
 		check.Detail = binDir + " (write access not checked on this platform)"
-		return check
+		return sanitizeDoctorCheck(check)
 	case err != nil:
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%s is not writable: %v", binDir, err)
 		check.Fix = "pvtr install writes plugins here; fix its permissions or choose another --binaries-path"
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	check.Status = doctorOK
 	check.Detail = binDir
-	return check
+	return sanitizeDoctorCheck(check)
 }
 
 // doctorCheckPlugins lists the installed plugins the way pvtr env does, from
@@ -281,7 +296,7 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("cannot read %s: %v", path, loadErr)
 		check.Fix = "pvtr cannot find any installed plugin until it parses; restore it from a backup, or move it aside and reinstall your plugins"
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	plugins := installedPlugins(binDir, manifest)
 	if len(plugins) == 0 {
@@ -296,12 +311,12 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 			check.Status = doctorWarn
 			check.Detail = list
 			check.Fix = "reinstall each missing plugin; plugin-binaries and pvtr verify report the same check"
-			return check
+			return sanitizeDoctorCheck(check)
 		}
 	}
 	check.Status = doctorOK
 	check.Detail = list
-	return check
+	return sanitizeDoctorCheck(check)
 }
 
 // doctorCheckPluginBinaries re-checks every installed binary against the
@@ -412,7 +427,7 @@ func doctorCheckWriteDirectory() doctorCheck {
 		switch len(report.Findings) {
 		case 0:
 			_, err := os.Stat(dir)
-			return doctorWriteDirectoryOK(check, dir, errors.Is(err, os.ErrNotExist), notChecked)
+			return sanitizeDoctorCheck(doctorWriteDirectoryOK(check, dir, errors.Is(err, os.ErrNotExist), notChecked))
 		case 1:
 			check.Detail = report.Findings[0].Message
 		default:
@@ -423,7 +438,7 @@ func doctorCheckWriteDirectory() doctorCheck {
 		}
 		check.Status = doctorFail
 		check.Fix = "fix the blocked output paths, or set write-directory (-w) to a writable directory"
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 
 	// With no applicable targets, diagnose the base path for a future run.
@@ -432,9 +447,9 @@ func doctorCheckWriteDirectory() doctorCheck {
 		check.Status = doctorFail
 		check.Detail = problem.detail
 		check.Fix = problem.fix
-		return check
+		return sanitizeDoctorCheck(check)
 	}
-	return doctorWriteDirectoryOK(check, dir, existing != dir, notChecked)
+	return sanitizeDoctorCheck(doctorWriteDirectoryOK(check, dir, existing != dir, notChecked))
 }
 
 func doctorWriteDirectoryOK(check doctorCheck, dir string, createdOnRun, notChecked bool) doctorCheck {
@@ -618,26 +633,16 @@ func doctorErrorText(err error) string {
 	return printableText(err.Error())
 }
 
-// printableText drops every rune unicode.IsPrint rejects, such as escape and
-// other control characters.
-func printableText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsPrint(r) {
-			return r
-		}
-		return -1
-	}, s)
-}
-
 // writeDoctorReport prints one aligned line per check, with the fix under
 // each warning and failure, and a summary. It flushes w and returns the first
 // write or flush error.
 func writeDoctorReport(w *tabwriter.Writer, report doctorReport) error {
 	counts := map[string]int{}
-	lines := []string{fmt.Sprintf("pvtr %s\n\n", report.Version)}
+	lines := []string{fmt.Sprintf("pvtr %s\n\n", printableText(report.Version))}
 	for _, check := range report.Checks {
 		counts[check.Status]++
-		lines = append(lines, fmt.Sprintf("[%s]\t%s\t%s\n", check.Status, check.Name, check.Detail))
+		check = sanitizeDoctorCheck(check)
+		lines = append(lines, fmt.Sprintf("[%s]\t%s\t%s\n", printableText(check.Status), printableText(check.Name), check.Detail))
 		for _, f := range check.Findings {
 			lines = append(lines, fmt.Sprintf("\t\t%s\n", f))
 		}

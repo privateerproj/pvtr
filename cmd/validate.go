@@ -93,7 +93,11 @@ type validationReport struct {
 }
 
 func (r *validationReport) add(severity, scope, format string, args ...any) {
-	r.Findings = append(r.Findings, finding{Severity: severity, Scope: scope, Message: fmt.Sprintf(format, args...)})
+	r.Findings = append(r.Findings, finding{
+		Severity: severity,
+		Scope:    scope,
+		Message:  printableText(fmt.Sprintf(format, args...)),
+	})
 }
 
 // count returns how many findings have the given severity.
@@ -787,21 +791,21 @@ func writeValidationReport(w io.Writer, report validationReport) error {
 		return err
 	}
 	if report.ConfigFile != "" {
-		if err := write("Config: %s\n", report.ConfigFile); err != nil {
+		if err := write("Config: %s\n", printableText(report.ConfigFile)); err != nil {
 			return err
 		}
 	}
 	if report.Target != "" {
-		if err := write("Target: %s\n", report.Target); err != nil {
+		if err := write("Target: %s\n", printableText(report.Target)); err != nil {
 			return err
 		}
 	}
 	for _, f := range report.Findings {
 		var err error
 		if f.Scope == "" {
-			err = write("%s: %s\n", f.Severity, f.Message)
+			err = write("%s: %s\n", printableText(f.Severity), printableText(f.Message))
 		} else {
-			err = write("%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+			err = write("%s: %s: %s\n", printableText(f.Severity), printableText(f.Scope), printableText(f.Message))
 		}
 		if err != nil {
 			return err
@@ -809,7 +813,7 @@ func writeValidationReport(w io.Writer, report validationReport) error {
 	}
 	for _, name := range report.Targets {
 		if !targetHasFindings(report, name) {
-			if err := write("ok: %s\n", name); err != nil {
+			if err := write("ok: %s\n", printableText(name)); err != nil {
 				return err
 			}
 		}

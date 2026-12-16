@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"text/tabwriter"
 
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/spf13/viper"
@@ -798,4 +799,80 @@ func TestDoctorCmd_OutputFailureReturnsError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
+	t.Run("escapes and tabs in plugins.json are stripped", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		evil := manifestPlugin{
+			Name:       "acme/a\x1b[2J\n[ok]\thub",
+			Version:    "1.0.0\r\x07",
+			BinaryPath: "acme/a/1.0.0/bin",
+		}
+		doctorInstall(t, binDir, []manifestPlugin{evil})
+
+		manifest, err := loadManifestPlugins(binDir)
+		check := doctorCheckPlugins(binDir, manifest, err)
+		if strings.ContainsAny(check.Detail, "\x1b\x07\r\n\t") {
+			t.Errorf("plugins check detail keeps control runes: %q", check.Detail)
+		}
+		if !strings.Contains(check.Detail, "acme/a[2J[ok]hub@1.0.0") {
+			t.Errorf("expected sanitized plugin name in detail, got %q", check.Detail)
+		}
+	})
+
+	t.Run("escapes in config and write-directory are stripped", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		doctorConfig(t, "targets:\n  \"evil\\u001b[2J\":\n    plugin: \"<bad\\u001b[2J\\n[ok]>\"\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+		viper.Set("binaries-path", binDir+"\x1b[2J\n[ok]")
+		viper.Set("write-directory", filepath.Join(t.TempDir(), "out\x1b[2J\t[ok]"))
+
+		cfgCheck := doctorCheckConfig()
+		if len(cfgCheck.Findings) == 0 {
+			t.Fatal("expected config findings")
+		}
+		for _, text := range append([]string{cfgCheck.Detail, cfgCheck.Fix}, cfgCheck.Findings...) {
+			if strings.ContainsAny(text, "\x1b\r\n\t") {
+				t.Errorf("config check keeps control runes: %q", text)
+			}
+		}
+
+		binCheck := doctorCheckBinariesPath(viper.GetString("binaries-path"))
+		if strings.ContainsAny(binCheck.Detail, "\x1b\r\n\t") {
+			t.Errorf("binaries-path check keeps control runes: %q", binCheck.Detail)
+		}
+
+		writeCheck := doctorCheckWriteDirectory()
+		if strings.ContainsAny(writeCheck.Detail, "\x1b\r\n\t") {
+			t.Errorf("write-directory check keeps control runes: %q", writeCheck.Detail)
+		}
+	})
+
+	t.Run("writeDoctorReport drops escapes and control chars across fields", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := tabwriter.NewWriter(&buf, 1, 1, 1, ' ', 0)
+		report := doctorReport{
+			Version: "1.0.0\x1b[2J\n",
+			Checks: []doctorCheck{
+				{
+					Name:     "config",
+					Status:   doctorFail,
+					Detail:   "bad\x1b[31m\t\n[ok]\thub\tok",
+					Findings: []string{"error: targets.a: <foo\x1b[2J\n[ok]>"},
+					Fix:      "fix\x07\r\n\tline",
+				},
+			},
+		}
+		if err := writeDoctorReport(w, report); err != nil {
+			t.Fatalf("writeDoctorReport: %v", err)
+		}
+		out := buf.String()
+		if strings.ContainsAny(out, "\x1b\x07\r") {
+			t.Errorf("doctor report kept control bytes: %q", out)
+		}
+		if strings.Contains(out, "\n[ok]") {
+			t.Errorf("doctor report allowed newline-forged row: %q", out)
+		}
+	})
 }
