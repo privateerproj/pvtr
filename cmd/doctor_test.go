@@ -819,6 +819,117 @@ func TestDoctorCmd_OutputFailureReturnsError(t *testing.T) {
 	}
 }
 
+func TestDoctorCheckBinariesPath_BrokenSymlink(t *testing.T) {
+	t.Run("broken symlink at binaries-path fails", func(t *testing.T) {
+		base := t.TempDir()
+		broken := filepath.Join(base, "bad-bin")
+		if err := os.Symlink(filepath.Join(base, "missing"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(broken)
+		expectDoctorCheck(t, check, doctorFail, broken+" is a broken symlink")
+	})
+
+	t.Run("symlink through regular file fails as broken symlink", func(t *testing.T) {
+		base := t.TempDir()
+		regular := filepath.Join(base, "file")
+		if err := os.WriteFile(regular, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(base, "bad-enotdir")
+		if err := os.Symlink(filepath.Join(regular, "sub"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(broken)
+		expectDoctorCheck(t, check, doctorFail, broken+" is a broken symlink")
+	})
+
+	t.Run("broken symlink at parent of binaries-path fails", func(t *testing.T) {
+		base := t.TempDir()
+		brokenParent := filepath.Join(base, "bad-parent")
+		if err := os.Symlink(filepath.Join(base, "missing"), brokenParent); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(filepath.Join(brokenParent, "bin"))
+		expectDoctorCheck(t, check, doctorFail, brokenParent+" is a broken symlink")
+	})
+
+	t.Run("valid symlink to existing directory passes", func(t *testing.T) {
+		base := t.TempDir()
+		realDir := filepath.Join(base, "real-bin")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(base, "good-bin")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(link)
+		expectDoctorCheck(t, check, doctorOK, link)
+	})
+}
+
+func TestInspectWriteDirectory_BrokenSymlink(t *testing.T) {
+	t.Run("broken symlink at write-directory reports problem", func(t *testing.T) {
+		base := t.TempDir()
+		broken := filepath.Join(base, "bad-out")
+		if err := os.Symlink(filepath.Join(base, "missing"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(broken, "target"), 0o750); err == nil {
+			t.Fatal("expected os.MkdirAll to fail on broken symlink")
+		}
+		atFault, _, problem := inspectWriteDirectory(filepath.Join(broken, "target"))
+		if problem == nil {
+			t.Fatal("expected problem for broken symlink write-directory, got nil")
+		}
+		if atFault != broken {
+			t.Errorf("atFault = %q, want %q", atFault, broken)
+		}
+		if !strings.Contains(problem.reason, "is a broken symlink") {
+			t.Errorf("reason = %q, want broken symlink message", problem.reason)
+		}
+	})
+
+	t.Run("symlink through regular file reports broken symlink", func(t *testing.T) {
+		base := t.TempDir()
+		regular := filepath.Join(base, "file")
+		if err := os.WriteFile(regular, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(base, "bad-enotdir")
+		if err := os.Symlink(filepath.Join(regular, "sub"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		atFault, _, problem := inspectWriteDirectory(filepath.Join(broken, "target"))
+		if problem == nil {
+			t.Fatal("expected problem for ENOTDIR symlink write-directory, got nil")
+		}
+		if atFault != broken {
+			t.Errorf("atFault = %q, want %q", atFault, broken)
+		}
+		if !strings.Contains(problem.reason, "is a broken symlink") {
+			t.Errorf("reason = %q, want broken symlink message", problem.reason)
+		}
+	})
+
+	t.Run("valid symlink to writable directory passes", func(t *testing.T) {
+		base := t.TempDir()
+		realDir := filepath.Join(base, "real-out")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(base, "good-out")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		_, _, problem := inspectWriteDirectory(filepath.Join(link, "target"))
+		if problem != nil {
+			t.Errorf("expected nil problem for valid symlink directory, got %+v", problem)
+		}
+	})
+}
+
 func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
 	t.Run("escapes and tabs in plugins.json are stripped", func(t *testing.T) {
 		binDir := doctorEnv(t)
