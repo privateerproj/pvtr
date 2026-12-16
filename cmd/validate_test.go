@@ -426,6 +426,95 @@ func TestValidateConfig_PolicyCommas(t *testing.T) {
 	})
 }
 
+func TestValidateConfig_PolicyBlankEntries(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	targetWith := func(policy string) string {
+		return "targets:\n  a:\n    plugin: acme/a\n    policy:\n" + policy
+	}
+
+	t.Run("target catalogs all blank", func(t *testing.T) {
+		for _, raw := range []string{`[""]`, `["   "]`, `["", "  "]`} {
+			t.Run(raw, func(t *testing.T) {
+				loadConfig(t, targetWith("      catalogs: "+raw+"\n      applicability: [maturity-1]\n"), plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "targets.a.policy.catalogs", "all entries are blank, so pvtr run finds nothing to match")
+				if len(report.Findings) != 1 {
+					t.Errorf("expected 1 finding, got:\n%s", messages(report))
+				}
+			})
+		}
+	})
+	t.Run("target applicability all blank", func(t *testing.T) {
+		for _, raw := range []string{`[""]`, `["   "]`} {
+			t.Run(raw, func(t *testing.T) {
+				loadConfig(t, targetWith("      catalogs: [osps-baseline]\n      applicability: "+raw+"\n"), plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "targets.a.policy.applicability", "all entries are blank, so pvtr run finds nothing to match")
+				if len(report.Findings) != 1 {
+					t.Errorf("expected 1 finding, got:\n%s", messages(report))
+				}
+			})
+		}
+	})
+	t.Run("target catalogs mixed valid and blank", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw, want string
+		}{
+			{`["osps-baseline", ""]`, "contains a blank entry that matches nothing in pvtr run"},
+			{`["osps-baseline", "  ", ""]`, "contains 2 blank entries that match nothing in pvtr run"},
+		} {
+			t.Run(tc.raw, func(t *testing.T) {
+				loadConfig(t, targetWith("      catalogs: "+tc.raw+"\n      applicability: [maturity-1]\n"), plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityWarning, "targets.a.policy.catalogs", tc.want)
+				if report.count(severityError) != 0 || len(report.Findings) != 1 {
+					t.Errorf("expected 1 warning and 0 errors, got:\n%s", messages(report))
+				}
+			})
+		}
+	})
+	t.Run("target applicability mixed valid and blank", func(t *testing.T) {
+		for _, raw := range []string{`["maturity-1", ""]`, `["maturity-1", "   "]`} {
+			t.Run(raw, func(t *testing.T) {
+				loadConfig(t, targetWith("      catalogs: [osps-baseline]\n      applicability: "+raw+"\n"), plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityWarning, "targets.a.policy.applicability", "contains a blank entry that matches nothing in pvtr run")
+				if report.count(severityError) != 0 || len(report.Findings) != 1 {
+					t.Errorf("expected 1 warning and 0 errors, got:\n%s", messages(report))
+				}
+			})
+		}
+	})
+	t.Run("target all-blank overrides valid top-level policy", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [osps-baseline]\n  applicability: [maturity-1]\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [\"\"]\n", plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.policy.catalogs", "all entries are blank")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected 1 finding, got:\n%s", messages(report))
+		}
+	})
+	t.Run("top-level all-blank inherited by multiple targets reported once", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [\"\"]\n  applicability: [maturity-1]\ntargets:\n  a:\n    plugin: acme/a\n  b:\n    plugin: acme/a\n", plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "policy.catalogs", "all entries are blank")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected 1 finding, got:\n%s", messages(report))
+		}
+	})
+	t.Run("top-level mixed inherited reported once", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [osps-baseline]\n  applicability: [\"maturity-1\", \"\"]\ntargets:\n  a:\n    plugin: acme/a\n  b:\n    plugin: acme/a\n", plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityWarning, "policy.applicability", "contains a blank entry")
+		if report.count(severityError) != 0 || len(report.Findings) != 1 {
+			t.Errorf("expected 1 warning and 0 errors, got:\n%s", messages(report))
+		}
+	})
+	t.Run("top-level blank overridden by valid target", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [\"\"]\n  applicability: [maturity-1]\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [osps-baseline]\n", plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+}
+
 func TestValidateConfig_TargetNameCase(t *testing.T) {
 	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a", "acme/b@1.0.0": "b"})
 	target := func(name, plugin string) string {

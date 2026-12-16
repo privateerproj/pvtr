@@ -56,6 +56,9 @@ const (
 //     (command.ErrPluginVerification / manifest.Load vs absent plugin) and
 //     install.Local's "local/" + validNameSegmentRegex naming (exact lowercase;
 //     the SDK does not export validNameSegmentRegex).
+//   - checkPolicyBlank: pluginkit.EvaluationOrchestrator.planSuites and
+//     checkApplicability (all-blank lists fail the run; mixed lists warn and
+//     continue).
 //
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
@@ -714,18 +717,21 @@ func checkPolicy(report *validationReport, scope, key, name string, reported map
 	for _, field := range []string{"catalogs", "applicability"} {
 		if values := viper.GetStringSlice(key + "." + name + ".policy." + field); len(values) > 0 {
 			checkPolicyCommas(report, scope+".policy."+field, values)
+			checkPolicyBlank(report, scope+".policy."+field, values)
 			continue
 		}
 		globalKey := "policy." + field
-		if len(viper.GetStringSlice(globalKey)) == 0 {
+		globalValues := viper.GetStringSlice(globalKey)
+		if len(globalValues) == 0 {
 			report.add(severityError, scope+".policy."+field, "empty; set it on the target or at the top level")
 			continue
 		}
 		if !reported[field] {
-			for i, value := range viper.GetStringSlice(globalKey) {
+			for i, value := range globalValues {
 				checkPlaceholders(report, fmt.Sprintf("%s[%d]", globalKey, i), value)
 			}
-			checkPolicyCommas(report, globalKey, viper.GetStringSlice(globalKey))
+			checkPolicyCommas(report, globalKey, globalValues)
+			checkPolicyBlank(report, globalKey, globalValues)
 			reported[field] = true
 		}
 	}
@@ -753,6 +759,31 @@ func checkPolicyCommas(report *validationReport, scope string, values []string) 
 		return
 	}
 	report.add(severityError, scope, "pvtr run reads this as %s, since it splits a value on spaces and not commas, so the plugin finds nothing to match; write it as a list: [%s]", strings.Join(quoted, ", "), strings.Join(split, ", "))
+}
+
+// checkPolicyBlank reports blank or whitespace-only entries in a policy list.
+// When every entry is blank, pvtr run finds no matching catalog or requirement
+// and exits 4. When valid entries are also present, pvtr run warns on the
+// unmatched blank entry and continues, so validate reports a warning.
+func checkPolicyBlank(report *validationReport, scope string, values []string) {
+	blanks := 0
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			blanks++
+		}
+	}
+	if blanks == 0 {
+		return
+	}
+	if blanks == len(values) {
+		report.add(severityError, scope, "all entries are blank, so pvtr run finds nothing to match; set at least one non-blank value")
+		return
+	}
+	if blanks == 1 {
+		report.add(severityWarning, scope, "contains a blank entry that matches nothing in pvtr run; remove it")
+		return
+	}
+	report.add(severityWarning, scope, "contains %d blank entries that match nothing in pvtr run; remove them", blanks)
 }
 
 // checkPlaceholders reports every string under value that is still a
