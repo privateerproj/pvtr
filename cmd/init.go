@@ -164,6 +164,13 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 					return nil, false, fmt.Errorf("invalid --plugin value %q: %w", r, err)
 				}
 				if pinned && !slices.Contains(versions, runVersion(version)) {
+					// A manifest entry can record its version with a leading "v"
+					// ("v1"), while pvtr run looks a pin up by the version with that
+					// "v" dropped ("1"). Saying "installed at version v1, not v1"
+					// would contradict itself, so name the lookup instead.
+					if slices.Contains(versions, version) {
+						return nil, false, fmt.Errorf("invalid --plugin value %q: %s is installed at version %s, but pvtr run looks a pin of %s up as %s, so it cannot select that entry; drop @%s", r, plugin, strings.Join(versions, ", "), version, runVersion(version), version)
+					}
 					return nil, false, fmt.Errorf("invalid --plugin value %q: %s is installed at version %s, not %s; drop @%s", r, plugin, strings.Join(versions, ", "), version, version)
 				}
 			}
@@ -202,6 +209,9 @@ func installedVersions(binariesPath, name string) []string {
 			versions = append(versions, p.Version)
 		}
 	}
+	// The manifest is a map, so the order it yields varies between runs; sort
+	// the versions so the message quoting them is stable.
+	sort.Strings(versions)
 	return versions
 }
 

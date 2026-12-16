@@ -204,6 +204,41 @@ func TestInitPluginRefs_InstalledNonCoordinateVersionPin(t *testing.T) {
 	}
 }
 
+func TestInitPluginRefs_PinOnVPrefixedInstalledVersion(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{`+
+		`"local/legacy@v1":{"name":"local/legacy","version":"v1","binaryPath":"legacy"}}}`)
+
+	_, _, err := initPluginRefs([]string{"local/legacy@v1"}, dir)
+	if err == nil {
+		t.Fatal("expected a pin of v1 on an entry recorded as v1 to be refused")
+	}
+	if !strings.Contains(err.Error(), "looks a pin of v1 up as 1") {
+		t.Fatalf("expected the error to name the lookup pvtr run does, got %v", err)
+	}
+	if strings.Contains(err.Error(), "not v1") {
+		t.Fatalf("error contradicts itself: %v", err)
+	}
+}
+
+func TestInstalledVersions_Sorted(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{`+
+		`"local/multi@2.0.0":{"name":"local/multi","version":"2.0.0","binaryPath":"multi"},`+
+		`"local/multi@1.0.0":{"name":"local/multi","version":"1.0.0","binaryPath":"multi"}}}`)
+
+	got := installedVersions(dir, "local/multi")
+	want := []string{"1.0.0", "2.0.0"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("expected %v, got %v", want, got)
+		}
+	}
+}
+
 func TestInitPluginRefs_FromManifest(t *testing.T) {
 	dir := t.TempDir()
 	writeManifest(t, dir, `{"plugins":{
