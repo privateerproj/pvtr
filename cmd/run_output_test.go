@@ -372,6 +372,72 @@ func TestValidateConfig_BrokenSymlinkOutputFile(t *testing.T) {
 		}
 	})
 
+	t.Run("dangling symlink to not-yet-created file in existing writable dir passes", func(t *testing.T) {
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "a")
+		mkdirRunOutputTest(t, targetDir)
+
+		otherWritable := filepath.Join(dir, "logs")
+		mkdirRunOutputTest(t, otherWritable)
+		danglingLog := filepath.Join(targetDir, "a.log")
+		if err := os.Symlink(filepath.Join(otherWritable, "new.log"), danglingLog); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		danglingResult := filepath.Join(targetDir, "a.yaml")
+		if err := os.Symlink("new-result.yaml", danglingResult); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+
+		cfg := fmt.Sprintf("write-directory: %q\n", dir) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		expectNoFindings(t, validateConfig(""))
+		if err := preflightRunOutputs(); err != nil {
+			t.Errorf("preflightRunOutputs() = %v, want nil", err)
+		}
+		check := doctorCheckWriteDirectory()
+		if check.Status != doctorOK {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want ok", check)
+		}
+
+		// Confirm O_CREATE actually writes through both dangling symlinks.
+		for _, p := range []string{danglingLog, danglingResult} {
+			f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o640)
+			if err != nil {
+				t.Fatalf("os.OpenFile(%s): %v", p, err)
+			}
+			_ = f.Close()
+		}
+	})
+
+	t.Run("dangling symlink under read-only parent fails validate, preflight, and doctor", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not prevent creating files here")
+		}
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "a")
+		mkdirRunOutputTest(t, targetDir)
+
+		roDir := filepath.Join(dir, "readonly")
+		mkdirRunOutputTest(t, roDir)
+		danglingLog := filepath.Join(targetDir, "a.log")
+		if err := os.Symlink(filepath.Join(roDir, "new.log"), danglingLog); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		chmodRunOutputTest(t, roDir, 0o555)
+
+		cfg := fmt.Sprintf("write-directory: %q\n", dir) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.write-directory", "is not writable")
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "is not writable") {
+			t.Errorf("preflightRunOutputs() = %v, want not writable error", err)
+		}
+		check := doctorCheckWriteDirectory()
+		if check.Status != doctorFail || !strings.Contains(strings.Join(check.Findings, "\n")+check.Detail, "is not writable") {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want fail reporting not writable", check)
+		}
+	})
+
 	t.Run("valid symlink to existing writable output file passes validate and preflight", func(t *testing.T) {
 		dir := t.TempDir()
 		targetDir := filepath.Join(dir, "a")
