@@ -569,6 +569,37 @@ func TestValidateConfig_BinaryDigest(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_UnreadableBinaryWithDigest(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix file permissions")
+	}
+	recorded := func(name, version, binaryPath, digest string) manifestPlugin {
+		return manifestPlugin{Name: name, Version: version, BinaryPath: binaryPath, Coordinate: name, BinaryDigest: digest}
+	}
+	plugins := pluginsDirFrom(t, []manifestPlugin{
+		recorded("acme/unreadable", "1.0.0", "unreadable", doctorBinaryDigest()),
+		recorded("acme/unrecorded", "1.0.0", "unrecorded", ""),
+	})
+	for _, name := range []string{"unreadable", "unrecorded"} {
+		p := filepath.Join(plugins, name)
+		if err := os.Chmod(p, 0o111); err != nil {
+			t.Fatalf("chmod %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
+	}
+
+	loadConfig(t, "targets:\n"+
+		"  unreadable:\n    plugin: acme/unreadable\n"+validPolicy+
+		"  unrecorded:\n    plugin: acme/unrecorded\n"+validPolicy, plugins)
+
+	report := validateConfig("")
+	expectFinding(t, report, severityError, "targets.unreadable", "cannot read the binary for plugin acme/unreadable")
+	expectFinding(t, report, severityError, "targets.unreadable", "restore read permission or reinstall the plugin")
+	if len(report.Findings) != 1 {
+		t.Errorf("expected unrecorded execute-only binary to pass and only 1 finding, got:\n%s", messages(report))
+	}
+}
+
 func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 	t.Run("local plugin with missing binary", func(t *testing.T) {
 		plugins := pluginsDirFrom(t, []manifestPlugin{

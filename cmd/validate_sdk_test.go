@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -522,4 +523,52 @@ func TestSDKMirror_NotInstalledClassification(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSDKMirror_UnreadableBinaryDigest(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix file permissions")
+	}
+
+	t.Run("execute-only binary with recorded digest fails both validate and run", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/unreadable", Version: "1.0.0", BinaryPath: "unreadable", Coordinate: "acme/unreadable", BinaryDigest: doctorBinaryDigest()},
+		})
+		bin := filepath.Join(plugins, "unreadable")
+		if err := os.Chmod(bin, 0o111); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(bin, 0o755) })
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/unreadable\n"+validPolicy, plugins)
+
+		validateRejects := hasError(validateConfig(""), "targets.one")
+		sdkRejects := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
+		if !validateRejects || !sdkRejects {
+			t.Errorf("validateRejects=%v, sdkRejects=%v; want both true", validateRejects, sdkRejects)
+		}
+	})
+
+	t.Run("readable symlink outside binaries-path passes both validate and verifyBeforeExec", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		outsideBin := filepath.Join(outsideDir, "outside")
+		if err := os.WriteFile(outsideBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("write outside bin: %v", err)
+		}
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/linked", Version: "1.0.0", BinaryPath: "linked", Coordinate: "acme/linked", BinaryDigest: doctorBinaryDigest()},
+		}, "linked")
+		link := filepath.Join(plugins, "linked")
+		if err := os.Symlink(outsideBin, link); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/linked\n"+validPolicy, plugins)
+
+		validateRejects := hasError(validateConfig(""), "targets.one")
+		sdkRejectsBadUsage := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
+		if validateRejects || sdkRejectsBadUsage {
+			t.Errorf("validateRejects=%v, sdkRejectsBadUsage=%v; want both false", validateRejects, sdkRejectsBadUsage)
+		}
+	})
 }
