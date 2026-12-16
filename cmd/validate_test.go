@@ -238,6 +238,38 @@ func TestValidateConfig_Concurrency(t *testing.T) {
 	})
 }
 
+func TestValidateConfig_HubURL(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	target := "targets:\n  a:\n    plugin: acme/a\n" + validPolicy
+
+	for _, tc := range []struct {
+		name  string
+		value string
+		bad   bool
+	}{
+		{name: "missing scheme", value: "grc.store", bad: true},
+		{name: "unsupported scheme", value: "ftp://mirror.internal", bad: true},
+		{name: "placeholder", value: "<hub-url>", bad: true},
+		{name: "http", value: "http://localhost:8080"},
+		{name: "https", value: "https://grc.store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadConfig(t, "hub-url: "+tc.value+"\n"+target, plugins)
+			report := validateConfig("")
+			if tc.bad {
+				expectFinding(t, report, severityError, "hub-url", "is not an http or https URL")
+				return
+			}
+			expectNoFindings(t, report)
+		})
+	}
+
+	t.Run("not set in the config", func(t *testing.T) {
+		loadConfig(t, target, plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+}
+
 // pvtr run's plugins create the write directory when they start, and panic
 // when they cannot, so validate reports one it cannot write to, as doctor does.
 func TestValidateConfig_WriteDirectory(t *testing.T) {
@@ -426,6 +458,95 @@ func TestValidateConfig_PolicyCommas(t *testing.T) {
 	})
 }
 
+func TestValidateConfig_PolicyBlankEntries(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	targetWith := func(policy string) string {
+		return "targets:\n  a:\n    plugin: acme/a\n    policy:\n" + policy
+	}
+
+	t.Run("target catalogs all blank", func(t *testing.T) {
+		for _, raw := range []string{`[""]`, `["   "]`, `["", "  "]`} {
+			t.Run(raw, func(t *testing.T) {
+				loadConfig(t, targetWith("      catalogs: "+raw+"\n      applicability: [maturity-1]\n"), plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "targets.a.policy.catalogs", "all entries are blank, so pvtr run finds nothing to match")
+				if len(report.Findings) != 1 {
+					t.Errorf("expected 1 finding, got:\n%s", messages(report))
+				}
+			})
+		}
+	})
+	t.Run("target applicability all blank", func(t *testing.T) {
+		for _, raw := range []string{`[""]`, `["   "]`} {
+			t.Run(raw, func(t *testing.T) {
+				loadConfig(t, targetWith("      catalogs: [osps-baseline]\n      applicability: "+raw+"\n"), plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "targets.a.policy.applicability", "all entries are blank, so pvtr run finds nothing to match")
+				if len(report.Findings) != 1 {
+					t.Errorf("expected 1 finding, got:\n%s", messages(report))
+				}
+			})
+		}
+	})
+	t.Run("target catalogs mixed valid and blank", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw, want string
+		}{
+			{`["osps-baseline", ""]`, "contains a blank entry that matches nothing in pvtr run"},
+			{`["osps-baseline", "  ", ""]`, "contains 2 blank entries that match nothing in pvtr run"},
+		} {
+			t.Run(tc.raw, func(t *testing.T) {
+				loadConfig(t, targetWith("      catalogs: "+tc.raw+"\n      applicability: [maturity-1]\n"), plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityWarning, "targets.a.policy.catalogs", tc.want)
+				if report.count(severityError) != 0 || len(report.Findings) != 1 {
+					t.Errorf("expected 1 warning and 0 errors, got:\n%s", messages(report))
+				}
+			})
+		}
+	})
+	t.Run("target applicability mixed valid and blank", func(t *testing.T) {
+		for _, raw := range []string{`["maturity-1", ""]`, `["maturity-1", "   "]`} {
+			t.Run(raw, func(t *testing.T) {
+				loadConfig(t, targetWith("      catalogs: [osps-baseline]\n      applicability: "+raw+"\n"), plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityWarning, "targets.a.policy.applicability", "contains a blank entry that matches nothing in pvtr run")
+				if report.count(severityError) != 0 || len(report.Findings) != 1 {
+					t.Errorf("expected 1 warning and 0 errors, got:\n%s", messages(report))
+				}
+			})
+		}
+	})
+	t.Run("target all-blank overrides valid top-level policy", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [osps-baseline]\n  applicability: [maturity-1]\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [\"\"]\n", plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.policy.catalogs", "all entries are blank")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected 1 finding, got:\n%s", messages(report))
+		}
+	})
+	t.Run("top-level all-blank inherited by multiple targets reported once", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [\"\"]\n  applicability: [maturity-1]\ntargets:\n  a:\n    plugin: acme/a\n  b:\n    plugin: acme/a\n", plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "policy.catalogs", "all entries are blank")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected 1 finding, got:\n%s", messages(report))
+		}
+	})
+	t.Run("top-level mixed inherited reported once", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [osps-baseline]\n  applicability: [\"maturity-1\", \"\"]\ntargets:\n  a:\n    plugin: acme/a\n  b:\n    plugin: acme/a\n", plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityWarning, "policy.applicability", "contains a blank entry")
+		if report.count(severityError) != 0 || len(report.Findings) != 1 {
+			t.Errorf("expected 1 warning and 0 errors, got:\n%s", messages(report))
+		}
+	})
+	t.Run("top-level blank overridden by valid target", func(t *testing.T) {
+		loadConfig(t, "policy:\n  catalogs: [\"\"]\n  applicability: [maturity-1]\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [osps-baseline]\n", plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+}
+
 func TestValidateConfig_TargetNameCase(t *testing.T) {
 	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a", "acme/b@1.0.0": "b"})
 	target := func(name, plugin string) string {
@@ -608,7 +729,7 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 		loadConfig(t, "targets:\n  one:\n    plugin: ossf/pvtr-github-repo-scanner\n"+validPolicy, plugins)
 
 		report := validateConfig("")
-		expectFinding(t, report, severityError, "targets.one", "reinstall it with: pvtr install openssf/github-repo@0.2.0, and update plugin: in your config to openssf/github-repo")
+		expectFinding(t, report, severityError, "targets.one", "reinstall it with: pvtr install openssf/github-repo@0.2.0 --binaries-path "+shellQuote(plugins)+", and update plugin: in your config to openssf/github-repo")
 		if strings.Contains(messages(report), "pvtr install ossf/pvtr-github-repo-scanner") {
 			t.Errorf("must suggest recorded coordinate instead of manifest name:\n%s", messages(report))
 		}
@@ -790,7 +911,7 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 
 			report := validateConfig("")
 			expectFinding(t, report, severityError, "targets.unsigned", "is not signed")
-			expectFinding(t, report, severityError, "targets.marked", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>)")
+			expectFinding(t, report, severityError, "targets.marked", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id> --binaries-path "+shellQuote(plugins)+")")
 			expectFinding(t, report, severityError, "targets.marked", "update plugin: in your config to match the newly installed name")
 			if strings.Contains(messages(report), "--local") || strings.Contains(messages(report), "recover or rebuild") {
 				t.Errorf("must not suggest --local recovery when require-signed-plugins is true:\n%s", messages(report))
@@ -811,7 +932,7 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 			loadConfig(t, "require-signed-plugins: true\ntargets:\n  one:\n    plugin: acme/legacy\n"+validPolicy, plugins)
 
 			report := validateConfig("")
-			expectFinding(t, report, severityError, "targets.one", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>)")
+			expectFinding(t, report, severityError, "targets.one", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id> --binaries-path "+shellQuote(plugins)+")")
 			expectFinding(t, report, severityError, "targets.one", "update plugin: in your config to match the newly installed name")
 			if strings.Contains(messages(report), "--local") || strings.Contains(messages(report), "local binary") {
 				t.Errorf("must not offer local binary alternative when require-signed-plugins is true:\n%s", messages(report))
@@ -837,6 +958,138 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 			expectFinding(t, report, severityError, "targets.gone", "is missing; reinstall it with: pvtr install acme/gone@1.0.0")
 		})
 	})
+}
+
+// The install commands validate suggests must install into the
+// binaries-path it checked, or following them leaves the plugin missing
+// there. A plain pvtr install uses the default directory.
+func TestValidateConfig_InstallHintsUseCheckedBinariesPath(t *testing.T) {
+	// A directory with a space shows the option is quoted for a shell.
+	spaced := func(t *testing.T, dir string) string {
+		t.Helper()
+		moved := filepath.Join(t.TempDir(), "my plugins")
+		if err := os.Rename(dir, moved); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		return moved
+	}
+	plugins := spaced(t, pluginsDirFrom(t, []manifestPlugin{
+		{Name: "acme/gone", Version: "1.0.0", BinaryPath: "gone", Coordinate: "acme/gone"},
+		{Name: "local/lost", Version: "local", BinaryPath: filepath.Join("local", "lost")},
+		// A legacy entry with no recorded coordinate.
+		{Name: "acme/old", Version: "0.9.0", BinaryPath: "old"},
+	}, "gone", filepath.Join("local", "lost"), "old"))
+	loadConfig(t, "targets:\n"+
+		"  absent:\n    plugin: acme/absent\n    version: 1.2.0\n"+validPolicy+
+		"  mine:\n    plugin: local/mine\n"+validPolicy+
+		"  gone:\n    plugin: acme/gone\n"+validPolicy+
+		"  lost:\n    plugin: local/lost\n"+validPolicy+
+		"  old:\n    plugin: acme/old\n"+validPolicy, plugins)
+	option := " --binaries-path '" + plugins + "'"
+
+	report := validateConfig("")
+	expectFinding(t, report, severityError, "targets.absent", "; install it with: pvtr install acme/absent@1.2.0"+option)
+	expectFinding(t, report, severityError, "targets.mine", `; install it with: pvtr install --local <path-to-binary>`+option+` (the file must be named "mine")`)
+	expectFinding(t, report, severityError, "targets.gone", "is missing; reinstall it with: pvtr install acme/gone@1.0.0"+option)
+	expectFinding(t, report, severityError, "targets.lost", `reinstall it with: pvtr install --local <path-to-binary>`+option+` (the file must be named "lost")`)
+	expectFinding(t, report, severityError, "targets.old", "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>"+option+") or as a local binary (pvtr install --local <path-to-binary>"+option+")")
+	if len(report.Findings) != 5 {
+		t.Errorf("expected 5 findings, got:\n%s", messages(report))
+	}
+
+	// Two targets with no plugin installed, for the default-directory cases.
+	const missingTargets = "targets:\n  absent:\n    plugin: acme/absent\n" + validPolicy +
+		"  mine:\n    plugin: local/mine\n" + validPolicy
+	// defaultSetup gives the test its own HOME, so the default directory is
+	// empty, and a working directory with config.yml holding content, which
+	// pvtr finds on its own, as a plain pvtr install would.
+	defaultSetup := func(t *testing.T, content string) {
+		t.Helper()
+		t.Cleanup(viper.Reset)
+		viper.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Chdir(t.TempDir())
+		if err := os.WriteFile("config.yml", []byte(content), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		command.ReadConfig()
+		viper.SetDefault("write-directory", filepath.Join(t.TempDir(), "results"))
+	}
+
+	t.Run("the default directory needs no option", func(t *testing.T) {
+		defaultSetup(t, missingTargets)
+
+		report := validateConfig("")
+		for _, f := range report.Findings {
+			if f.Scope == "targets.absent" && !strings.HasSuffix(f.Message, "; install it with: pvtr install acme/absent") {
+				t.Errorf("want the plain install command at the end, got: %q", f.Message)
+			}
+		}
+		expectFinding(t, report, severityError, "targets.mine", `; install it with: pvtr install --local <path-to-binary> (the file must be named "mine")`)
+		if strings.Contains(messages(report), "--binaries-path") {
+			t.Errorf("must not add --binaries-path for the default directory:\n%s", messages(report))
+		}
+	})
+
+	// With --config, the directory checked can be the default while
+	// ./config.yml, which a plain pvtr install reads, names another one.
+	t.Run("the default directory with --config is named", func(t *testing.T) {
+		defaultSetup(t, "binaries-path: elsewhere\n")
+		other := filepath.Join(t.TempDir(), "other.yml")
+		if err := os.WriteFile(other, []byte(missingTargets), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		viper.Reset()
+		viper.Set("config", other)
+		command.ReadConfig()
+		viper.SetDefault("write-directory", filepath.Join(t.TempDir(), "results"))
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.absent", "; install it with: pvtr install acme/absent --binaries-path "+shellQuote(defaultBinariesPath()))
+	})
+
+	// -b set to the default overrides a binaries-path in ./config.yml, which
+	// a plain pvtr install would follow.
+	t.Run("the default directory set explicitly is named", func(t *testing.T) {
+		defaultSetup(t, "binaries-path: elsewhere\n"+missingTargets)
+		viper.Set("binaries-path", defaultBinariesPath())
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.mine", "; install it with: pvtr install --local <path-to-binary> --binaries-path "+shellQuote(defaultBinariesPath())+` (the file must be named "mine")`)
+	})
+}
+
+func TestBinariesPathOption(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Reset()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	def := defaultBinariesPath()
+	for _, tc := range []struct{ dir, want string }{
+		{"", ""},
+		{def, ""},
+		{def + string(filepath.Separator), ""},
+		{"plugins", " --binaries-path plugins"},
+		{"./my plugins", " --binaries-path './my plugins'"},
+		{"it's", ` --binaries-path 'it'\''s'`},
+	} {
+		if got := binariesPathOption(tc.dir); got != tc.want {
+			t.Errorf("binariesPathOption(%q) = %q, want %q", tc.dir, got, tc.want)
+		}
+	}
+
+	// A plain pvtr install may not land in the default directory when
+	// --config or binaries-path chose it, so it is named then.
+	for _, key := range []string{"config", "binaries-path"} {
+		viper.Reset()
+		viper.Set(key, def)
+		if got, want := binariesPathOption(def), " --binaries-path "+shellQuote(def); got != want {
+			t.Errorf("with %s set: binariesPathOption(default) = %q, want %q", key, got, want)
+		}
+	}
 }
 
 func TestValidateConfig_AutoInstall(t *testing.T) {
@@ -1389,5 +1642,59 @@ func TestValidateConfig_BoolSettings(t *testing.T) {
 	t.Run("target invasive", func(t *testing.T) {
 		loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n    invasive: yes\n"+validPolicy, plugins)
 		expectFinding(t, validateConfig(""), severityError, "targets.a.invasive", `"yes" is not true or false`)
+	})
+}
+
+func TestValidateConfig_SanitizesUntrustedOutput(t *testing.T) {
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+
+	t.Run("findings from config strip escapes and newlines", func(t *testing.T) {
+		loadConfig(t, "targets:\n  \"bad\\u001b[2J\\nok: forged\":\n    plugin: \"acme/a@1.0\\u001b[31m\\nok: forged\"\n    policy:\n      catalogs: [\"<cat\\u001b[2J>\"]\n      applicability: [x]\n", plugins)
+		report := validateConfig("")
+		if len(report.Findings) == 0 {
+			t.Fatal("expected findings")
+		}
+		for _, f := range report.Findings {
+			if strings.ContainsAny(f.Message, "\x1b\r\n\t") {
+				t.Errorf("finding message kept control runes: %q", f.Message)
+			}
+		}
+
+		var buf bytes.Buffer
+		if err := writeValidationReport(&buf, report); err != nil {
+			t.Fatalf("writeValidationReport: %v", err)
+		}
+		out := buf.String()
+		if strings.ContainsAny(out, "\x1b\r\t") {
+			t.Errorf("validation output kept control bytes: %q", out)
+		}
+		if strings.Contains(out, "\nok:") {
+			t.Errorf("failing target with control chars forged or received ok line:\n%s", out)
+		}
+	})
+
+	t.Run("writeValidationReport sanitizes direct report fields", func(t *testing.T) {
+		var buf bytes.Buffer
+		report := validationReport{
+			ConfigFile: "/tmp/\x1b[2Jconfig.yml",
+			Target:     "tgt\x1b[31m\nok: forged",
+			Targets:    []string{"clean\x1b[2J\nok: forged", "broken\x1b[2J"},
+			Findings: []finding{
+				{Severity: severityError, Scope: "targets.broken\x1b[2J", Message: "bad\x1b[2J\nok: forged"},
+			},
+		}
+		if err := writeValidationReport(&buf, report); err != nil {
+			t.Fatalf("writeValidationReport: %v", err)
+		}
+		out := buf.String()
+		if strings.ContainsAny(out, "\x1b\r\t") {
+			t.Errorf("validation output kept control bytes: %q", out)
+		}
+		if strings.Contains(out, "\nok: forged") {
+			t.Errorf("validation output allowed newline-forged ok line:\n%s", out)
+		}
+		if strings.Contains(out, "ok: broken") {
+			t.Errorf("broken target with control chars was marked ok:\n%s", out)
+		}
 	})
 }
