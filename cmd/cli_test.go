@@ -529,6 +529,27 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			wantUsageOut:   true,
 		},
 		{
+			name:           "coordinate with --local on install maps to BadUsage",
+			args:           []string{"install", "acme/scanner", "--local", "./scanner"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "a plugin coordinate cannot be used with --local or --from-config",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "coordinate with --from-config on install maps to BadUsage",
+			args:           []string{"install", "acme/scanner", "--from-config"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "a plugin coordinate cannot be used with --local or --from-config",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "--local with --from-config on install maps to BadUsage",
+			args:           []string{"install", "--local", "./scanner", "--from-config"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "--local and --from-config cannot be used together",
+			wantUsageOut:   true,
+		},
+		{
 			name:           "missing positional argument on uninstall maps to BadUsage",
 			args:           []string{"uninstall"},
 			wantCode:       int(command.BadUsage),
