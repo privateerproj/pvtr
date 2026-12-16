@@ -866,10 +866,10 @@ func TestInitCmd_Errors(t *testing.T) {
 }
 
 func TestPluralTargets(t *testing.T) {
-	if got := pluralTargets(1); got != "1 target" {
+	if got := plural(1, "target"); got != "1 target" {
 		t.Errorf("got %q", got)
 	}
-	if got := pluralTargets(3); got != "3 targets" {
+	if got := plural(3, "target"); got != "3 targets" {
 		t.Errorf("got %q", got)
 	}
 }

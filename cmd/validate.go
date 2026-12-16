@@ -565,13 +565,8 @@ func checkPluginDigest(report *validationReport, scope, plugin, version, binaryP
 	if err != nil || !found {
 		return
 	}
-	var out bytes.Buffer
-	opts := command.VerifyOptions{JSON: true, Plugins: []string{entry.Name + "@" + entry.Version}}
-	if err := command.VerifyInstalledPlugins(&out, opts); err != nil && !errors.Is(err, command.ErrVerifyFailed) {
-		return
-	}
-	var results []command.VerifyResult
-	if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+	results, err := verifyInstalledPluginsJSON(entry.Name + "@" + entry.Version)
+	if err != nil {
 		return
 	}
 	for _, r := range results {
@@ -581,6 +576,27 @@ func checkPluginDigest(report *validationReport, scope, plugin, version, binaryP
 			report.add(severityError, scope, "%s", printableText(r.Message))
 		}
 	}
+}
+
+type verifyDecodeError struct{ err error }
+
+func (e *verifyDecodeError) Error() string { return e.err.Error() }
+func (e *verifyDecodeError) Unwrap() error { return e.err }
+
+// verifyInstalledPluginsJSON runs the SDK's verify command in JSON mode and
+// decodes its report, ignoring ErrVerifyFailed (which indicates failed plugin
+// checks rather than an execution failure).
+func verifyInstalledPluginsJSON(plugins ...string) ([]command.VerifyResult, error) {
+	var out bytes.Buffer
+	opts := command.VerifyOptions{JSON: true, Plugins: plugins}
+	if err := command.VerifyInstalledPlugins(&out, opts); err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+		return nil, err
+	}
+	var results []command.VerifyResult
+	if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+		return nil, &verifyDecodeError{err: err}
+	}
+	return results, nil
 }
 
 // missingPluginInstallHint returns the install suggestion suffix for a plugin

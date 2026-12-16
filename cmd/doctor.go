@@ -327,17 +327,15 @@ func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorC
 		return check
 	}
 
-	var out bytes.Buffer
-	err := command.VerifyInstalledPlugins(&out, command.VerifyOptions{JSON: true})
-	if err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+	results, err := verifyInstalledPluginsJSON()
+	if err != nil {
 		check.Status = doctorFail
-		check.Detail = "cannot check the installed binaries: " + printableText(err.Error())
-		return check
-	}
-	var results []command.VerifyResult
-	if jerr := json.Unmarshal(out.Bytes(), &results); jerr != nil {
-		check.Status = doctorFail
-		check.Detail = "cannot read the verify report: " + printableText(jerr.Error())
+		var decodeErr *verifyDecodeError
+		if errors.As(err, &decodeErr) {
+			check.Detail = "cannot read the verify report: " + printableText(err.Error())
+		} else {
+			check.Detail = "cannot check the installed binaries: " + printableText(err.Error())
+		}
 		return check
 	}
 
