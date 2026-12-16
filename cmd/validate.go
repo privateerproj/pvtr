@@ -579,19 +579,32 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 	}
 }
 
-// checkPluginDigest reports a plugin binary that no longer matches the digest
-// plugins.json recorded at install. pvtr run hashes the binary just before it
-// starts the plugin and refuses it on a mismatch, so validate asks the SDK's
-// verify, which makes that same comparison, about the one installed version
-// pvtr run would start. Only a mismatch is reported: the missing binary and
-// require-signed-plugins cases verify also covers are reported above, and its
-// stricter checks, such as a binary that resolves outside binaries-path, do not
-// stop pvtr run. When verify cannot run at all, the check is skipped, as pvtr
-// doctor reports that on its own.
+// checkPluginDigest reports a plugin binary that cannot be read to verify its
+// recorded digest or no longer matches the digest plugins.json recorded at
+// install. pvtr run hashes the binary just before it starts the plugin and
+// refuses it on a read error or mismatch, so validate checks readability when a
+// digest is recorded and asks the SDK's verify, which makes the digest
+// comparison, about the one installed version pvtr run would start. Only a
+// read failure (for a recorded digest) or a mismatch is reported: the missing
+// binary and require-signed-plugins cases verify also covers are reported above,
+// and its stricter checks, such as a binary that resolves outside
+// binaries-path, do not stop pvtr run. When verify cannot run at all, the check
+// is skipped, as pvtr doctor reports that on its own.
 func checkPluginDigest(report *validationReport, scope, plugin, version, binaryPath string) {
 	entry, found, err := lookupManifestPlugin(config.GetBinariesPath(), plugin, version, binaryPath)
 	if err != nil || !found {
 		return
+	}
+	if entry.BinaryDigest != "" {
+		if info, statErr := os.Stat(binaryPath); statErr == nil && info.Mode().IsRegular() {
+			f, openErr := os.Open(binaryPath)
+			if openErr != nil {
+				report.add(severityError, scope, "cannot read the binary for plugin %s at %s to verify its digest: %s; restore read permission or reinstall the plugin",
+					printableText(plugin), printableText(binaryPath), printableText(openErr.Error()))
+				return
+			}
+			_ = f.Close()
+		}
 	}
 	results, err := verifyInstalledPluginsJSON(entry.Name + "@" + entry.Version)
 	if err != nil {
