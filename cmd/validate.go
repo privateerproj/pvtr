@@ -245,13 +245,17 @@ func validateConfigSettings(target string) validationReport {
 	return report
 }
 
+// noConfigFileMessage is what validate and run say when no config file was
+// found, so the two point at the same places to put one.
+const noConfigFileMessage = "no config file found: pass --config, or create ./config.yml or ~/.privateer/config.yml"
+
 // checkConfigFile reports a config file that is missing or cannot be parsed,
 // and returns false when there is nothing further to check. ReadConfig only
 // logs these failures, so they are read again here to report them.
 func checkConfigFile(report *validationReport) bool {
 	path := report.ConfigFile
 	if path == "" {
-		report.add(severityError, "", "no config file found: pass --config, or create ./config.yml or ~/.privateer/config.yml")
+		report.add(severityError, "", "%s", noConfigFileMessage)
 		return false
 	}
 	info, err := os.Stat(path)
