@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,7 +138,7 @@ without a plugin, a setting such as write or require-signed-plugins that is
 not true or false, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
 longer matches the digest recorded when it was installed, an empty policy, a policy
-written as one comma-separated string, an unknown output, a concurrency that is not a non-negative
+written as one comma-separated string, an unknown output, an invalid hub-url, a concurrency that is not a non-negative
 integer, a write-directory pvtr run cannot write results to, or a value
 still left as a <placeholder>. Warnings are worth fixing
 but do not stop a run, such as the legacy services key, an unknown loglevel, or
@@ -291,6 +292,22 @@ func checkTopLevel(report *validationReport) {
 	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
+	checkHubURL(report)
+}
+
+// checkHubURL reports an effective hub-url that is not a valid http or https
+// URL (or is still a <placeholder>), using the same check as pvtr doctor's hub
+// check. The raw URL is not echoed on parse or scheme errors so embedded
+// credentials or query tokens cannot leak into terminal or CI logs.
+func checkHubURL(report *validationReport) {
+	hubURL := harness.HubURL()
+	if placeholderPattern.MatchString(hubURL) {
+		report.add(severityError, "hub-url", "still the placeholder %s", hubURL)
+		return
+	}
+	if _, _, ok := hubPluginsRequest(context.Background(), hubURL); !ok {
+		report.add(severityError, "hub-url", "the hub URL is not a valid http or https URL; check --hub-url, hub-url in your config file, or PVTR_HUB_URL")
+	}
 }
 
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run

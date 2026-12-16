@@ -1666,3 +1666,97 @@ func TestValidateConfig_SanitizesUntrustedOutput(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateConfig_HubURL(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+	plugins := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+	target := "targets:\n  a:\n    plugin: acme/a\n" + validPolicy
+
+	for _, tc := range []struct {
+		name string
+		cfg  string
+	}{
+		{"unset uses default", target},
+		{"empty falls back to default", "hub-url: \"\"\n" + target},
+		{"https url", "hub-url: https://grc.store\n" + target},
+		{"http localhost with trailing slash", "hub-url: http://127.0.0.1:8080/\n" + target},
+		{"https with path prefix", "hub-url: https://hub.example/api\n" + target},
+		{"uppercase scheme", "hub-url: HTTPS://GRC.STORE\n" + target},
+	} {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			loadConfig(t, tc.cfg, plugins)
+			expectNoFindings(t, validateConfig(""))
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		hubURL string
+	}{
+		{"missing scheme", "grc.store"},
+		{"unsupported scheme", "ftp://mirror.internal"},
+		{"missing host", "https://"},
+		{"port without host", "http://:8080"},
+		{"space in host", "http://bad host"},
+		{"control character", "https://hub.example\x7f"},
+	} {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			loadConfig(t, fmt.Sprintf("hub-url: %q\n", tc.hubURL)+target, plugins)
+			report := validateConfig("")
+			expectFinding(t, report, severityError, "hub-url", "the hub URL is not a valid http or https URL")
+			if len(report.Findings) != 1 {
+				t.Errorf("expected only the hub-url finding, got:\n%s", messages(report))
+			}
+		})
+	}
+
+	t.Run("placeholder", func(t *testing.T) {
+		loadConfig(t, "hub-url: <hub-url>\n"+target, plugins)
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "hub-url", "still the placeholder <hub-url>")
+	})
+
+	t.Run("PVTR_HUB_URL overrides placeholder", func(t *testing.T) {
+		t.Setenv("PVTR_HUB_URL", "https://mirror.example")
+		loadConfig(t, "hub-url: <hub-url>\n"+target, plugins)
+		expectNoFindings(t, validateConfig(""))
+	})
+
+	t.Run("invalid PVTR_HUB_URL", func(t *testing.T) {
+		t.Setenv("PVTR_HUB_URL", "ftp://mirror.internal")
+		loadConfig(t, target, plugins)
+		expectFinding(t, validateConfig(""), severityError, "hub-url", "the hub URL is not a valid http or https URL")
+	})
+
+	t.Run("never prints credentials from invalid hub-url", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{"unsupported scheme", "ftp://ci-user:s3cret@hub.example"},
+			{"unparseable host", "http://ci-user:s3cret@bad host"},
+			{"missing scheme", "ci-user:s3cret@hub.example"},
+			{"control character", "https://ci-user:s3cret@hub.example\x7f"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				loadConfig(t, fmt.Sprintf("hub-url: %q\n", tc.raw)+target, plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "hub-url", "the hub URL is not a valid http or https URL")
+				out := messages(report)
+				if strings.Contains(out, "s3cret") || strings.Contains(out, "ci-user") {
+					t.Errorf("credentials leaked in validation output for %q:\n%s", tc.raw, out)
+				}
+			})
+		}
+	})
+
+	t.Run("autoinstall with missing plugin and invalid hub-url fails", func(t *testing.T) {
+		loadConfig(t, "autoinstall: true\nhub-url: grc.store\ntargets:\n  a:\n    plugin: acme/absent\n"+validPolicy, t.TempDir())
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "hub-url", "the hub URL is not a valid http or https URL")
+		expectFinding(t, report, severityWarning, "targets.a", "autoinstall is on")
+		if report.count(severityError) != 1 {
+			t.Errorf("expected 1 error, got:\n%s", messages(report))
+		}
+	})
+}

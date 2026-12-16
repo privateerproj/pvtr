@@ -662,3 +662,51 @@ controls:
 		})
 	}
 }
+
+// validate rejects malformed hub-url values that cause the SDK's autoinstall
+// preflight to fail offline, and accepts a valid http/https hub URL that the
+// SDK actually contacts.
+func TestSDKMirror_HubURL(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+	var requests atomic.Int64
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(hub.Close)
+
+	cases := []struct {
+		name      string
+		hubURL    string
+		wantError bool
+	}{
+		{"valid http hub", hub.URL, false},
+		{"missing scheme", "grc.store", true},
+		{"unsupported scheme", "ftp://mirror.internal", true},
+		{"missing host", "https://", true},
+		{"space in host", "http://bad host", true},
+		{"placeholder", "<hub-url>", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: acme/absent\n"+validPolicy, t.TempDir())
+			viper.Set("hub-url", tc.hubURL)
+
+			validateRejects := hasError(validateConfig(""), "hub-url")
+			if validateRejects != tc.wantError {
+				t.Errorf("hub-url %q: validate reports hub-url error = %v, want %v", tc.hubURL, validateRejects, tc.wantError)
+			}
+
+			before := requests.Load()
+			code := sdkRun(t)
+			if code != command.BadUsage {
+				t.Fatalf("hub-url %q: expected SDK preflight to exit BadUsage (%d), got %d", tc.hubURL, command.BadUsage, code)
+			}
+			sdkRefusesOffline := requests.Load() == before
+			if validateRejects != sdkRefusesOffline {
+				t.Errorf("hub-url %q: validate rejects = %v, but SDK preflight failed without contacting the hub = %v",
+					tc.hubURL, validateRejects, sdkRefusesOffline)
+			}
+		})
+	}
+}
