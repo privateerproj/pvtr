@@ -264,7 +264,24 @@ func TestDoctorCheckPlugins(t *testing.T) {
 	t.Run("nothing installed", func(t *testing.T) {
 		binDir := doctorEnv(t)
 		manifest, err := loadManifestPlugins(binDir)
-		expectDoctorCheck(t, doctorCheckPlugins(binDir, manifest, err), doctorWarn, "no plugins installed")
+		check := doctorCheckPlugins(binDir, manifest, err)
+		expectDoctorCheck(t, check, doctorWarn, "no plugins installed")
+		// The suggested install must go where doctor looked.
+		if want := "install one with: pvtr install <namespace>/<plugin_id> --binaries-path " + shellQuote(binDir); check.Fix != want {
+			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
+	})
+	t.Run("nothing installed in the default directory", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		binDir := defaultBinariesPath()
+		check := doctorCheckPlugins(binDir, nil, nil)
+		if want := "install one with: pvtr install <namespace>/<plugin_id>"; check.Fix != want {
+			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
 	})
 	t.Run("does not parse", func(t *testing.T) {
 		binDir := doctorEnv(t)

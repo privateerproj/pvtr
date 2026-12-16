@@ -536,7 +536,7 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 			// Skip install hints when plugins.json itself could not be read;
 			// the plugin may already be installed once the manifest is fixed.
 			if _, manifestErr := loadManifestPlugins(config.GetBinariesPath()); manifestErr == nil {
-				hint = missingPluginInstallHint(plugin, version, requireSigned)
+				hint = missingPluginInstallHint(plugin, version, config.GetBinariesPath(), requireSigned)
 			}
 		}
 		report.add(severityError, scope, "%v%s", pkg.Error, hint)
@@ -610,24 +610,47 @@ func verifyInstalledPluginsJSON(plugins ...string) ([]command.VerifyResult, erro
 // that is genuinely absent from plugins.json. Non-grc.store names (such as
 // local/...) cannot be installed with `pvtr install <name>`, and `--local` is
 // omitted when requireSigned is true because `pvtr install --local` refuses it.
-func missingPluginInstallHint(plugin, version string, requireSigned bool) string {
+// The suggested command installs into binariesPath, the directory checked.
+func missingPluginInstallHint(plugin, version, binariesPath string, requireSigned bool) string {
+	option := binariesPathOption(binariesPath)
 	if harness.ValidateCoordinate(plugin) == nil {
 		ref := plugin
 		if version != "" {
 			ref += "@" + version
 		}
-		return "; install it with: " + pluginInstallCommand(ref, "", false)
+		return "; install it with: " + pluginInstallCommand(ref, "", false) + option
 	}
 	if !requireSigned {
 		if binName, isLocal := localBinaryName(plugin); isLocal {
-			return fmt.Sprintf("; install it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+			return fmt.Sprintf("; install it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
 		}
 	}
 	return ""
 }
 
+// binariesPathOption returns the --binaries-path option a suggested pvtr
+// install needs to install into binariesPath, the directory pvtr looked in.
+// A plain pvtr install takes its directory from the config it finds on its
+// own (./config.yml, then ~/.privateer/config.yml), not from a --config this
+// command was given, so the option is left out only when binariesPath is the
+// default and neither --config nor binaries-path chose it. It goes after the
+// rest of the command, which keeps the "pvtr install <ref>" wording the hints
+// have always used.
+func binariesPathOption(binariesPath string) string {
+	if binariesPath == "" {
+		return ""
+	}
+	if filepath.Clean(binariesPath) == filepath.Clean(defaultBinariesPath()) &&
+		viper.GetString("config") == "" && !viper.IsSet("binaries-path") {
+		return ""
+	}
+	return " --binaries-path " + shellQuote(binariesPath)
+}
+
 // pluginInstallCommand builds the command shown by init and validate. Init
-// shell-quotes the reference; validate retains its existing unquoted text.
+// shell-quotes the reference and passes binariesPath; validate retains its
+// existing unquoted text and appends binariesPathOption after the command
+// instead, so its hints keep reading "pvtr install <ref>".
 func pluginInstallCommand(ref, binariesPath string, quoteRef bool) string {
 	if quoteRef {
 		ref = shellQuote(ref)
@@ -663,6 +686,7 @@ func localBinaryName(plugin string) (string, bool) {
 //   - Non-empty Coordinate: reinstall with `pvtr install <coord>[@<version>]`,
 //     also telling the user to update `plugin:` when Name differs from Coordinate.
 func missingBinaryHint(binariesPath, plugin, version, binaryPath string, requireSigned bool) string {
+	option := binariesPathOption(binariesPath)
 	entry, ok, err := lookupManifestPlugin(binariesPath, plugin, version, binaryPath)
 	if err != nil || !ok {
 		if requireSigned {
@@ -673,20 +697,20 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 	if entry.Coordinate == "" {
 		if !requireSigned {
 			if binName, isLocal := localBinaryName(entry.Name); isLocal {
-				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
 			}
-			return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>) or as a local binary (pvtr install --local <path-to-binary>), and update plugin: in your config to match the newly installed name"
+			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s) or as a local binary (pvtr install --local <path-to-binary>%s), and update plugin: in your config to match the newly installed name", option, option)
 		}
-		return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>), and update plugin: in your config to match the newly installed name"
+		return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s), and update plugin: in your config to match the newly installed name", option)
 	}
 	ref := entry.Coordinate
 	if entry.Version != "" {
 		ref += "@" + entry.Version
 	}
 	if entry.Name != entry.Coordinate {
-		return fmt.Sprintf("reinstall it with: pvtr install %s, and update plugin: in your config to %s", ref, entry.Coordinate)
+		return fmt.Sprintf("reinstall it with: pvtr install %s%s, and update plugin: in your config to %s", ref, option, entry.Coordinate)
 	}
-	return "reinstall it with: pvtr install " + ref
+	return "reinstall it with: pvtr install " + ref + option
 }
 
 // lookupManifestPlugin mirrors command.PluginPkg.getBinary's manifest lookup

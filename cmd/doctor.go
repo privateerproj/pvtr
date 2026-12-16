@@ -302,7 +302,7 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 	if len(plugins) == 0 {
 		check.Status = doctorWarn
 		check.Detail = "no plugins installed"
-		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>"
+		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>" + binariesPathOption(binDir)
 		return check
 	}
 	list := fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
