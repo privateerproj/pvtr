@@ -258,6 +258,26 @@ func TestDoctorCheckBinariesPath(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(binDir, 0o755) })
 		expectDoctorCheck(t, doctorCheckBinariesPath(binDir), doctorFail, "is not writable")
 	})
+	t.Run("missing under read-only parent", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not stop this user from writing")
+		}
+		parent := filepath.Join(t.TempDir(), "readonly")
+		if err := os.MkdirAll(parent, 0o555); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+		for _, binDir := range []string{
+			filepath.Join(parent, "plugins"),
+			filepath.Join(parent, "nested", "plugins"),
+		} {
+			if err := os.MkdirAll(binDir, 0o755); err == nil {
+				t.Fatalf("expected os.MkdirAll(%q) to fail under read-only parent", binDir)
+			}
+			check := doctorCheckBinariesPath(binDir)
+			expectDoctorCheck(t, check, doctorFail, parent+" is not writable")
+		}
+	})
 }
 
 func TestDoctorCheckPlugins(t *testing.T) {
