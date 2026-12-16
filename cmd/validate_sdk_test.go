@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"text/tabwriter"
 
 	"github.com/hashicorp/go-hclog"
@@ -22,6 +23,7 @@ import (
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
+	"github.com/privateerproj/privateer-sdk/pluginkit"
 )
 
 // The TestSDKMirror_* tests hold validate to the rules it copies from the SDK
@@ -519,6 +521,143 @@ func TestSDKMirror_NotInstalledClassification(t *testing.T) {
 				if strings.Contains(valMsg, "--local") || strings.Contains(valMsg, "the file must be named") {
 					t.Errorf("validate must not suggest --local when SDK refuses local install:\n%s", valMsg)
 				}
+			}
+		})
+	}
+}
+
+// validate reports an error on an all-blank policy list exactly when the SDK's
+// Mobilize fails to match any suite or requirement, and only warns on a mixed
+// list that still includes a matching entry so Mobilize succeeds.
+func TestSDKMirror_PolicyBlankEntries(t *testing.T) {
+	const testCatalogYAML = `title: Test Catalog
+metadata:
+  id: test-catalog
+  type: ControlCatalog
+  gemara-version: v1.0.0
+  description: Minimal catalog for SDK policy mirror tests.
+controls:
+  - id: T.C01
+    family: test
+    title: Test Control
+    objective: Verify catalog and applicability matching.
+    assessment-requirements:
+      - id: T.C01.TR01
+        text: Must match default applicability.
+        applicability: [default]
+`
+	catalogFS := fstest.MapFS{
+		"catalogs/test.yaml": {Data: []byte(testCatalogYAML)},
+	}
+
+	cases := []struct {
+		name          string
+		catalogs      string
+		applicability string
+		wantScope     string
+		wantSeverity  string
+		wantSDKFail   bool
+	}{
+		{
+			name:          "all-blank catalogs",
+			catalogs:      `[""]`,
+			applicability: `["default"]`,
+			wantScope:     "targets.one.policy.catalogs",
+			wantSeverity:  severityError,
+			wantSDKFail:   true,
+		},
+		{
+			name:          "whitespace-only catalogs",
+			catalogs:      `["   "]`,
+			applicability: `["default"]`,
+			wantScope:     "targets.one.policy.catalogs",
+			wantSeverity:  severityError,
+			wantSDKFail:   true,
+		},
+		{
+			name:          "all-blank applicability",
+			catalogs:      `["test-catalog"]`,
+			applicability: `[""]`,
+			wantScope:     "targets.one.policy.applicability",
+			wantSeverity:  severityError,
+			wantSDKFail:   true,
+		},
+		{
+			name:          "whitespace-only applicability",
+			catalogs:      `["test-catalog"]`,
+			applicability: `["   "]`,
+			wantScope:     "targets.one.policy.applicability",
+			wantSeverity:  severityError,
+			wantSDKFail:   true,
+		},
+		{
+			name:          "mixed valid and blank catalogs",
+			catalogs:      `["test-catalog", ""]`,
+			applicability: `["default"]`,
+			wantScope:     "targets.one.policy.catalogs",
+			wantSeverity:  severityWarning,
+			wantSDKFail:   false,
+		},
+		{
+			name:          "mixed valid and blank applicability",
+			catalogs:      `["test-catalog"]`,
+			applicability: `["default", ""]`,
+			wantScope:     "targets.one.policy.applicability",
+			wantSeverity:  severityWarning,
+			wantSDKFail:   false,
+		},
+		{
+			name:          "valid policy",
+			catalogs:      `["test-catalog"]`,
+			applicability: `["default"]`,
+			wantSDKFail:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+			cfg := "write: false\ntargets:\n  one:\n    plugin: acme/a\n    policy:\n      catalogs: " + tc.catalogs + "\n      applicability: " + tc.applicability + "\n"
+			loadConfig(t, cfg, dir)
+			viper.Set("target", "one")
+
+			report := validateConfig("")
+			if tc.wantSeverity == "" {
+				expectNoFindings(t, report)
+			} else {
+				var matched bool
+				for _, f := range report.Findings {
+					if f.Severity == tc.wantSeverity && f.Scope == tc.wantScope {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					t.Errorf("expected a %s at %q, got:\n%s", tc.wantSeverity, tc.wantScope, messages(report))
+				}
+				if tc.wantSeverity == severityWarning && report.count(severityError) != 0 {
+					t.Errorf("expected 0 errors for mixed list, got:\n%s", messages(report))
+				}
+			}
+
+			orch := &pluginkit.EvaluationOrchestrator{
+				PluginName:    "test",
+				PluginVersion: "0.0.0",
+			}
+			orch.AddLoader(func(*config.Config) (any, error) { return struct{}{}, nil })
+			if err := orch.AddReferenceCatalogs("catalogs", catalogFS); err != nil {
+				t.Fatalf("AddReferenceCatalogs: %v", err)
+			}
+			if err := orch.AddEvaluationSuite("test-catalog", nil, nil); err != nil {
+				t.Fatalf("AddEvaluationSuite: %v", err)
+			}
+			// Payload-only benchmark stops right after planSuites, checkApplicability,
+			// and loadPayload without needing registered assessment steps.
+			viper.Set("benchmark", true)
+			viper.Set("benchmark-payload-only", true)
+			err := orch.Mobilize()
+			if (err != nil) != tc.wantSDKFail {
+				t.Errorf("SDK Mobilize() err = %v, wantFail = %v", err, tc.wantSDKFail)
 			}
 		})
 	}

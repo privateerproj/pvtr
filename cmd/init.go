@@ -104,7 +104,7 @@ by hand; see the plugin's README.`,
 					return err
 				}
 				// The config is already written; informational notes are best-effort.
-				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, pluralTargets(len(targets)), targetNames(targets))
+				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, plural(len(targets), "target"), targetNames(targets))
 			}
 			binariesPath := config.GetBinariesPath()
 			flag := cmd.InheritedFlags().Lookup("binaries-path")
@@ -490,13 +490,6 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func pluralTargets(n int) string {
-	if n == 1 {
-		return "1 target"
-	}
-	return fmt.Sprintf("%d targets", n)
 }
 
 func targetNames(targets []initTarget) string {

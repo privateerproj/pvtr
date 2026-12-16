@@ -501,7 +501,7 @@ update_path() {
             path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         zsh)
-            config_file="$HOME/.zshrc"
+            config_file="${ZDOTDIR:-$HOME}/.zshrc"
             path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         fish)
