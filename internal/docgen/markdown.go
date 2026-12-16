@@ -121,6 +121,7 @@ func isPageName(root *cobra.Command, name string) bool {
 // makeOutputDir creates dir for generated files. A link there is refused: a
 // committed one would have the files written wherever it points.
 func makeOutputDir(dir string) error {
+	dir = filepath.Clean(dir)
 	switch info, err := os.Lstat(dir); {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
