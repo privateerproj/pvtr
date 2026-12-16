@@ -260,6 +260,14 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 			return sanitizeDoctorCheck(check)
 		}
 		if errors.Is(err, os.ErrNotExist) {
+			if ancestor, aerr := nearestExistingDir(binDir); aerr == nil && ancestor != "" {
+				if werr := canCreateIn(ancestor); werr != nil && !errors.Is(werr, errWriteAccessNotChecked) {
+					check.Status = doctorFail
+					check.Detail = fmt.Sprintf("%s does not exist and %s is not writable: %v", binDir, ancestor, werr)
+					check.Fix = "pvtr install creates binaries-path here; fix its permissions or choose another --binaries-path"
+					return sanitizeDoctorCheck(check)
+				}
+			}
 			check.Status = doctorWarn
 			check.Detail = fmt.Sprintf("%s does not exist yet", binDir)
 			check.Fix = "it is created on the first pvtr install"
@@ -549,6 +557,29 @@ func inspectWriteDirectory(dir string) (existing string, notChecked bool, proble
 		}
 	}
 	return existing, false, nil
+}
+
+// nearestExistingDir walks up from path's parent and returns the closest
+// existing ancestor directory, or "" if none exists.
+func nearestExistingDir(path string) (string, error) {
+	cur := filepath.Dir(filepath.Clean(path))
+	for {
+		info, err := os.Stat(cur)
+		if err == nil {
+			if info.IsDir() {
+				return cur, nil
+			}
+			return "", nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", nil
+		}
+		cur = parent
+	}
 }
 
 // brokenSymlinkAt reports whether path or one of its ancestors is a broken
