@@ -17,7 +17,9 @@ var runFn = func(ctx context.Context, c *CLI) int {
 	}
 	cleanup := c.setupCloseHandler()
 	defer cleanup()
-	return harness.Run(ctx, c.writer, c.logger, harness.GetPlugins)
+	var outputs runOutputs
+	defer outputs.close()
+	return harness.Run(ctx, c.writer, c.logger, outputs.guard(ctx, c.rootCmd.ErrOrStderr(), harness.GetPlugins))
 }
 
 func (c *CLI) addRunCmd() {
@@ -28,6 +30,7 @@ func (c *CLI) addRunCmd() {
 
 pvtr reads the file passed with -c, or ./config.yml, or ~/.privateer/config.yml.
 Results are written to evaluation_results/<target>/ (change it with -w), with the run log next to them.
+A run waits for another pvtr run that is still writing to the same results.
 
 pvtr logs at error level by default, so a run where every check passes prints nothing.
 Use -l info to see each check as it runs.`,
