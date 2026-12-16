@@ -84,6 +84,10 @@ func checkExistingRunOutputs(report *validationReport, scope, dir, target, forma
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
+			if linfo, lerr := os.Lstat(path); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+				report.add(severityError, scope, "pvtr run cannot write output file %s: is a broken symlink", path)
+				continue
+			}
 			needsDirectoryWrite = true
 			continue
 		}
