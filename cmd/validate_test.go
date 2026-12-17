@@ -689,6 +689,116 @@ func TestValidateConfig_UnreadableBinaryWithDigest(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_ExternalBinaryWithDigest(t *testing.T) {
+	t.Run("tampered and matching symlinks outside binaries-path", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		tamperedBin := filepath.Join(outsideDir, "tampered")
+		if err := os.WriteFile(tamperedBin, []byte("#!/bin/sh\necho tampered\n"), 0o755); err != nil {
+			t.Fatalf("write tampered bin: %v", err)
+		}
+		matchingBin := filepath.Join(outsideDir, "matching")
+		if err := os.WriteFile(matchingBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("write matching bin: %v", err)
+		}
+
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/tampered", Version: "1.0.0", BinaryPath: "tampered", Coordinate: "acme/tampered", BinaryDigest: doctorBinaryDigest()},
+			{Name: "local/tampered", Version: "local", BinaryPath: filepath.Join("local", "tampered"), BinaryDigest: doctorBinaryDigest()},
+			{Name: "acme/matching", Version: "1.0.0", BinaryPath: "matching", Coordinate: "acme/matching", BinaryDigest: doctorBinaryDigest()},
+		}, "tampered", filepath.Join("local", "tampered"), "matching")
+
+		for linkRel, target := range map[string]string{
+			"tampered":                         tamperedBin,
+			filepath.Join("local", "tampered"): tamperedBin,
+			"matching":                         matchingBin,
+		} {
+			link := filepath.Join(plugins, linkRel)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatalf("mkdir parent: %v", err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("cannot create symlink: %v", err)
+			}
+		}
+
+		loadConfig(t, "targets:\n"+
+			"  tampered:\n    plugin: acme/tampered\n"+validPolicy+
+			"  localtampered:\n    plugin: local/tampered\n"+validPolicy+
+			"  matching:\n    plugin: acme/matching\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.tampered", "does not match the digest recorded at install")
+		expectFinding(t, report, severityError, "targets.tampered", "reinstall it with `pvtr install acme/tampered@1.0.0`")
+		expectFinding(t, report, severityError, "targets.localtampered", "does not match the digest recorded at install")
+		expectFinding(t, report, severityError, "targets.localtampered", "reinstall it from its original local binary")
+		if len(report.Findings) != 2 {
+			t.Errorf("expected matching symlink to pass and only 2 findings, got:\n%s", messages(report))
+		}
+	})
+
+	t.Run("tampered non-local binaryPath outside binaries-path reports mismatch", func(t *testing.T) {
+		plugins := pluginsDirWithExternalBinary(t, manifestPlugin{
+			Name: "acme/outside", Version: "1.0.0", Coordinate: "acme/outside", BinaryDigest: doctorBinaryDigest(),
+		}, "#!/bin/sh\necho tampered\n")
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/outside\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "does not match the digest recorded at install")
+		expectFinding(t, report, severityError, "targets.one", "reinstall it with `pvtr install acme/outside@1.0.0`")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected 1 finding, got:\n%s", messages(report))
+		}
+	})
+
+	t.Run("execute-only binaries-path still detects tampered binary digest", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("requires Unix directory permissions")
+		}
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/changed", Version: "1.0.0", BinaryPath: "changed", Coordinate: "acme/changed", BinaryDigest: "sha256:0000"},
+		})
+		if err := os.Chmod(plugins, 0o111); err != nil {
+			t.Fatalf("chmod binaries-path: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(plugins, 0o755) })
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/changed\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "does not match the digest recorded at install")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected 1 finding, got:\n%s", messages(report))
+		}
+	})
+}
+
+// pluginsDirWithExternalBinary creates a plugins directory whose manifest entry
+// points outside it via a relative path to a binary containing content.
+func pluginsDirWithExternalBinary(t *testing.T, entry manifestPlugin, content string) string {
+	t.Helper()
+	outsideDir := t.TempDir()
+	outsideBin := filepath.Join(outsideDir, "outside")
+	if err := os.WriteFile(outsideBin, []byte(content), 0o755); err != nil {
+		t.Fatalf("write outside bin: %v", err)
+	}
+	plugins := t.TempDir()
+	rel, err := filepath.Rel(plugins, outsideBin)
+	if err != nil {
+		t.Fatalf("rel path: %v", err)
+	}
+	entry.BinaryPath = rel
+	data, err := json.Marshal(map[string]any{
+		"plugins": map[string]manifestPlugin{
+			entry.Name + "@" + entry.Version: entry,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	writeManifest(t, plugins, string(data))
+	return plugins
+}
+
 func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 	t.Run("local plugin with missing binary", func(t *testing.T) {
 		plugins := pluginsDirFrom(t, []manifestPlugin{
