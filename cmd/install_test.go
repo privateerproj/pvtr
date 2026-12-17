@@ -226,20 +226,22 @@ func TestInstallCmd_RunEDirectWithoutPersistentPreRun(t *testing.T) {
 		t.Fatalf("expected to find install command: %v", err)
 	}
 
-	// Nil sdkRunE with --from-config=false should succeed cleanly.
 	called := false
-	wrappedNil := c.installRunE(nil)
-	if err := wrappedNil(cmd, nil); err != nil {
-		t.Fatalf("expected nil error when --from-config is false and sdkRunE is nil, got: %v", err)
-	}
-
-	if err := cmd.Flags().Set("from-config", "true"); err != nil {
-		t.Fatalf("failed to set --from-config: %v", err)
-	}
 	wrappedStub := c.installRunE(func(*cobra.Command, []string) error {
 		called = true
 		return nil
 	})
+	if err := wrappedStub(cmd, nil); err != nil {
+		t.Fatalf("expected nil error when --from-config is false, got: %v", err)
+	}
+	if !called {
+		t.Fatal("expected sdkRunE to be called when --from-config is false")
+	}
+
+	called = false
+	if err := cmd.Flags().Set("from-config", "true"); err != nil {
+		t.Fatalf("failed to set --from-config: %v", err)
+	}
 	err = wrappedStub(cmd, nil)
 	if err == nil || !strings.Contains(err.Error(), noConfigFileMessage) {
 		t.Fatalf("expected noConfigFileMessage error without PersistentPreRun, got: %v", err)

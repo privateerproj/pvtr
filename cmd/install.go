@@ -24,9 +24,6 @@ func (c *CLI) installRunE(sdkRunE func(*cobra.Command, []string) error) func(*co
 				return err
 			}
 		}
-		if sdkRunE == nil {
-			return nil
-		}
 		return sdkRunE(cmd, args)
 	}
 }
