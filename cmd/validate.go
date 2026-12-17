@@ -141,9 +141,9 @@ longer matches the digest recorded when it was installed, an empty policy, a pol
 written as one comma-separated string, an unknown output, an invalid hub-url, a concurrency that is not a non-negative
 integer, a write-directory pvtr run cannot write results to, or a value
 still left as a <placeholder>. Warnings are worth fixing
-but do not stop a run, such as the legacy services key, an unknown loglevel, or
-a missing plugin that autoinstall will install. With autoinstall on, a missing
-plugin is still an error when the installer would refuse it before reaching
+but do not stop a run, such as the legacy services key, an unknown loglevel, an
+empty write-directory, or a missing plugin that autoinstall will install. With
+autoinstall on, a missing plugin is still an error when the installer would refuse it before reaching
 grc.store: a coordinate it does not accept (a bare name, or the reserved
 local/ and catalogs/ namespaces), or a plugins.json it cannot read.
 
@@ -293,6 +293,18 @@ func checkTopLevel(report *validationReport) {
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
 	checkHubURL(report)
+	checkEmptyWriteDirectory(report)
+}
+
+// checkEmptyWriteDirectory warns that an empty write-directory in the config
+// file does not mean evaluation_results: privateer-sdk writes under the home
+// directory instead, in a new directory for each run.
+func checkEmptyWriteDirectory(report *validationReport) {
+	if !runWritesEnabled() || !writeDirectoryEmptyInConfig() {
+		return
+	}
+	report.add(severityWarning, "write-directory", "empty, so pvtr run writes results to %s, not evaluation_results; remove the setting to use evaluation_results, or name a directory",
+		sdkEmptyWriteDirectoryName())
 }
 
 // checkHubURL reports an effective hub-url that is not a valid http or https

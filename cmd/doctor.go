@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -472,6 +473,9 @@ func doctorCheckWriteDirectory() doctorCheck {
 func doctorWriteDirectoryOK(check doctorCheck, dir string, createdOnRun, notChecked bool) doctorCheck {
 	check.Status = doctorOK
 	check.Detail = dir
+	if writeDirectoryEmptyInConfig() {
+		check.Detail = sdkEmptyWriteDirectoryName()
+	}
 	if createdOnRun {
 		check.Detail += " (created on the first run)"
 	}
@@ -487,7 +491,68 @@ func writeDirectory() string {
 	if dir := viper.GetString("write-directory"); dir != "" {
 		return dir
 	}
+	// pvtr run hands an empty value to each plugin as PVTR_WRITE_DIRECTORY="",
+	// which the plugin ignores, so it reads write-directory from the config
+	// file itself.
+	if dir, set := configFileWriteDirectory(); set {
+		if dir == "" {
+			return sdkEmptyWriteDirectory()
+		}
+		return dir
+	}
 	return "evaluation_results"
+}
+
+// writeDirectoryEmptyInConfig reports whether the plugins read an empty
+// write-directory from the config file, which privateer-sdk replaces with
+// sdkEmptyWriteDirectory.
+func writeDirectoryEmptyInConfig() bool {
+	if viper.GetString("write-directory") != "" {
+		return false
+	}
+	dir, set := configFileWriteDirectory()
+	return set && dir == ""
+}
+
+// configFileWriteDirectory reads write-directory from the config file alone,
+// as a plugin does when PVTR_WRITE_DIRECTORY is empty. A null value is unset.
+func configFileWriteDirectory() (dir string, set bool) {
+	path := viper.ConfigFileUsed()
+	if path == "" {
+		return "", false
+	}
+	v := viper.New()
+	v.SetConfigFile(path)
+	if v.ReadInConfig() != nil {
+		return "", false
+	}
+	value := v.Get("write-directory")
+	if value == nil {
+		return "", false
+	}
+	return cast.ToString(value), true
+}
+
+// sdkEmptyWriteDirectory is where privateer-sdk writes when write-directory is
+// empty (config.defaultWritePath): ~/.privateer/logs/<time>, with the time
+// taken once by each plugin process.
+func sdkEmptyWriteDirectory() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "." // the SDK then writes relative to the working directory
+	}
+	stamp := strings.ReplaceAll(time.Now().Local().Format(time.RFC3339), ":", "")
+	return filepath.Join(home, ".privateer", "logs", stamp)
+}
+
+// sdkEmptyWriteDirectoryName describes sdkEmptyWriteDirectory for messages.
+// Its time is the plugin's own, so it is shown as a placeholder.
+func sdkEmptyWriteDirectoryName() string {
+	dir := sdkEmptyWriteDirectory()
+	if dir == "." {
+		return "the working directory"
+	}
+	return filepath.Join(filepath.Dir(dir), "<time of the run>")
 }
 
 // writeDirectoryProblem is why pvtr run cannot write its results under a
