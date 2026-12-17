@@ -111,18 +111,21 @@ by hand; see the plugin's README.`,
 			if (flag == nil || !flag.Changed) && filepath.Clean(binariesPath) == filepath.Clean(defaultBinariesPath()) {
 				binariesPath = ""
 			}
+			// Config values can carry terminal escapes; print them the way
+			// validate, doctor and env do.
+			printableBinariesPath := printableText(binariesPath)
 			if fromExample {
-				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: %s\n", initExamplePlugin, pluginInstallCommand(initExamplePlugin, binariesPath, true))
+				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: %s\n", initExamplePlugin, pluginInstallCommand(initExamplePlugin, printableBinariesPath, true))
 			}
 			var missing []string
 			if len(plugins) > 0 {
 				var manifestErr error
 				missing, manifestErr = missingRequestedPlugins(targets, config.GetBinariesPath())
 				if manifestErr != nil {
-					_, _ = fmt.Fprintf(notes, "Could not check installed plugins: %v; review the plugin manifest before running.\n", manifestErr)
+					_, _ = fmt.Fprintf(notes, "Could not check installed plugins: %s; review the plugin manifest before running.\n", printableText(manifestErr.Error()))
 				}
 			}
-			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, binariesPath, missing)
+			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, printableBinariesPath, missing)
 			return nil
 		},
 	}
@@ -447,7 +450,7 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 			configFlag = " -c " + shellQuote(path)
 		}
 		if filepath.Clean(path) == defaultInitPath && shadow != "" {
-			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", shadow, defaultInitPath)
+			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", printableText(shadow), defaultInitPath)
 		}
 	}
 	_, _ = fmt.Fprintln(w, "Next steps:")
