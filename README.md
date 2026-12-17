@@ -183,6 +183,8 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
+To see what changed since an earlier run, keep its results directory and run `pvtr compare <baseline> <current>`, for example `pvtr compare baseline/evaluation_results evaluation_results`. It lists the requirements whose result got worse, got better or otherwise changed, and exits with status 1 when one regressed, so it can gate CI on new failures.
+
 Every command and flag is described in the [command reference](docs/cli/README.md).
 
 ## Contributing
