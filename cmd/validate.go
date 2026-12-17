@@ -253,6 +253,18 @@ func validateConfigSettings(target string) validationReport {
 // found, so the two point at the same places to put one.
 const noConfigFileMessage = "no config file found: pass --config, or create ./config.yml or ~/.privateer/config.yml"
 
+// requireConfigFile returns a BadUsage error without printing usage when config
+// reading failed or no config file was loaded.
+func (c *CLI) requireConfigFile() error {
+	if c.configErr != nil {
+		return newBadUsageErrorNoUsage(c.configErr)
+	}
+	if viper.ConfigFileUsed() == "" {
+		return newBadUsageErrorNoUsage(errors.New(noConfigFileMessage + "; pvtr init writes a starter one"))
+	}
+	return nil
+}
+
 // checkConfigFile reports a config file that is missing or cannot be parsed,
 // and returns false when there is nothing further to check. ReadConfig only
 // logs these failures, so they are read again here to report them.

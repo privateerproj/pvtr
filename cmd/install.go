@@ -11,7 +11,24 @@ import (
 func (c *CLI) addInstallCmd() {
 	installCmd := harness.GetInstallCmd(func() harness.Writer { return c.writer })
 	installCmd.Args = installArgs(installCmd.Args)
+	installCmd.RunE = c.installRunE(installCmd.RunE)
 	c.rootCmd.AddCommand(installCmd)
+}
+
+// installRunE ensures --from-config fails cleanly when no config file was
+// loaded or reading the config failed, instead of silently returning 0.
+func (c *CLI) installRunE(sdkRunE func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		if fromConfig, _ := cmd.Flags().GetBool("from-config"); fromConfig {
+			if err := c.requireConfigFile(); err != nil {
+				return err
+			}
+		}
+		if sdkRunE == nil {
+			return nil
+		}
+		return sdkRunE(cmd, args)
+	}
 }
 
 // installArgs rejects asking for more than one install source. The SDK's
