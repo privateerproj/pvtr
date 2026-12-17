@@ -573,6 +573,43 @@ func TestSDKMirror_UnreadableBinaryDigest(t *testing.T) {
 			t.Errorf("validateRejects=%v, sdkRejectsBadUsage=%v; want both false", validateRejects, sdkRejectsBadUsage)
 		}
 	})
+
+	t.Run("tampered symlink outside binaries-path fails both validate and verifyBeforeExec", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		outsideBin := filepath.Join(outsideDir, "outside")
+		if err := os.WriteFile(outsideBin, []byte("#!/bin/sh\necho tampered\n"), 0o755); err != nil {
+			t.Fatalf("write outside bin: %v", err)
+		}
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/linked", Version: "1.0.0", BinaryPath: "linked", Coordinate: "acme/linked", BinaryDigest: doctorBinaryDigest()},
+		}, "linked")
+		link := filepath.Join(plugins, "linked")
+		if err := os.Symlink(outsideBin, link); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/linked\n"+validPolicy, plugins)
+
+		validateRejects := hasError(validateConfig(""), "targets.one")
+		sdkRejects := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
+		if !validateRejects || !sdkRejects {
+			t.Errorf("validateRejects=%v, sdkRejects=%v; want both true", validateRejects, sdkRejects)
+		}
+	})
+
+	t.Run("tampered non-local binaryPath outside binaries-path fails both validate and verifyBeforeExec", func(t *testing.T) {
+		plugins := pluginsDirWithExternalBinary(t, manifestPlugin{
+			Name: "acme/outside", Version: "1.0.0", Coordinate: "acme/outside", BinaryDigest: doctorBinaryDigest(),
+		}, "#!/bin/sh\necho tampered\n")
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/outside\n"+validPolicy, plugins)
+
+		validateRejects := hasError(validateConfig(""), "targets.one")
+		sdkRejects := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
+		if !validateRejects || !sdkRejects {
+			t.Errorf("validateRejects=%v, sdkRejects=%v; want both true", validateRejects, sdkRejects)
+		}
+	})
 }
 
 // validate reports an error on an all-blank policy list exactly when the SDK's
