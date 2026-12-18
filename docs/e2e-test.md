@@ -154,6 +154,28 @@ needs no templates, hub or network. It checks that `uninstall`:
   without `local/`, and an empty version, leaving the directory as it was.
 * Still removes a plugin whose binary is already gone.
 
+## Output preflight and install-hint tests
+
+`test/e2e/doctor_output_test.go`, `test/e2e/run_output_test.go`, and
+`test/e2e/validate_install_hint_test.go` build the minimal SDK fixture plugin
+in `test/e2e/testdata/output-plugin` and need no templates checkout or hub:
+
+* `doctor_output_test.go` checks parity between `doctor`, `config validate`,
+  and `run`: `write: false` skips `write-directory` and leaves blocked
+  destinations untouched, blocked log/result paths are reported identically and
+  scoped by `PVTR_TARGET`, and (on Unix) existing writable outputs succeed
+  even when parent directories disallow file creation.
+* `run_output_test.go` checks `run`'s output preflight: `config validate`
+  fails and `run` exits `3` before starting the plugin when a log or result
+  file is blocked by a directory, symlinks to `/dev/null` remain writable on
+  Unix, `--target` lets a healthy target run when another is blocked, and
+  `--write=false` leaves blocked destinations untouched.
+* `validate_install_hint_test.go` checks that `config validate` includes
+  `--binaries-path` in its install hint when a missing plugin is checked
+  against a non-default directory (or when `./config.yml` sets a different
+  `binaries-path` than `--config`), and that running the suggested
+  `install --local` command makes `config validate` pass.
+
 ## Hub tests
 
 The hub tests (`test/e2e/hub_*_test.go` and `test/e2e/search_test.go`) run
