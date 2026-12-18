@@ -156,7 +156,7 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
 			}
-			if err := harness.ValidateCoordinate(plugin); err != nil {
+			if err := harness.ValidateCoordinate(r); err != nil {
 				// The installer refuses this name, so it is usable only as
 				// already installed, and only at an installed version.
 				versions := installedVersions(binariesPath, plugin)
