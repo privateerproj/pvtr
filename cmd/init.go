@@ -153,7 +153,7 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 		for _, r := range requested {
 			r = strings.TrimSpace(r)
 			plugin, version, pinned := strings.Cut(r, "@")
-			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
+			if plugin == "" || (pinned && (version == "" || strings.Contains(version, "@"))) || strings.ContainsAny(r, " \t\r\n") {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
 			}
 			if err := harness.ValidateCoordinate(plugin); err != nil {
