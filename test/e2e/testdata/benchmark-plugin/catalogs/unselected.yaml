@@ -1,0 +1,17 @@
+title: Unselected fixture catalog
+metadata:
+  id: unselected-catalog
+  type: ControlCatalog
+  gemara-version: v1.0.0
+  author:
+    id: privateerproj
+    name: Privateer Project
+    type: Human
+controls:
+  - id: OTHER
+    title: Unselected fixture control
+    objective: Keep the suite loader out of runs that select benchmark-catalog.
+    assessment-requirements:
+      - id: OTHER.1
+        text: Run only when the target requests this catalog.
+        applicability: [default]

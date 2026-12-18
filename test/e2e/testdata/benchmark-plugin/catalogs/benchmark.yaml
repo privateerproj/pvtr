@@ -1,0 +1,20 @@
+title: Benchmark fixture catalog
+metadata:
+  id: benchmark-catalog
+  type: ControlCatalog
+  gemara-version: v1.0.0
+  author:
+    id: privateerproj
+    name: Privateer Project
+    type: Human
+controls:
+  - id: BENCH
+    title: Benchmark fixture control
+    objective: Record steps for the selected applicability group.
+    assessment-requirements:
+      - id: BENCH.1
+        text: Observe the fixture payload and evaluate its verdict.
+        applicability: [default]
+      - id: BENCH.2
+        text: Skip this requirement when the target selects the default group.
+        applicability: [extended]
