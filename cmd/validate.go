@@ -664,7 +664,7 @@ func missingPluginInstallHint(plugin, version, binariesPath string, requireSigne
 		if version != "" {
 			ref += "@" + version
 		}
-		return "; install it with: " + pluginInstallCommand(ref, "", false) + option
+		return "; install it with: " + pluginInstallCommand(ref, "", false, harness.HubURL()) + option
 	}
 	if !requireSigned {
 		if binName, isLocal := localBinaryName(plugin); isLocal {
@@ -697,13 +697,16 @@ func binariesPathOption(binariesPath string) string {
 // shell-quotes the reference and passes binariesPath; validate retains its
 // existing unquoted text and appends binariesPathOption after the command
 // instead, so its hints keep reading "pvtr install <ref>".
-func pluginInstallCommand(ref, binariesPath string, quoteRef bool) string {
+func pluginInstallCommand(ref, binariesPath string, quoteRef bool, hubURL string) string {
 	if quoteRef {
 		ref = shellQuote(ref)
 	}
 	command := "pvtr install"
 	if binariesPath != "" {
 		command += " --binaries-path " + shellQuote(binariesPath)
+	}
+	if hubURL != "" && hubURL != harness.DefaultHubURL {
+		command += " --hub-url " + shellQuote(hubURL)
 	}
 	return command + " " + ref
 }
