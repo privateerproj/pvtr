@@ -599,6 +599,24 @@ func TestInitCmd_SanitizesControlCharacters(t *testing.T) {
 	}
 }
 
+func TestInitCmd_InstallHintKeepsCustomHub(t *testing.T) {
+	viper.Set("hub-url", "https://mirror.example.invalid")
+	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.yml")
+
+	stdout, _, err := runInit(t, pluginsDir, path, "-p", "acme/new@v2.0.0")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	want := "Install the requested plugin: pvtr install --binaries-path " + shellQuote(pluginsDir) + " --hub-url https://mirror.example.invalid acme/new@v2.0.0"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("install step must keep the selected hub, want %q in:\n%s", want, stdout)
+	}
+}
+
 func TestInitCmd_InstalledPluginsAndPolicyFlags(t *testing.T) {
 	pluginsDir := t.TempDir()
 	writeManifest(t, pluginsDir, `{"plugins":{
@@ -687,19 +705,23 @@ func TestPluginInstallCommand(t *testing.T) {
 		ref          string
 		binariesPath string
 		quoteRef     bool
+		hubURL       string
 		want         string
 	}{
-		{"validate unpinned", "acme/a", "", false, "pvtr install acme/a"},
-		{"validate pinned", "acme/a@v1.2.0", "", false, "pvtr install acme/a@v1.2.0"},
-		{"init default path", "acme/a", "", true, "pvtr install acme/a"},
-		{"init custom path", "acme/a@v1.2.0", "/tmp/plugins", true, "pvtr install --binaries-path /tmp/plugins acme/a@v1.2.0"},
-		{"init path with spaces", "acme/a", "/tmp/my plugins", true, "pvtr install --binaries-path '/tmp/my plugins' acme/a"},
-		{"init quoted reference", "acme/a@it's", "", true, `pvtr install 'acme/a@it'\''s'`},
+		{"validate unpinned", "acme/a", "", false, "", "pvtr install acme/a"},
+		{"validate pinned", "acme/a@v1.2.0", "", false, "", "pvtr install acme/a@v1.2.0"},
+		{"init default path", "acme/a", "", true, "", "pvtr install acme/a"},
+		{"init custom path", "acme/a@v1.2.0", "/tmp/plugins", true, "", "pvtr install --binaries-path /tmp/plugins acme/a@v1.2.0"},
+		{"init path with spaces", "acme/a", "/tmp/my plugins", true, "", "pvtr install --binaries-path '/tmp/my plugins' acme/a"},
+		{"init quoted reference", "acme/a@it's", "", true, "", `pvtr install 'acme/a@it'\''s'`},
+		{"default hub is left out", "acme/a", "", false, harness.DefaultHubURL, "pvtr install acme/a"},
+		{"custom hub is passed on", "acme/a", "", false, "https://mirror.example.invalid", "pvtr install --hub-url https://mirror.example.invalid acme/a"},
+		{"custom hub with a path and a space", "acme/a", "/tmp/plugins", true, "https://mirror.example.invalid/a b", "pvtr install --binaries-path /tmp/plugins --hub-url 'https://mirror.example.invalid/a b' acme/a"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := pluginInstallCommand(tt.ref, tt.binariesPath, tt.quoteRef); got != tt.want {
-				t.Errorf("pluginInstallCommand(%q, %q, %t) = %q, want %q", tt.ref, tt.binariesPath, tt.quoteRef, got, tt.want)
+			if got := pluginInstallCommand(tt.ref, tt.binariesPath, tt.quoteRef, tt.hubURL); got != tt.want {
+				t.Errorf("pluginInstallCommand(%q, %q, %t, %q) = %q, want %q", tt.ref, tt.binariesPath, tt.quoteRef, tt.hubURL, got, tt.want)
 			}
 		})
 	}
