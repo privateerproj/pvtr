@@ -16,6 +16,7 @@ func TestInitCmd_InvalidUsageReturnsBadUsageExitCode(t *testing.T) {
 	tests := []struct {
 		name           string
 		args           []string
+		setupManifest  string
 		wantErrContain string
 	}{
 		{
@@ -33,6 +34,12 @@ func TestInitCmd_InvalidUsageReturnsBadUsageExitCode(t *testing.T) {
 			args:           []string{"init", "-", "-p", "foo"},
 			wantErrContain: "is not a grc.store coordinate",
 		},
+		{
+			name:           "installed local plugin with mismatched version pin",
+			args:           []string{"init", "-", "-p", "local/mine@v1.0.0"},
+			setupManifest:  `{"plugins":{"local/mine@local":{"name":"local/mine","version":"local","binaryPath":"local/mine"}}}`,
+			wantErrContain: "is installed at version local, not v1.0.0",
+		},
 	}
 
 	for _, tc := range tests {
@@ -45,11 +52,18 @@ func TestInitCmd_InvalidUsageReturnsBadUsageExitCode(t *testing.T) {
 			origLogWriter := log.Writer()
 			t.Cleanup(func() { log.SetOutput(origLogWriter) })
 
+			args := tc.args
+			if tc.setupManifest != "" {
+				binDir := t.TempDir()
+				writeManifest(t, binDir, tc.setupManifest)
+				args = append([]string{"-b", binDir}, args...)
+			}
+
 			var outBuf, errBuf bytes.Buffer
 			c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 			c.rootCmd.SetOut(&outBuf)
 			c.rootCmd.SetErr(&errBuf)
-			c.rootCmd.SetArgs(tc.args)
+			c.rootCmd.SetArgs(args)
 
 			if got := c.execute(); got != int(command.BadUsage) {
 				t.Errorf("execute() = %d, want %d (out: %q, err: %q)", got, int(command.BadUsage), outBuf.String(), errBuf.String())
@@ -57,20 +71,20 @@ func TestInitCmd_InvalidUsageReturnsBadUsageExitCode(t *testing.T) {
 			if !strings.Contains(errBuf.String(), tc.wantErrContain) {
 				t.Errorf("expected stderr to contain %q, got %q", tc.wantErrContain, errBuf.String())
 			}
-			if !strings.Contains(outBuf.String(), "Usage:") {
-				t.Errorf("expected stdout to contain usage output, got %q", outBuf.String())
+			if strings.Contains(outBuf.String(), "Usage:") || strings.Contains(errBuf.String(), "Usage:") {
+				t.Errorf("expected no usage output, got out=%q err=%q", outBuf.String(), errBuf.String())
 			}
 		})
 	}
 }
 
 func TestInitCmd_UsageVsRuntimeErrorClassification(t *testing.T) {
-	t.Run("unsupported extension wraps BadUsage", func(t *testing.T) {
+	t.Run("unsupported extension wraps BadUsage without usage", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		_, _, err := runInit(t, t.TempDir(), path, "-p", "a/x")
 		var exitErr *exitCodeError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.BadUsage) {
-			t.Fatalf("expected BadUsage exit code, got: %v", err)
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.BadUsage) || !exitErr.hideUsage {
+			t.Fatalf("expected BadUsage exit code with hideUsage, got: %v", err)
 		}
 	})
 
