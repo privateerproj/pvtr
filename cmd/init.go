@@ -112,7 +112,7 @@ by hand; see the plugin's README.`,
 				binariesPath = ""
 			}
 			if fromExample {
-				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: %s\n", initExamplePlugin, pluginInstallCommand(initExamplePlugin, binariesPath, true))
+				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: %s\n", initExamplePlugin, pluginInstallCommand(initExamplePlugin, binariesPath, true, harness.HubURL()))
 			}
 			var missing []string
 			if len(plugins) > 0 {
@@ -452,7 +452,7 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 	}
 	_, _ = fmt.Fprintln(w, "Next steps:")
 	for _, ref := range missing {
-		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: %s\n", pluginInstallCommand(ref, binariesPath, true))
+		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: %s\n", pluginInstallCommand(ref, binariesPath, true, harness.HubURL()))
 	}
 	if placeholders {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
