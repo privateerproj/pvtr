@@ -1,0 +1,27 @@
+# Labels applied to pull requests by the PR Labeler workflow, based on
+# the files the pull request changes. Only labels that already exist in
+# the repository are used here.
+
+go:
+  - changed-files:
+      - any-glob-to-any-file: '**/*.go'
+
+documentation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'docs/**'
+          - '**/*.md'
+
+github_actions:
+  - changed-files:
+      - any-glob-to-any-file:
+          - '.github/workflows/**'
+          - '.github/actions/**'
+          - '.github/scripts/**'
+          - '.github/dependabot.yml'
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'go.mod'
+          - 'go.sum'

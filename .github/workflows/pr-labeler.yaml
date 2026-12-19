@@ -1,0 +1,97 @@
+---
+# Applies labels to pull requests: labels for the kinds of files they
+# change, as configured in .github/labeler.yml, and a size/* label based
+# on the number of changed lines.
+#
+# This uses pull_request_target instead of pull_request so that pull
+# requests from forks can be labelled too: for pull_request, GitHub only
+# grants a read-only token on fork pull requests. The workflow only reads
+# the list of changed files through the API and never checks out or runs
+# code from the pull request, so the elevated token is not exposed to
+# untrusted code.
+
+name: PR Labeler
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  labeler:
+    name: Label pull request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # Read repository contents for the path labeler
+      pull-requests: write # Apply and remove labels on the pull request
+      issues: write # Create and apply the size/* labels
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+
+      - name: Label pull request size
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            // Size buckets by total changed lines (additions + deletions).
+            const sizes = [
+              { label: 'size/xs', max: 10, color: '0e8a16' },
+              { label: 'size/s', max: 50, color: '4286b0' },
+              { label: 'size/m', max: 200, color: '422244' },
+              { label: 'size/l', max: 500, color: '4b49e8' },
+              { label: 'size/xl', max: Infinity, color: 'd93f0b' },
+            ];
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const pr = context.payload.pull_request;
+            const changed = (pr.additions || 0) + (pr.deletions || 0);
+            const target = sizes.find((size) => changed < size.max);
+            const current = pr.labels.map((label) => label.name);
+
+            for (const { label } of sizes) {
+              if (label !== target.label && current.includes(label)) {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  name: label,
+                });
+              }
+            }
+
+            if (!current.includes(target.label)) {
+              try {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  labels: [target.label],
+                });
+              } catch (error) {
+                if (error.status !== 422) {
+                  throw error;
+                }
+                // The size/* labels are created on first use.
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: target.label,
+                  color: target.color,
+                  description: 'Pull request size by changed lines',
+                });
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  labels: [target.label],
+                });
+              }
+            }
