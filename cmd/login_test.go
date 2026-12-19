@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 func TestLoginCmd_FailsWithInvalidHub(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
 	t.Setenv("PVTR_HUB_URL", "http://127.0.0.1:0")
 	var buf bytes.Buffer
 	c := newTestCLI(&buf, "1.0.0", "hash", "date")
@@ -20,9 +24,14 @@ func TestLoginCmd_FailsWithInvalidHub(t *testing.T) {
 	if !strings.Contains(err.Error(), "hub discovery") {
 		t.Errorf("expected error to mention 'hub discovery', got: %v", err)
 	}
+	if !strings.Contains(err.Error(), "127.0.0.1:0") {
+		t.Errorf("expected error to mention overridden hub URL '127.0.0.1:0', got: %v", err)
+	}
 }
 
 func TestLogoutCmd_FailsWithInvalidHub(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
 	t.Setenv("PVTR_HUB_URL", "http://127.0.0.1:0")
 	var buf bytes.Buffer
 	c := newTestCLI(&buf, "1.0.0", "hash", "date")
@@ -35,6 +44,9 @@ func TestLogoutCmd_FailsWithInvalidHub(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "hub discovery") {
 		t.Errorf("expected error to mention 'hub discovery', got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "127.0.0.1:0") {
+		t.Errorf("expected error to mention overridden hub URL '127.0.0.1:0', got: %v", err)
 	}
 }
 

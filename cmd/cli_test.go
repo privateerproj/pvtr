@@ -25,6 +25,7 @@ import (
 )
 
 func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	expectedCommands := []string{
@@ -63,6 +64,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 }
 
 func TestNewCLI_LoggerIsNonNil(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 	if c.logger == nil {
 		t.Fatal("expected logger to be non-nil after NewCLI, got nil")
@@ -71,6 +73,7 @@ func TestNewCLI_LoggerIsNonNil(t *testing.T) {
 }
 
 func TestNewCLI_WriterIsNonNil(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 	if c.writer == nil {
 		t.Fatal("expected writer to be non-nil after NewCLI, got nil")
@@ -107,6 +110,7 @@ func TestRunCmd_DoesNotPanicWithoutPersistentPreRun(t *testing.T) {
 // this repo, so nothing here fails to compile if the call is dropped — hence
 // this check.
 func TestNewCLI_RegistersHarnessFlags(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	for _, name := range []string{"hub-url", "autoinstall"} {
@@ -1815,6 +1819,7 @@ func TestCLI_RootHasEveryCommand(t *testing.T) {
 }
 
 func TestNewCLI_CommandNamesAndAliasesAreUnique(t *testing.T) {
+	t.Cleanup(viper.Reset)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	// Cobra runs the first command whose name or alias matches, so a repeated
