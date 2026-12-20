@@ -137,7 +137,7 @@ targets:
       catalogs:
         - osps-baseline-2026-02
       applicability:
-        - Maturity Level 1
+        - maturity-1
     vars:
       owner: privateerproj
       repo: pvtr
