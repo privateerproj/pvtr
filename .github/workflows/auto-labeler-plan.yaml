@@ -1,0 +1,19 @@
+---
+name: "Auto Labeler Plan"
+on:
+  # pull_request, not pull_request_target: computing labels needs only the
+  # read-only token fork pull requests get. Auto Labeler Apply applies them.
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+permissions: {}
+jobs:
+  plan:
+    permissions:
+      contents: read # Read the autolabeler config
+      pull-requests: read # Read the pull request's files
+      issues: read # Read the pull request's current labels
+    uses: github-community-projects/ospo-reusable-workflows/.github/workflows/auto-labeler-fork-plan.yaml@60ed57f0f0abe2be3f64659b0670aebd7c48ae68 # v2.5.0
+    with:
+      config-name: release-drafter.yml
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
