@@ -100,7 +100,7 @@ func TestHub_InstallRefusals(t *testing.T) {
 			name:  "a version the hub does not have",
 			setup: func(h *fakeHub) { h.publish("acme", "scanner", "1.2.0", h.indexDigest()) },
 			arg:   "acme/scanner@9.9.9",
-			want:  `has no version "9.9.9" (latest is 1.2.0)`,
+			want:  `has no version "9.9.9" (latest is "1.2.0")`,
 		},
 		{
 			name: "a hub that advertises no registry",
