@@ -15,6 +15,9 @@ List the plugins grc.store publishes whose <namespace>/<plugin_id> contains ever
 .PP
 Presence on grc.store is discovery, not curation: install still verifies each plugin's signature. Use pvtr info <plugin> to see a plugin's releases and signer before installing.
 
+.PP
+Exit status: 0 when the search completes, including when no plugins match; 3 when the hub lookup fails, the manifest cannot be read, or output cannot be written or flushed; and 4 for an unreadable config or invalid flag.
+
 
 .SH OPTIONS
 \fB--json\fP[=false]

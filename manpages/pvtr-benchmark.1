@@ -13,7 +13,7 @@ pvtr-benchmark - Time a plugin's payload retrieval and every step, and print a c
 Run a plugin once with benchmark instrumentation enabled and print a breakdown of where the time went: payload retrieval (the loader) separately from each individual assessment step, using monotonic sub-millisecond durations.
 
 .PP
-Takes the path to a compiled plugin binary — the plugin runs as a separate process, so build it first (\fBmake build\fR, or \fBgo build -o <name> .\fR) and pass the resulting executable. The named --target (or its legacy alias --service) must exist in the config file so the plugin has its vars, catalogs, and applicability.
+Takes the path to a compiled plugin binary — the plugin runs as a separate process, so build it first (\fBmake build\fR, or \fBgo build -o <name> .\fR) and pass the resulting executable. The named --target (or its legacy alias --service) must exist in the config file so the plugin has its vars, catalogs, and applicability. With --json, the report goes to stdout and plugin console output goes to stderr.
 
 
 .SH OPTIONS
