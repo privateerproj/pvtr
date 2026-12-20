@@ -14,6 +14,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/config"
 )
 
 func (c *CLI) addEnvCmd() {
@@ -122,7 +124,10 @@ func (c *CLI) collectEnvInfo() envInfo {
 		}
 	}
 
-	pluginsDir := viper.GetString("binaries-path")
+	// The same resolution install, run, list and doctor use: an empty value
+	// (an explicit -b "" or binaries-path: "") means the home default, not
+	// an empty directory.
+	pluginsDir := config.GetBinariesPath()
 
 	return envInfo{
 		Binary:     binaryPath,
@@ -146,15 +151,15 @@ func writeEnvText(w *tabwriter.Writer, info envInfo) error {
 	}
 
 	return writeOutput(w,
-		fmt.Sprintf("Binary:\t%s\n", info.Binary),
-		fmt.Sprintf("Config:\t%s\n", configStatus),
-		fmt.Sprintf("Plugins Dir:\t%s\n", info.PluginsDir),
-		fmt.Sprintf("Plugins:\t%s\n", formatPluginList(info.Plugins)),
-		fmt.Sprintf("Version:\t%s\n", info.Version),
-		fmt.Sprintf("Commit:\t%s\n", info.Commit),
-		fmt.Sprintf("Build Time:\t%s\n", info.BuildTime),
-		fmt.Sprintf("Go Version:\t%s\n", info.GoVersion),
-		fmt.Sprintf("OS/Arch:\t%s/%s\n", info.OS, info.Arch),
+		fmt.Sprintf("Binary:\t%s\n", printableText(info.Binary)),
+		fmt.Sprintf("Config:\t%s\n", printableText(configStatus)),
+		fmt.Sprintf("Plugins Dir:\t%s\n", printableText(info.PluginsDir)),
+		fmt.Sprintf("Plugins:\t%s\n", printableText(formatPluginList(info.Plugins))),
+		fmt.Sprintf("Version:\t%s\n", printableText(info.Version)),
+		fmt.Sprintf("Commit:\t%s\n", printableText(info.Commit)),
+		fmt.Sprintf("Build Time:\t%s\n", printableText(info.BuildTime)),
+		fmt.Sprintf("Go Version:\t%s\n", printableText(info.GoVersion)),
+		fmt.Sprintf("OS/Arch:\t%s/%s\n", printableText(info.OS), printableText(info.Arch)),
 	)
 }
 

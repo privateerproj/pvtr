@@ -21,11 +21,13 @@ PLATFORM=""
 
 usage() {
     cat <<EOF
-Usage: install.sh [-p install_dir] [-v version] [-y] [-h]
+Usage: install.sh [-p install_dir] [-v version] [-a] [-y] [-c] [-h]
 
   -p  Install directory (default: $DEFAULT_INSTALL_DIR)
   -v  Release to install, e.g. v0.22.0 (default: $DEFAULT_VERSION)
+  -a  Verify release build provenance attestation with gh
   -y  Add the install directory to PATH in your shell config without prompting
+  -c  Install tab completion for your shell (bash, zsh or fish)
   -h  Show this help
 
 Environment:
@@ -52,6 +54,7 @@ abspath() {
     local path="$1" part result=""
     local -a parts=()
 
+    [[ -n "$path" ]] || fail "Install directory path must not be empty."
     [[ "$path" == /* ]] || path="$PWD/$path"
 
     local IFS='/'
@@ -96,6 +99,8 @@ detect_platform() {
 release_base_url() {
     local version="$1"
 
+    [[ -n "$version" ]] || fail "Version must not be empty."
+
     if [[ "$version" == "latest" ]]; then
         printf '%s\n' "https://github.com/${REPO}/releases/latest/download"
         return
@@ -119,6 +124,7 @@ sha256() {
 
 # Fail before downloading rather than part-way through.
 ensure_prerequisites() {
+    local verify_attestation="${1:-false}"
     local tool
     for tool in curl tar awk; do
         command -v "$tool" > /dev/null 2>&1 || fail "$tool is required but was not found."
@@ -126,6 +132,41 @@ ensure_prerequisites() {
 
     command -v sha256sum > /dev/null 2>&1 || command -v shasum > /dev/null 2>&1 \
         || fail "Neither sha256sum nor shasum is available; cannot verify the download."
+
+    if [[ "$verify_attestation" == true ]]; then
+        command -v gh > /dev/null 2>&1 \
+            || fail "gh is required for attestation verification (-a) but was not found."
+        gh auth status > /dev/null 2>&1 \
+            || fail "gh is not authenticated; run 'gh auth login' before using -a."
+    fi
+}
+
+check_attestation_version() {
+    local version="${1#v}"
+    local major minor patch
+
+    IFS='.' read -r major minor patch <<< "${version%%-*}"
+    if [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ && "$patch" =~ ^[0-9]+$ ]]; then
+        if (( major == 0 && (minor < 23 || (minor == 23 && patch < 2)) )); then
+            fail "Attestation verification (-a) is only supported for v0.23.2 and later; got v${version}."
+        fi
+    fi
+}
+
+resolve_release_tag() {
+    local version="$1"
+    if [[ "$version" == "latest" ]]; then
+        gh api "repos/${REPO}/releases/latest" --jq '.tag_name' \
+            || fail "Failed to resolve latest release tag for ${REPO}."
+    else
+        [[ "$version" == v* ]] && printf '%s\n' "$version" || printf 'v%s\n' "$version"
+    fi
+}
+
+resolve_tag_commit() {
+    local tag="$1"
+    gh api "repos/${REPO}/commits/${tag}" --jq '.sha' \
+        || fail "Failed to resolve commit SHA for tag ${tag}."
 }
 
 # Fail before downloading rather than after, so `-p /usr/local/bin` (which needs
@@ -138,7 +179,14 @@ ensure_writable_dir() {
         return
     fi
 
+    if [[ -e "$dir" || -L "$dir" ]]; then
+        fail "$dir exists and is not a directory. Choose another directory with -p."
+    fi
+
     while [[ ! -d "$ancestor" ]]; do
+        if [[ -e "$ancestor" || -L "$ancestor" ]]; then
+            fail "Cannot create $dir: $ancestor exists and is not a directory."
+        fi
         ancestor="$(dirname "$ancestor")"
     done
 
@@ -170,7 +218,7 @@ fetch_first_asset() {
 }
 
 download_release() {
-    local install_dir="$1" platform="$2" base_url="$3" version="$4"
+    local install_dir="$1" platform="$2" base_url="$3" version="$4" verify_attestation="${5:-false}" source_digest="${6:-}"
     local archive checksums expected actual
     local -a checksum_names=("checksums.txt")
 
@@ -193,6 +241,17 @@ download_release() {
 
     checksums="$(fetch_first_asset "$base_url" "$tmp_dir/checksums.txt" "${checksum_names[@]}")" \
         || fail "Failed to download a checksums file from $base_url; refusing to install an unverified binary."
+
+    if [[ "$verify_attestation" == true ]]; then
+        [[ "$source_digest" =~ ^[0-9a-fA-F]{40}$ ]] \
+            || fail "Invalid or empty source digest '${source_digest}'; refusing to install."
+        gh attestation verify "$tmp_dir/checksums.txt" --repo "$REPO" \
+            --signer-workflow github-community-projects/ospo-reusable-workflows/.github/workflows/release.yaml \
+            --source-digest "$source_digest" \
+            || fail "Attestation verification failed for $checksums; refusing to install."
+        echo "Attestation verified."
+    fi
+
     echo "Verifying against $checksums"
 
     expected="$(awk -v name="$archive" '$2 == name { print $1 }' "$tmp_dir/checksums.txt")"
@@ -219,6 +278,110 @@ The download is corrupt or has been altered in transit."
     staged_binary=""
 
     echo "Installed $install_dir/pvtr"
+
+    # Newer archives ship completion scripts under completions/. Older ones do
+    # not, and install_completions then asks the installed binary instead, so
+    # a missing directory is not an error.
+    tar -xzf "$tmp_dir/archive.tar.gz" -C "$tmp_dir" completions > /dev/null 2>&1 || true
+}
+
+# Sets COMPLETION_SCRIPT (the file name in the archive's completions/) and
+# COMPLETION_TARGET (where the shell loads it from) for a shell name, or
+# returns 1 for a shell -c does not support. Each target is a directory the
+# shell already searches, except zsh's, which has to be on fpath.
+COMPLETION_SCRIPT=""
+COMPLETION_TARGET=""
+completion_paths() {
+    case "$1" in
+        bash)
+            # bash-completion 2 loads user completions from here on demand.
+            COMPLETION_SCRIPT="pvtr.bash"
+            COMPLETION_TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/pvtr"
+            ;;
+        zsh)
+            COMPLETION_SCRIPT="_pvtr"
+            COMPLETION_TARGET="${ZDOTDIR:-$HOME}/.zfunc/_pvtr"
+            ;;
+        fish)
+            COMPLETION_SCRIPT="pvtr.fish"
+            COMPLETION_TARGET="${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/pvtr.fish"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# Reports whether this is root with someone else's HOME, as under a sudo that
+# keeps it. Files created there would belong to root, and the user could not
+# replace them.
+root_in_another_home() {
+    [[ "$(id -u)" == 0 && ! -O "$HOME" ]]
+}
+
+# Removes the half-written script, which for zsh would otherwise sit on fpath.
+abandon_completion() {
+    rm -f "$1"
+    echo "Tab completion: cannot write $COMPLETION_TARGET; skipped. See: pvtr completion $2 --help"
+}
+
+# Installs tab completion for the user's shell. pvtr is already installed by
+# the time this runs, so a problem here is reported and skipped rather than
+# failing the install.
+install_completions() {
+    local install_dir="$1" extracted_dir="$2"
+    local shell staged zshrc fpath_dir
+
+    # Every target is found from HOME, which -p installs do not require.
+    if [[ -z "${HOME:-}" ]]; then
+        echo "Tab completion: HOME is not set; skipped. See: pvtr completion --help"
+        return 0
+    fi
+
+    if root_in_another_home; then
+        echo "Tab completion: skipped, because root would own the files in $HOME. As yourself, see: pvtr completion --help"
+        return 0
+    fi
+
+    shell="$(basename "${SHELL:-}")"
+    if ! completion_paths "$shell"; then
+        echo "Tab completion: -c supports bash, zsh and fish, not '${shell:-unknown}'. See: pvtr completion --help"
+        return 0
+    fi
+
+    if ! mkdir -p "$(dirname "$COMPLETION_TARGET")" 2> /dev/null \
+        || ! staged="$(mktemp "$COMPLETION_TARGET.XXXXXX" 2> /dev/null)"; then
+        echo "Tab completion: cannot write $COMPLETION_TARGET; skipped. See: pvtr completion $shell --help"
+        return 0
+    fi
+
+    if [[ -s "$extracted_dir/completions/$COMPLETION_SCRIPT" ]]; then
+        cp "$extracted_dir/completions/$COMPLETION_SCRIPT" "$staged" || { abandon_completion "$staged" "$shell"; return 0; }
+    elif ! "$install_dir/pvtr" completion "$shell" > "$staged" 2> /dev/null || [[ ! -s "$staged" ]]; then
+        rm -f "$staged"
+        echo "Tab completion: this release has no $shell completion script; skipped. See: pvtr completion $shell --help"
+        return 0
+    fi
+    chmod 644 "$staged" && mv -f "$staged" "$COMPLETION_TARGET" \
+        || { abandon_completion "$staged" "$shell"; return 0; }
+    echo "Installed $shell tab completion to $COMPLETION_TARGET"
+
+    case "$shell" in
+        bash)
+            echo "bash loads it through the bash-completion package; install that if completion does not start in a new shell."
+            ;;
+        zsh)
+            # zsh only finds _pvtr if its directory is on fpath before compinit
+            # runs. Editing that order into someone's .zshrc is easy to get
+            # wrong, so say what to add rather than adding it.
+            zshrc="${ZDOTDIR:-$HOME}/.zshrc"
+            fpath_dir="$(dirname "$COMPLETION_TARGET")"
+            if ! grep -qF "$fpath_dir" "$zshrc" 2> /dev/null && ! grep -qF '.zfunc' "$zshrc" 2> /dev/null; then
+                echo "To load it, add these lines to $zshrc, before any existing compinit:"
+                echo "  fpath=(\"$fpath_dir\" \$fpath)"
+                echo "  autoload -Uz compinit && compinit"
+            fi
+            ;;
+    esac
+    echo "Start a new shell to use it."
 }
 
 # Checks whether a shell config file already adds install_dir to PATH.
@@ -277,6 +440,39 @@ config_references_dir() {
     ' "$config_file"
 }
 
+# shell_quote prints s single-quoted for a POSIX shell (bash/zsh). A startup
+# file holds the install directory as data, so quoting it keeps $, backticks and
+# command substitutions in the path from expanding when the file is sourced.
+shell_quote() {
+    local s="$1" out="" char i
+    for ((i = 0; i < ${#s}; i++)); do
+        char="${s:i:1}"
+        if [[ "$char" == "'" ]]; then
+            out+="'\\''"
+        else
+            out+="$char"
+        fi
+    done
+    printf "'%s'" "$out"
+}
+
+# fish_quote prints s single-quoted for fish, where only ' and \ are special.
+# Built character by character: bash 4.2 and older (macOS /bin/bash 3.2)
+# expands the replacement in ${s//pat/repl} under different quote rules, which
+# would emit \\' for a quote and let it close the string in fish.
+fish_quote() {
+    local s="$1" out="" char i
+    for ((i = 0; i < ${#s}; i++)); do
+        char="${s:i:1}"
+        case "$char" in
+            \\) out+='\\' ;;
+            "'") out+="\\'" ;;
+            *) out+="$char" ;;
+        esac
+    done
+    printf "'%s'" "$out"
+}
+
 update_path() {
     local install_dir="$1" assume_yes="$2"
     local config_file path_line consent reply
@@ -302,15 +498,17 @@ update_path() {
             else
                 config_file="$HOME/.bashrc"
             fi
-            path_line="export PATH=\"$install_dir:\$PATH\""
+            path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         zsh)
-            config_file="$HOME/.zshrc"
-            path_line="export PATH=\"$install_dir:\$PATH\""
+            config_file="${ZDOTDIR:-$HOME}/.zshrc"
+            path_line="export PATH=$(shell_quote "$install_dir"):\"\$PATH\""
             ;;
         fish)
-            config_file="$HOME/.config/fish/config.fish"
-            path_line="fish_add_path \"$install_dir\""
+            # fish reads its config from XDG_CONFIG_HOME when that is set, as
+            # it does the completions install_completions writes there.
+            config_file="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
+            path_line="fish_add_path $(fish_quote "$install_dir")"
             ;;
         *)
             echo "To use pvtr, add $install_dir to your PATH."
@@ -318,7 +516,11 @@ update_path() {
             ;;
     esac
 
-    if config_references_dir "$config_file" "$install_dir"; then
+    # config_references_dir matches the raw directory, but the line we write
+    # holds the escaped form. Compare the exact line too, so a re-run before a
+    # shell restart does not append a duplicate when the path needs escaping.
+    if grep -Fqx -e "$path_line" "$config_file" 2>/dev/null \
+        || config_references_dir "$config_file" "$install_dir"; then
         echo "$config_file already references $install_dir. Restart your shell to use pvtr."
         return
     fi
@@ -346,13 +548,23 @@ update_path() {
 
 main() {
     local install_dir="$DEFAULT_INSTALL_DIR" assume_yes=false install_dir_set=false
+    local verify_attestation=false completions=false
     local version="${PVTR_VERSION:-$DEFAULT_VERSION}"
 
-    while getopts "p:v:yh" opt; do
+    while getopts "p:v:aych" opt; do
         case "$opt" in
-            p) install_dir="$OPTARG"; install_dir_set=true ;;
-            v) version="$OPTARG" ;;
+            p)
+                [[ -n "$OPTARG" ]] || fail "Install directory (-p) must not be empty."
+                install_dir="$OPTARG"
+                install_dir_set=true
+                ;;
+            v)
+                [[ -n "$OPTARG" ]] || fail "Version (-v) must not be empty."
+                version="$OPTARG"
+                ;;
+            a) verify_attestation=true ;;
             y) assume_yes=true ;;
+            c) completions=true ;;
             h)
                 usage
                 exit 0
@@ -378,11 +590,31 @@ main() {
     fi
 
     install_dir="$(abspath "$install_dir")"
-    ensure_prerequisites
+    ensure_prerequisites "$verify_attestation"
     detect_platform
     ensure_writable_dir "$install_dir"
-    download_release "$install_dir" "$PLATFORM" "$(release_base_url "$version")" "$version"
+
+    local base_url source_digest=""
+    if [[ "$verify_attestation" == true ]]; then
+        if [[ "$version" != "latest" ]]; then
+            check_attestation_version "$version"
+        fi
+        local tag
+        tag="$(resolve_release_tag "$version")"
+        check_attestation_version "$tag"
+        source_digest="$(resolve_tag_commit "$tag")"
+        base_url="$(release_base_url "$tag")"
+    else
+        base_url="$(release_base_url "$version")"
+    fi
+
+    download_release "$install_dir" "$PLATFORM" "$base_url" "$version" "$verify_attestation" "$source_digest"
     update_path "$install_dir" "$assume_yes"
+    if [[ "$completions" == true ]]; then
+        install_completions "$install_dir" "$tmp_dir"
+    else
+        echo "For tab completion, re-run with -c, or see: pvtr completion --help"
+    fi
     echo "pvtr installation complete."
 }
 

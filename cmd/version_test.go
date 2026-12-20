@@ -11,6 +11,26 @@ import (
 	"github.com/spf13/viper"
 )
 
+// The root command exposes the conventional --version flag and keeps
+// `pvtr version` (and its --verbose/--json) for detailed output.
+func TestRootCmd_VersionFlag(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	var buf bytes.Buffer
+	c := NewCLI("1.2.3", "a1b2c3d", "2026-01-01T00:00:00Z")
+	c.rootCmd.SetOut(&buf)
+	c.rootCmd.SetErr(&buf)
+	c.rootCmd.SetArgs([]string{"--version"})
+
+	if got := c.executeWithArgs([]string{"--version"}); got != int(command.TestPass) {
+		t.Fatalf("execute() = %d, want %d", got, int(command.TestPass))
+	}
+
+	const want = "pvtr version 1.2.3\n"
+	if got := buf.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestVersionCmd_Default(t *testing.T) {
 	var buf bytes.Buffer
 	c := newTestCLI(&buf, "1.2.3", "a1b2c3d", "2026-01-01T00:00:00Z")

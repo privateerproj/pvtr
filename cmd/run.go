@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"errors"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
@@ -36,6 +38,15 @@ Use -l info to see each check as it runs.`,
 			c.logger.Trace("run called")
 			if c.configErr != nil {
 				return newBadUsageErrorNoUsage(c.configErr)
+			}
+			// With no config file there are no targets, and the SDK would
+			// report `no plugins were requested in config ""` and exit with
+			// NoTests, as though a config had been read and was empty.
+			if viper.ConfigFileUsed() == "" {
+				return newBadUsageErrorNoUsage(errors.New(noConfigFileMessage + "; pvtr init writes a starter one"))
+			}
+			if err := preflightRunOutputs(); err != nil {
+				return err
 			}
 			exitCode := runFn(cmd.Context(), c)
 			if exitCode == 0 {
