@@ -716,6 +716,9 @@ func TestPluginInstallCommand(t *testing.T) {
 		{"init quoted reference", "acme/a@it's", "", true, "", `pvtr install 'acme/a@it'\''s'`},
 		{"default hub is left out", "acme/a", "", false, harness.DefaultHubURL, "pvtr install acme/a"},
 		{"custom hub is passed on", "acme/a", "", false, "https://mirror.example.invalid", "pvtr install --hub-url https://mirror.example.invalid acme/a"},
+		{"hub with credentials is not printed", "acme/a", "", false, "https://user:token@mirror.example.invalid", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a token query is not printed", "acme/a", "", false, "https://mirror.example.invalid?token=s3cret", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a control character is not printed", "acme/a", "", false, "https://mirror.example.invalid\x1b[31m", "pvtr install --hub-url <your hub URL> acme/a"},
 		{"custom hub with a path and a space", "acme/a", "/tmp/plugins", true, "https://mirror.example.invalid/a b", "pvtr install --binaries-path /tmp/plugins --hub-url 'https://mirror.example.invalid/a b' acme/a"},
 	}
 	for _, tt := range tests {
