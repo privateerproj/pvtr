@@ -113,10 +113,10 @@ func TestRunPluginVerification(t *testing.T) {
 		cfg := env.config(t, "json", scanner)
 		signedEnv := []string{"PVTR_REQUIRE_SIGNED_PLUGINS=true"}
 
-		if r := env.run(t, signedEnv, "config", "validate", "-c", cfg); r.code != testFail || !strings.Contains(r.stdout, "is not signed") {
+		if r := env.run(t, signedEnv, "--hub-url", unreachableHub, "config", "validate", "-c", cfg); r.code != testFail || !strings.Contains(r.stdout, "is not signed") {
 			t.Errorf("validate should refuse unsigned local plugin:\n%s", r)
 		}
-		if r := env.run(t, signedEnv, "run", "-c", cfg); r.code != badUsage || !strings.Contains(r.stderr, "refusing to run") || !strings.Contains(r.stderr, "is not signed") {
+		if r := env.run(t, signedEnv, "--hub-url", unreachableHub, "run", "-c", cfg); r.code != badUsage || !strings.Contains(r.stderr, "refusing to run") || !strings.Contains(r.stderr, "is not signed") {
 			t.Errorf("run should refuse unsigned local plugin with exit %d:\n%s", badUsage, r)
 		}
 		assertMarkerAbsent(t, marker)
