@@ -1390,7 +1390,9 @@ test_update_path_skips_prompt_for_root_in_another_home() {
 
     SHELL=/bin/zsh
     local output
-    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; is_interactive() { return 0; }; update_path "$1" false; echo REACHED_END' "$work_dir/install" <<< "y" 2>&1)" \
+    printf 'y\n' > "$work_dir/reply"
+    SANDBOX_STDIN="$work_dir/reply"
+    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; is_interactive() { return 0; }; update_path "$1" false; echo REACHED_END' "$work_dir/install" 2>&1)" \
         || fail "expected update_path to succeed" "$output"
     assert_contains "$output" "PATH setup: skipped, because root would own files created in"
     assert_contains "$output" "export PATH='$work_dir/install':\"\$PATH\""
