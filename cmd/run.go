@@ -11,12 +11,15 @@ import (
 
 // runFn is the function used by runCmd to execute plugins. It's a package-level
 // variable so tests can swap it out to avoid actually running plugins.
+//
+// It installs no signal handler of its own. ctx is cancelled on the first
+// SIGINT or SIGTERM, and harness.Run then starts no more plugins and asks the
+// running ones to revert their changes and stop. Exiting on the signal instead
+// would leave those plugins running with their changes in place.
 var runFn = func(ctx context.Context, c *CLI) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cleanup := c.setupCloseHandler()
-	defer cleanup()
 	return harness.Run(ctx, c.writer, c.logger, harness.GetPlugins)
 }
 

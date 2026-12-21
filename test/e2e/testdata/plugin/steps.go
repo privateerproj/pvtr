@@ -5,6 +5,9 @@
 package reusable_steps
 
 import (
+	"os"
+	"time"
+
 	"github.com/gemaraproj/go-gemara"
 
 	"github.com/e2eorg/e2esvc/data"
@@ -22,6 +25,14 @@ func NotImplemented(payload data.Payload) (gemara.Result, string, gemara.Confide
 	case "panic":
 		// A step that crashes takes the plugin process down with it.
 		panic("fixture step panicked")
+	case "slow":
+		// Busy long enough for the test to interrupt the run. The file named
+		// by busy_file marks the start, and the same name with .done the end.
+		busy := payload.Config.GetString("busy_file")
+		_ = os.WriteFile(busy, nil, 0o600)
+		time.Sleep(3 * time.Second)
+		_ = os.WriteFile(busy+".done", nil, 0o600)
+		return gemara.Passed, "fixture finished after being busy", gemara.High
 	default:
 		return gemara.Unknown, "fixture got outcome " + outcome, gemara.Undetermined
 	}
