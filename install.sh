@@ -330,9 +330,9 @@ root_in_another_home() {
 # should not write into on another user's behalf. HOME is normalized first, so a
 # trailing slash cannot turn the pattern into one that matches nothing.
 inside_home() {
-    local home="${HOME:-}"
-    home="${home%/}"
-    [[ -n "$home" ]] || return 1
+    [[ -n "${HOME:-}" ]] || return 1
+    local home
+    home="$(abspath "$HOME")"
     [[ "$1" == "$home" || "$1" == "$home"/* ]]
 }
 
