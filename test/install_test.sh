@@ -11,6 +11,15 @@ make_mock_commands() {
     local real_tar
     real_tar="$(type -P tar 2>/dev/null || command -v tar 2>/dev/null || echo /usr/bin/tar)"
 
+    cat <<'EOF' > "$mock_bin/id"
+#!/bin/bash
+if [[ "${1:-}" == "-u" && -n "${MOCK_ID_U:-}" ]]; then
+    printf '%s\n' "$MOCK_ID_U"
+    exit 0
+fi
+exec /usr/bin/id "$@"
+EOF
+
     cat <<'EOF' > "$mock_bin/uname"
 #!/bin/bash
 case "$1" in
@@ -109,7 +118,7 @@ fi
 exit "${MOCK_GH_EXIT:-0}"
 EOF
 
-    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum" "$mock_bin/gh"
+    chmod +x "$mock_bin/id" "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum" "$mock_bin/gh"
 }
 
 fail() {
@@ -146,12 +155,14 @@ run_in_sandbox() {
         export PATH="$mock_bin:$PATH"
         if [[ "${SANDBOX_UNSET_HOME:-0}" == "1" ]]; then
             unset HOME
+        elif [[ -n "${SANDBOX_HOME:-}" ]]; then
+            export HOME="$SANDBOX_HOME"
         else
             export HOME="$work_dir/home"
         fi
         export MOCK_UNAME_S MOCK_UNAME_M MOCK_ARCHIVE_NAME MOCK_CHECKSUMS_CONTENT
         export MOCK_CHECKSUMS_NAME MOCK_ACTUAL_CHECKSUM MOCK_FAIL_CHECKSUM_DOWNLOAD
-        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG MOCK_GH_EXIT MOCK_GH_AUTH_EXIT MOCK_GH_LATEST_TAG MOCK_GH_COMMIT_SHA MOCK_GH_LOG SHELL PVTR_VERSION
+        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG MOCK_GH_EXIT MOCK_GH_AUTH_EXIT MOCK_GH_LATEST_TAG MOCK_GH_COMMIT_SHA MOCK_GH_LOG MOCK_ID_U SHELL PVTR_VERSION
         # The developer's own settings must not decide where completions go.
         export XDG_DATA_HOME="${SANDBOX_XDG_DATA_HOME:-}" XDG_CONFIG_HOME="${SANDBOX_XDG_CONFIG_HOME:-}" ZDOTDIR=""
         bash -c 'source "$1"; snippet="$2"; shift 2; eval "$snippet"' \
@@ -182,6 +193,8 @@ setup() {
     SANDBOX_XDG_DATA_HOME=""
     SANDBOX_XDG_CONFIG_HOME=""
     SANDBOX_UNSET_HOME=0
+    SANDBOX_HOME=""
+    MOCK_ID_U=""
     work_dir="$(mktemp -d)"
     MOCK_URL_LOG="$work_dir/urls.txt"
     MOCK_GH_LOG="$work_dir/gh.txt"
@@ -1521,31 +1534,263 @@ test_completion_falls_back_to_the_installed_binary
 test_completion_failure_does_not_fail_the_install
 test_completion_skips_unsupported_shell
 test_completion_skips_without_home
+# A root-owned HOME (such as /tmp) with id -u mocked to 0 makes the real
+# root_in_another_home true without stubbing it, so the guard itself is tested.
 test_install_refuses_root_install_into_home() {
     local work_dir; setup
     trap 'rm -rf "$work_dir"' RETURN
 
+    SANDBOX_HOME=/tmp
+    MOCK_ID_U=0
+    local target="/tmp/pvtr-refuse-$$"
     local output
-    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; main' "$work_dir/install" 2>&1)" \
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' "$target" 2>&1)" \
         && fail "expected the install to refuse a root-owned path in HOME" "$output"
     assert_contains "$output" "Refusing to install into"
-    if [[ -e "$work_dir/home/.privateer/bin" ]]; then
+    if [[ -e "$target" ]]; then
         fail "install created a directory in another user's home" "$output"
     fi
+}
+
+test_install_refuses_home_itself_as_install_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_HOME=/tmp
+    MOCK_ID_U=0
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' /tmp 2>&1)" \
+        && fail "expected -p HOME to be refused as root" "$output"
+    assert_contains "$output" "Refusing to install into"
 }
 
 test_root_install_outside_home_still_works() {
     local work_dir; setup
     trap 'rm -rf "$work_dir"' RETURN
 
+    SANDBOX_HOME=/usr
+    MOCK_ID_U=0
     local output
-    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; main -p "$1" -y; echo REACHED_END' "$work_dir/opt/bin" 2>&1)" \
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"; echo REACHED_END' "$work_dir/opt/bin" 2>&1)" \
         || fail "expected a root install outside HOME to succeed" "$output"
     assert_contains "$output" "REACHED_END"
 }
 
+# HOME unset used to abort here, because root_in_another_home expanded a bare
+# $HOME under set -u before inside_home could short-circuit.
+test_explicit_install_dir_works_without_home_under_the_guard() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    # id -u is mocked to 0: root_in_another_home only reaches the bare $HOME
+    # expansion when the first half of its condition is true.
+    SANDBOX_UNSET_HOME=1
+    MOCK_ID_U=0
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"; echo REACHED_END' "$work_dir/install" 2>&1)" \
+        || fail "expected an install with HOME unset and -p to succeed" "$output"
+    assert_contains "$output" "REACHED_END"
+    if [[ "$output" == *"unbound variable"* ]]; then
+        fail "HOME unset aborted the install" "$output"
+    fi
+}
+
+test_inside_home_normalizes_a_trailing_slash() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(HOME=/home/u/ bash -c 'source "$1"; for d in /home/u/.privateer/bin /home/u /home/other; do if inside_home "$d"; then echo "in $d"; else echo "out $d"; fi; done' _ "$INSTALL_SCRIPT" 2>&1)" \
+        || fail "inside_home failed with a trailing slash in HOME" "$output"
+    assert_contains "$output" "in /home/u/.privateer/bin"
+    assert_contains "$output" "in /home/u"
+    assert_contains "$output" "out /home/other"
+}
+
+test_inside_home_without_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(env -u HOME bash -c 'source "$1"; set -u; if inside_home /tmp/x; then echo IN; else echo OUT; fi' _ "$INSTALL_SCRIPT" 2>&1)" \
+        || fail "inside_home aborted with HOME unset" "$output"
+    assert_contains "$output" "OUT"
+}
+
+test_completion_skips_root_in_another_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/usr/bin/fish
+    local output
+    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; main -p "$1" -c; echo REACHED_END' "$work_dir/install" 2>&1)" \
+        || fail "expected the install to succeed" "$output"
+    assert_contains "$output" "Tab completion: skipped, because root would own the files"
+    assert_contains "$output" "REACHED_END"
+    if [[ "$output" == *"Installed fish tab completion"* ]]; then
+        fail "completion was installed into another user's home" "$output"
+    fi
+}
+
+test_completion_write_failure_does_not_fail_the_install() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/usr/bin/fish
+    local output step
+    for step in cp chmod mv; do
+        # Fail only for the completion script, not while installing the binary.
+        output="$(run_in_sandbox "$work_dir" "$step() { [[ \"\$*\" == *completions* ]] && return 1; command $step \"\$@\"; }; "'main -p "$1" -c; echo REACHED_END' "$work_dir/install" 2>&1)" \
+            || fail "a failing $step must not fail the install" "$output"
+        assert_contains "$output" "Tab completion: cannot write"
+        assert_contains "$output" "REACHED_END"
+        if compgen -G "$work_dir/home/.config/fish/completions/pvtr.fish.*" > /dev/null; then
+            fail "a failing $step left its staged file behind" "$output"
+        fi
+    done
+}
+
+test_completion_flag_reaches_main() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/usr/bin/fish
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1" -c' "$work_dir/install" 2>&1)" \
+        || fail "expected main -c to succeed" "$output"
+    assert_contains "$output" "Installed fish tab completion"
+    assert_contains "$output" "pvtr installation complete."
+}
+
+test_no_completion_without_the_flag() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" yes
+    SHELL=/usr/bin/fish
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' "$work_dir/install" 2>&1)" \
+        || fail "expected main to succeed" "$output"
+    assert_contains "$output" "re-run with -c"
+    [[ ! -e "$work_dir/home/.config/fish/completions" ]] || fail "completions must only be installed with -c"
+}
+
+test_usage_lists_the_completion_flag() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    assert_contains "$(run_in_sandbox "$work_dir" 'usage')" "-c  Install tab completion"
+}
+
+# --- invocation modes --------------------------------------------------------
+
+# The README installs via `bash -c "$(curl ...)"`, where BASH_SOURCE is unset.
+test_runs_when_piped_to_bash() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(/bin/bash -c "$(cat "$INSTALL_SCRIPT")" -- -h < /dev/null)" \
+        || fail "expected piped invocation to run main"
+    assert_contains "$output" "Usage: install.sh"
+}
+
+test_source_does_not_install() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" ':' 2>&1)"
+    assert_equals "$output" ""
+}
+
+test_detects_linux_arm64_from_aarch64
+test_detects_universal_darwin_archive
+test_rejects_unsupported_os
+test_rejects_unsupported_arch
+test_unsupported_platform_aborts_main
+test_requires_a_checksum_tool
+test_requires_curl
+test_prerequisites_pass_on_a_normal_system
+test_falls_back_to_shasum_when_sha256sum_missing
+test_missing_tool_aborts_before_download
+test_installs_when_checksum_matches
+test_falls_back_to_legacy_archive_name
+test_falls_back_to_legacy_checksums_name
+test_latest_does_not_probe_legacy_checksums_name
+test_fails_when_no_archive_found
+test_fails_when_checksum_download_fails
+test_fails_when_archive_missing_from_checksums
+test_fails_when_checksum_mismatches
+test_leaves_no_binary_when_extraction_fails
+test_extracts_real_archive_successfully
+test_checksum_mismatch_preserves_existing_installed_binary
+test_removes_staged_file_on_success
+test_defaults_to_latest_release
+test_pins_requested_version
+test_normalizes_version_without_v_prefix
+test_version_flag_reaches_the_download_url
+test_version_env_var_is_honoured
+test_version_flag_beats_env_var
+test_rejects_empty_version
+test_fails_before_downloading_when_dir_not_writable
+test_relative_install_dir_is_made_absolute
+test_install_dir_is_normalized
+test_rejects_empty_install_dir
+test_fails_before_downloading_when_target_is_a_file
+test_fails_before_downloading_when_parent_is_a_file
+test_path_is_not_modified_without_consent
+test_path_is_modified_with_consent
+test_path_line_escapes_shell_metacharacters
+test_fish_quote_escapes_quote_and_backslash
+test_update_path_twice_appends_once_with_quoted_dir
+test_fish_update_path_twice_appends_once_with_backslash_dir
+test_prompt_accepts_yes
+test_prompt_declines_on_no
+test_prompt_declines_on_empty_enter
+test_eof_at_prompt_declines_without_aborting
+test_bash_on_macos_uses_bash_profile
+test_bash_on_linux_uses_bashrc
+test_fish_gets_native_path_syntax
+test_fish_path_honours_xdg_config_home
+test_fish_path_already_in_xdg_config_is_not_added_again
+test_zsh_uses_zshrc
+test_zsh_path_uses_zdotdir
+test_zsh_path_uses_home_when_zdotdir_unset
+test_unsupported_shell_prints_manual_path_instruction
+test_skips_path_update_when_already_on_path
+test_commented_out_path_line_is_not_treated_as_configured
+test_trailing_slash_in_path_is_recognized
+test_substring_path_in_config_still_adds_path
+test_non_path_reference_in_config_still_adds_path
+test_inline_comment_in_config_still_adds_path
+test_compound_line_unrelated_statement_still_adds_path
+test_handwritten_path_forms_are_recognized
+test_backslash_in_install_dir_matches_written_line
+test_help_works_without_home
+test_explicit_install_dir_works_without_home
+test_missing_home_without_p_fails_clearly
+test_rejects_unexpected_arguments
+test_rejects_unknown_flag
+test_bash_completion_comes_from_the_archive
+test_bash_completion_honours_xdg_data_home
+test_fish_completion_goes_where_fish_loads_it
+test_fish_completion_honours_xdg_config_home
+test_zsh_completion_explains_fpath_when_missing
+test_zsh_completion_quiet_when_fpath_already_set
+test_completion_falls_back_to_the_installed_binary
+test_completion_failure_does_not_fail_the_install
+test_completion_skips_unsupported_shell
+test_completion_skips_without_home
 test_install_refuses_root_install_into_home
+test_install_refuses_home_itself_as_install_dir
 test_root_install_outside_home_still_works
+test_explicit_install_dir_works_without_home_under_the_guard
+test_inside_home_normalizes_a_trailing_slash
+test_inside_home_without_home
 test_completion_skips_root_in_another_home
 test_completion_write_failure_does_not_fail_the_install
 test_completion_flag_reaches_main
