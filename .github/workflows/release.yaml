@@ -2,12 +2,16 @@
 name: "Release"
 on:
   workflow_dispatch:
-  pull_request_target:
-    types: [closed]
+  # A push to main is the merge of a pull request. The reusable workflow finds
+  # that pull request and checks its release label. pull_request_target is
+  # deprecated upstream (ospo-reusable-workflows v2.4.0).
+  push:
     branches: [main]
 
-# No concurrency block: releases must never be cancelled mid-run, and the
-# pull_request_target: closed trigger fires at most once per merged PR.
+# Releases run one at a time and are never cancelled mid-run.
+concurrency:
+  group: release
+  cancel-in-progress: false
 permissions: {}
 
 jobs:

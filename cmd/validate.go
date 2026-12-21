@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -664,7 +665,7 @@ func missingPluginInstallHint(plugin, version, binariesPath string, requireSigne
 		if version != "" {
 			ref += "@" + version
 		}
-		return "; install it with: " + pluginInstallCommand(ref, "", false) + option
+		return "; install it with: " + pluginInstallCommand(ref, "", false, harness.HubURL()) + option
 	}
 	if !requireSigned {
 		if binName, isLocal := localBinaryName(plugin); isLocal {
@@ -697,7 +698,7 @@ func binariesPathOption(binariesPath string) string {
 // shell-quotes the reference and passes binariesPath; validate retains its
 // existing unquoted text and appends binariesPathOption after the command
 // instead, so its hints keep reading "pvtr install <ref>".
-func pluginInstallCommand(ref, binariesPath string, quoteRef bool) string {
+func pluginInstallCommand(ref, binariesPath string, quoteRef bool, hubURL string) string {
 	if quoteRef {
 		ref = shellQuote(ref)
 	}
@@ -705,7 +706,24 @@ func pluginInstallCommand(ref, binariesPath string, quoteRef bool) string {
 	if binariesPath != "" {
 		command += " --binaries-path " + shellQuote(binariesPath)
 	}
-	return command + " " + ref
+	return command + hubURLFlag(hubURL) + " " + ref
+}
+
+// hubURLFlag returns the --hub-url flag the hints suggest for hubURL, or "" when
+// hubURL is empty or the default. A hub URL can come from a config file or the
+// environment and can carry credentials (user:password@, or a token in the
+// query), so it is only printed when it has neither: otherwise the hint names
+// the flag and leaves the value to the reader's own setting. Doctor's
+// displayHubURL keeps the same secret out of its output.
+func hubURLFlag(hubURL string) string {
+	hubURL = printableText(hubURL)
+	if hubURL == "" || hubURL == harness.DefaultHubURL {
+		return ""
+	}
+	if u, err := url.Parse(hubURL); err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+		return " --hub-url " + shellQuote(hubURL)
+	}
+	return " --hub-url <your hub URL>"
 }
 
 // localBinaryName reports whether plugin matches the exact manifest name shape
@@ -733,6 +751,7 @@ func localBinaryName(plugin string) (string, bool) {
 //     also telling the user to update `plugin:` when Name differs from Coordinate.
 func missingBinaryHint(binariesPath, plugin, version, binaryPath string, requireSigned bool) string {
 	option := binariesPathOption(binariesPath)
+	hub := hubURLFlag(harness.HubURL())
 	entry, ok, err := lookupManifestPlugin(binariesPath, plugin, version, binaryPath)
 	if err != nil || !ok {
 		if requireSigned {
@@ -743,20 +762,20 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 	if entry.Coordinate == "" {
 		if !requireSigned {
 			if binName, isLocal := localBinaryName(entry.Name); isLocal {
-				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
+				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s%s (the file must be named %q)", option, hub, binName)
 			}
-			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s) or as a local binary (pvtr install --local <path-to-binary>%s), and update plugin: in your config to match the newly installed name", option, option)
+			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s%s) or as a local binary (pvtr install --local <path-to-binary>%s%s), and update plugin: in your config to match the newly installed name", option, hub, option, hub)
 		}
-		return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s), and update plugin: in your config to match the newly installed name", option)
+		return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s%s), and update plugin: in your config to match the newly installed name", option, hub)
 	}
 	ref := entry.Coordinate
 	if entry.Version != "" {
 		ref += "@" + entry.Version
 	}
 	if entry.Name != entry.Coordinate {
-		return fmt.Sprintf("reinstall it with: pvtr install %s%s, and update plugin: in your config to %s", ref, option, entry.Coordinate)
+		return fmt.Sprintf("reinstall it with: pvtr install %s%s%s, and update plugin: in your config to %s", ref, option, hub, entry.Coordinate)
 	}
-	return "reinstall it with: pvtr install " + ref + option
+	return "reinstall it with: pvtr install " + ref + option + hub
 }
 
 // lookupManifestPlugin mirrors command.PluginPkg.getBinary's manifest lookup

@@ -10,7 +10,7 @@ pvtr-publish - Assemble, push, and sync a plugin's OCI index to grc.store.
 
 
 .SH DESCRIPTION
-Assemble a multi-platform OCI plugin index from a GoReleaser dist directory, push it to the grc.store registry (discovered from the hub-url config / PVTR_HUB_URL, default https://hub.grc.store), and POST /sync so the hub ingests and verifies it.
+Assemble a multi-platform OCI plugin index from a GoReleaser dist directory, push it to the plugin's staging repository (staging/<namespace>/plugins/<id>) on the grc.store registry (discovered from the hub-url config / PVTR_HUB_URL, default https://hub.grc.store), and POST /sync so the hub verifies it and promotes it into the served repository.
 
 .PP
 The plugin's coordinate and evaluated catalogs are read from the built binary itself (its publish-manifest), not from flags — set orchestrator.Publisher in the plugin (coordinate = <publisher>/<plugin-name>).
@@ -25,7 +25,7 @@ Authenticate first with \fBpvtr login\fR (interactive device grant); in CI set P
 
 .PP
 \fB--no-sync\fP[=false]
-	push-only smoke: skip signing and /sync (no signing identity needed)
+	push-only smoke: push to staging, skip signing and /sync (no signing identity needed; nothing is published)
 
 .PP
 \fB--registry\fP=""

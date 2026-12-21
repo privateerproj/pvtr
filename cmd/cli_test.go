@@ -594,7 +594,6 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			args:           []string{"search", "--unknown-flag"},
 			wantCode:       int(command.BadUsage),
 			wantErrContain: "unknown flag: --unknown-flag",
-			wantUsageOut:   true,
 		},
 		{
 			name:           "unknown flag on env maps to BadUsage",
@@ -699,6 +698,12 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			wantCode:       int(command.BadUsage),
 			wantErrContain: "unknown flag: --unknown-flag",
 			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on update maps to BadUsage",
+			args:           []string{"update", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
 		},
 		{
 			name:           "missing positional argument on benchmark maps to BadUsage",

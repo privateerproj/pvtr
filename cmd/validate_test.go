@@ -869,6 +869,36 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 		expectFinding(t, report, severityError, "targets.one", "reinstall it with: pvtr install acme/a@1.0.0")
 	})
 
+	t.Run("missingBinaryHint keeps the selected hub", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Set("hub-url", "https://mirror.example.invalid")
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/a", Version: "1.0.0", BinaryPath: "a", Coordinate: "acme/a"},
+		}, "a")
+
+		hint := missingBinaryHint(dir, "acme/a", "1.0.0", filepath.Join(dir, "a"), false)
+		want := "reinstall it with: pvtr install acme/a@1.0.0 --binaries-path " + shellQuote(dir) + " --hub-url https://mirror.example.invalid"
+		if !strings.Contains(hint, want) {
+			t.Errorf("missingBinaryHint() = %q, want it to contain %q", hint, want)
+		}
+	})
+
+	t.Run("missingBinaryHint never prints hub credentials", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Set("hub-url", "https://user:token@mirror.example.invalid")
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/a", Version: "1.0.0", BinaryPath: "a", Coordinate: "acme/a"},
+		}, "a")
+
+		hint := missingBinaryHint(dir, "acme/a", "1.0.0", filepath.Join(dir, "a"), false)
+		if strings.Contains(hint, "token") {
+			t.Errorf("missingBinaryHint() printed the hub credentials: %q", hint)
+		}
+		if want := "--hub-url <your hub URL>"; !strings.Contains(hint, want) {
+			t.Errorf("missingBinaryHint() = %q, want it to contain %q", hint, want)
+		}
+	})
+
 	t.Run("missingBinaryHint handles unreadable manifest safely", func(t *testing.T) {
 		dir := t.TempDir()
 		writeManifest(t, dir, "{not json")

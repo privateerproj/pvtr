@@ -29,9 +29,7 @@ Use -l info to see each check as it runs.
       --include-payload[=true|false]   Include the raw evaluated payload in results output (large; useful for tracing)
   -o, --output string                  Output format for results: yaml, json, sarif, or gemara (default "yaml")
   -s, --service string                 Named service to execute from the config (alias for --target)
-      --silent[=true|false]            Only show essential log information
       --target string                  Named target to execute from the config
-  -t, --test-suites string             Named set of test sets to execute from the plugin (default "default")
       --write[=true|false]             Keep all of the detailed result outputs in a file. Disabling does not disable log files (default true)
   -w, --write-directory string         Directory to write evaluation results to (default "evaluation_results")
 ```
