@@ -1521,6 +1521,31 @@ test_completion_falls_back_to_the_installed_binary
 test_completion_failure_does_not_fail_the_install
 test_completion_skips_unsupported_shell
 test_completion_skips_without_home
+test_install_refuses_root_install_into_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; main' "$work_dir/install" 2>&1)" \
+        && fail "expected the install to refuse a root-owned path in HOME" "$output"
+    assert_contains "$output" "Refusing to install into"
+    if [[ -e "$work_dir/home/.privateer/bin" ]]; then
+        fail "install created a directory in another user's home" "$output"
+    fi
+}
+
+test_root_install_outside_home_still_works() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; main -p "$1" -y; echo REACHED_END' "$work_dir/opt/bin" 2>&1)" \
+        || fail "expected a root install outside HOME to succeed" "$output"
+    assert_contains "$output" "REACHED_END"
+}
+
+test_install_refuses_root_install_into_home
+test_root_install_outside_home_still_works
 test_completion_skips_root_in_another_home
 test_completion_write_failure_does_not_fail_the_install
 test_completion_flag_reaches_main
