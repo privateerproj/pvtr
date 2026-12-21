@@ -769,11 +769,19 @@ func pluginInstallCommand(ref, binariesPath string, quoteRef bool, hubURL string
 // the flag and leaves the value to the reader's own setting. Doctor's
 // displayHubURL keeps the same secret out of its output.
 func hubURLFlag(hubURL string) string {
-	hubURL = printableText(hubURL)
 	if hubURL == "" || hubURL == harness.DefaultHubURL {
 		return ""
 	}
-	if u, err := url.Parse(hubURL); err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+	if printableText(hubURL) != hubURL {
+		return " --hub-url <your hub URL>"
+	}
+	if u, err := url.Parse(hubURL); err == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") &&
+		u.Hostname() != "" &&
+		u.User == nil &&
+		u.RawQuery == "" &&
+		!u.ForceQuery &&
+		u.Fragment == "" {
 		return " --hub-url " + shellQuote(hubURL)
 	}
 	return " --hub-url <your hub URL>"

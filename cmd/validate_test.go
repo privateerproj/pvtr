@@ -1009,6 +1009,30 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 		}
 	})
 
+	t.Run("missingBinaryHint keeps --hub-url for local installs", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Set("hub-url", "https://mirror.example.invalid")
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "local/myplugin", Version: "local", BinaryPath: filepath.Join("local", "myplugin")},
+			{Name: "legacy/plugin", Version: "1.0.0", BinaryPath: filepath.Join("legacy", "plugin")},
+		}, filepath.Join("local", "myplugin"), filepath.Join("legacy", "plugin"))
+
+		wantLocal := "pvtr install --local <path-to-binary> --binaries-path " + shellQuote(dir) + " --hub-url https://mirror.example.invalid"
+		localHint := missingBinaryHint(dir, "local/myplugin", "local", filepath.Join(dir, "local", "myplugin"), false)
+		if !strings.Contains(localHint, wantLocal) {
+			t.Errorf("local reinstall hint should keep --hub-url, want %q in %q", wantLocal, localHint)
+		}
+
+		legacyHint := missingBinaryHint(dir, "legacy/plugin", "1.0.0", filepath.Join(dir, "legacy", "plugin"), false)
+		wantRegistry := "pvtr install <namespace>/<plugin_id> --binaries-path " + shellQuote(dir) + " --hub-url https://mirror.example.invalid"
+		if !strings.Contains(legacyHint, wantRegistry) {
+			t.Errorf("legacy grc.store hint should keep --hub-url, want %q in %q", wantRegistry, legacyHint)
+		}
+		if !strings.Contains(legacyHint, wantLocal+")") {
+			t.Errorf("legacy --local hint should keep --hub-url, want %q in %q", wantLocal+")", legacyHint)
+		}
+	})
+
 	t.Run("missingBinaryHint handles unreadable manifest safely", func(t *testing.T) {
 		dir := t.TempDir()
 		writeManifest(t, dir, "{not json")
