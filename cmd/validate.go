@@ -823,9 +823,9 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 	if entry.Coordinate == "" {
 		if !requireSigned {
 			if binName, isLocal := localBinaryName(entry.Name); isLocal {
-				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
+				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s%s (the file must be named %q)", option, hub, binName)
 			}
-			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s%s) or as a local binary (pvtr install --local <path-to-binary>%s), and update plugin: in your config to match the newly installed name", option, hub, option)
+			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s%s) or as a local binary (pvtr install --local <path-to-binary>%s%s), and update plugin: in your config to match the newly installed name", option, hub, option, hub)
 		}
 		return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s%s), and update plugin: in your config to match the newly installed name", option, hub)
 	}
