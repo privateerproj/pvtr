@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	gemara "github.com/gemaraproj/go-gemara"
 	"github.com/goccy/go-yaml"
 	"github.com/spf13/viper"
 
 	"github.com/privateerproj/privateer-sdk/pluginkit"
+	"github.com/privateerproj/privateer-sdk/results"
 )
 
 // control builds a gemara control evaluation with one assessment per result.
@@ -101,233 +101,12 @@ func writeResultsAs(t *testing.T, dir string, orch *pluginkit.EvaluationOrchestr
 	return path
 }
 
-func TestSummarizeResults_AllFormats(t *testing.T) {
-	for _, output := range []string{"yaml", "json", "gemara"} {
-		t.Run(output, func(t *testing.T) {
-			dir := t.TempDir()
-			path := writeResultsAs(t, dir, sampleOrchestrator("my-repo"), output)
-
-			report, err := loadResults(dir, "")
-			if err != nil {
-				t.Fatalf("loadResults: %v", err)
-			}
-			if len(report.Targets) != 1 {
-				t.Fatalf("expected 1 target, got %d", len(report.Targets))
-			}
-			got := report.Targets[0]
-			if got.Target != "my-repo" || got.File != path || got.Result != resultFailed {
-				t.Errorf("unexpected summary: target=%q file=%q result=%q", got.Target, got.File, got.Result)
-			}
-			want := map[string]int{resultPassed: 1, resultFailed: 1, resultNeedsReview: 1, resultNotApplicable: 1}
-			for result, n := range want {
-				if got.Counts[result] != n || report.Counts[result] != n {
-					t.Errorf("count of %s: target %d, report %d, want %d", result, got.Counts[result], report.Counts[result], n)
-				}
-			}
-
-			failed := findControl(t, got, "OSPS-AC-03")
-			if len(failed.Assessments) != 1 {
-				t.Fatalf("expected only the failing assessment to be kept, got %+v", failed.Assessments)
-			}
-			a := failed.Assessments[0]
-			if a.Requirement != "OSPS-AC-03.01" || a.Result != resultFailed ||
-				a.Message != "branch protection is off" || a.Recommendation != "Enable branch protection" {
-				t.Errorf("unexpected assessment: %+v", a)
-			}
-		})
-	}
-}
-
-func TestSummarizeResults_EnvelopeKeepsPluginInfo(t *testing.T) {
-	dir := t.TempDir()
-	writeResultsAs(t, dir, sampleOrchestrator("my-repo"), "yaml")
-
-	report, err := loadResults(dir, "")
-	if err != nil {
-		t.Fatalf("loadResults: %v", err)
-	}
-	got := report.Targets[0]
-	if got.Plugin != "github-repo" || got.PluginVersion != "0.2.0" {
-		t.Errorf("plugin = %q %q", got.Plugin, got.PluginVersion)
-	}
-	if s := got.Suites[0]; s.Name != "maturity-1" || s.Catalog != "osps-baseline" || s.Result != resultFailed {
-		t.Errorf("unexpected suite: %+v", s)
-	}
-}
-
-func findControl(t *testing.T, summary targetSummary, id string) controlSummary {
-	t.Helper()
-	for _, s := range summary.Suites {
-		for _, c := range s.Controls {
-			if c.ID == id {
-				return c
-			}
-		}
-	}
-	t.Fatalf("control %s not found", id)
-	return controlSummary{}
-}
-
-func TestSummarizeResults_OverallResult(t *testing.T) {
-	tests := map[string]struct {
-		controls []*gemara.ControlEvaluation
-		want     string
-	}{
-		"all passed":           {[]*gemara.ControlEvaluation{control("A", "", gemara.Passed), control("B", "", gemara.NotApplicable)}, resultPassed},
-		"only not applicable":  {[]*gemara.ControlEvaluation{control("A", "", gemara.NotApplicable)}, resultPassed},
-		"needs review":         {[]*gemara.ControlEvaluation{control("A", "", gemara.Passed), control("B", "", gemara.NeedsReview)}, resultNeedsReview},
-		"unknown beats review": {[]*gemara.ControlEvaluation{control("A", "", gemara.Unknown), control("B", "", gemara.NeedsReview)}, resultUnknown},
-		"nothing evaluated":    {nil, resultNotRun},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			orch := sampleOrchestrator("t")
-			orch.Evaluation_Suites[0].EvaluationLog.Evaluations = tt.controls
-			dir := t.TempDir()
-			writeResultsAs(t, dir, orch, "yaml")
-
-			report, err := loadResults(dir, "")
-			if err != nil {
-				t.Fatalf("loadResults: %v", err)
-			}
-			if got := report.Targets[0].Result; got != tt.want {
-				t.Errorf("result = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestSummarizeResults_CorruptedStateFails(t *testing.T) {
-	orch := sampleOrchestrator("t")
-	orch.Evaluation_Suites[0].EvaluationLog.Evaluations = []*gemara.ControlEvaluation{control("A", "", gemara.Passed)}
-	orch.Evaluation_Suites[0].CorruptedState = true
-	dir := t.TempDir()
-	writeResultsAs(t, dir, orch, "json")
-
-	report, err := loadResults(dir, "")
-	if err != nil {
-		t.Fatalf("loadResults: %v", err)
-	}
-	if got := report.Targets[0]; got.Result != resultFailed || !got.Suites[0].Corrupted {
-		t.Errorf("expected a corrupted run to fail, got result=%q corrupted=%v", got.Result, got.Suites[0].Corrupted)
-	}
-
-	var buf bytes.Buffer
-	writeResultsReport(&buf, report, statusFlagValues["failed"])
-	if !strings.Contains(buf.String(), "could not undo its changes") {
-		t.Errorf("expected a corrupted-state warning, got:\n%s", buf.String())
-	}
-}
-
-func TestLoadResults_PicksNewestFile(t *testing.T) {
-	dir := t.TempDir()
-	orch := sampleOrchestrator("t")
-	oldPath := writeResultsAs(t, dir, orch, "yaml")
-	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(oldPath, past, past); err != nil {
-		t.Fatalf("chtimes: %v", err)
-	}
-	orch.PluginVersion = "0.3.0"
-	newPath := writeResultsAs(t, dir, orch, "json")
-
-	report, err := loadResults(dir, "")
-	if err != nil {
-		t.Fatalf("loadResults: %v", err)
-	}
-	if got := report.Targets[0]; got.File != newPath || got.PluginVersion != "0.3.0" {
-		t.Errorf("expected the newer JSON file, got %q (version %q)", got.File, got.PluginVersion)
-	}
-}
-
-func TestLoadResults_SARIFIsListedNotSummarized(t *testing.T) {
-	dir := t.TempDir()
-	writeResultsAs(t, dir, sampleOrchestrator("t"), "sarif")
-
-	report, err := loadResults(dir, "")
-	if err != nil {
-		t.Fatalf("loadResults: %v", err)
-	}
-	got := report.Targets[0]
-	if got.Result != resultUnknown || !strings.Contains(got.Note, "SARIF") || len(got.Suites) != 0 {
-		t.Errorf("unexpected SARIF summary: %+v", got)
-	}
-}
-
-func TestLoadResults_IgnoresOtherFiles(t *testing.T) {
-	dir := t.TempDir()
-	writeResultsAs(t, dir, sampleOrchestrator("real"), "yaml")
-	// A loose file, a target with only a log, and a stray file in a target dir.
-	mustWrite(t, filepath.Join(dir, "overview.log"), "log")
-	mustWrite(t, filepath.Join(dir, "logs-only", "logs-only.log"), "log")
-	mustWrite(t, filepath.Join(dir, "real", "notes.yaml"), "not: results")
-
-	report, err := loadResults(dir, "")
-	if err != nil {
-		t.Fatalf("loadResults: %v", err)
-	}
-	if len(report.Targets) != 1 || report.Targets[0].Target != "real" {
-		t.Errorf("expected only target real, got %+v", report.Targets)
-	}
-}
-
-func mustWrite(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-}
-
-func TestLoadResults_TargetFilter(t *testing.T) {
-	dir := t.TempDir()
-	writeResultsAs(t, dir, sampleOrchestrator("alpha"), "yaml")
-	writeResultsAs(t, dir, sampleOrchestrator("beta"), "yaml")
-
-	report, err := loadResults(dir, "BETA")
-	if err != nil {
-		t.Fatalf("loadResults: %v", err)
-	}
-	if len(report.Targets) != 1 || report.Targets[0].Target != "beta" {
-		t.Errorf("expected only beta, got %+v", report.Targets)
-	}
-
-	if _, err := loadResults(dir, "gamma"); err == nil || !strings.Contains(err.Error(), `no results for target "gamma"`) {
-		t.Errorf("expected an unknown-target error, got %v", err)
-	}
-}
-
-func TestLoadResults_Errors(t *testing.T) {
-	malformed := t.TempDir()
-	mustWrite(t, filepath.Join(malformed, "t", "t.json"), "{not json")
-	badYAML := t.TempDir()
-	mustWrite(t, filepath.Join(badYAML, "t", "t.yaml"), "evaluation-suites: [\n")
-
-	cases := map[string]struct {
-		dir  string
-		want string
-	}{
-		"missing dir":    {filepath.Join(t.TempDir(), "missing"), "no results directory"},
-		"empty dir":      {t.TempDir(), "no result files"},
-		"malformed json": {malformed, "parsing"},
-		"malformed yaml": {badYAML, "parsing"},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := loadResults(tc.dir, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("expected an error containing %q, got %v", tc.want, err)
-			}
-		})
-	}
-}
-
 func TestWriteResultsReport(t *testing.T) {
 	dir := t.TempDir()
 	path := writeResultsAs(t, dir, sampleOrchestrator("my-repo"), "yaml")
-	report, err := loadResults(dir, "")
+	report, err := results.Summarize(dir, "")
 	if err != nil {
-		t.Fatalf("loadResults: %v", err)
+		t.Fatalf("Summarize: %v", err)
 	}
 
 	var buf bytes.Buffer
@@ -348,9 +127,9 @@ func TestWriteResultsReport(t *testing.T) {
 func TestWriteResultsReport_StatusAllListsEveryControlWorstFirst(t *testing.T) {
 	dir := t.TempDir()
 	writeResultsAs(t, dir, sampleOrchestrator("t"), "yaml")
-	report, err := loadResults(dir, "")
+	report, err := results.Summarize(dir, "")
 	if err != nil {
-		t.Fatalf("loadResults: %v", err)
+		t.Fatalf("Summarize: %v", err)
 	}
 
 	var buf bytes.Buffer
@@ -408,6 +187,9 @@ func TestResultsCmd_ExitStatus(t *testing.T) {
 func TestResultsCmd_PassingRunSucceeds(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	orch := sampleOrchestrator("t")
+	// The suite's own result counts too, so a passing run has a passing suite.
+	orch.Evaluation_Suites[0].Result = gemara.Passed
+	orch.Evaluation_Suites[0].EvaluationLog.Result = gemara.Passed
 	orch.Evaluation_Suites[0].EvaluationLog.Evaluations = []*gemara.ControlEvaluation{control("A", "", gemara.Passed)}
 	dir := t.TempDir()
 	writeResultsAs(t, dir, orch, "yaml")
@@ -453,7 +235,7 @@ func TestResultsCmd_JSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("results --json: %v", err)
 	}
-	var report resultsReport
+	var report results.Report
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("not valid JSON: %v\n%s", err, out)
 	}
@@ -484,16 +266,6 @@ func TestResultsCmd_InvalidFlags(t *testing.T) {
 	}
 }
 
-func TestNormalizeResult(t *testing.T) {
-	for in, want := range map[string]string{
-		"Passed": resultPassed, "Needs Review": resultNeedsReview, "": resultUnknown, "passed": resultUnknown, "Bogus": resultUnknown,
-	} {
-		if got := normalizeResult(in); got != want {
-			t.Errorf("normalizeResult(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestFormatCounts(t *testing.T) {
 	if got := formatCounts(map[string]int{}); got != "no controls" {
 		t.Errorf("got %q", got)
@@ -509,5 +281,85 @@ func TestCountNoun(t *testing.T) {
 		if got := countNoun(n, "target"); got != want {
 			t.Errorf("countNoun(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+// The command lists what the SDK summarized, with a note for a SARIF file, which
+// has no control results to count.
+func TestResultsCmd_SARIFIsListedWithANote(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	writeResultsAs(t, dir, sampleOrchestrator("sarif-target"), "sarif")
+
+	out, err := runResults(t, dir, "--fail-on", "none")
+	if err != nil {
+		t.Fatalf("results: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "sarif-target: Unknown") || !strings.Contains(out, "note:") {
+		t.Errorf("expected the SARIF target listed with a note, got:\n%s", out)
+	}
+}
+
+// --target reaches the SDK: only that target is summarized.
+func TestResultsCmd_TargetFilter(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	writeResultsAs(t, dir, sampleOrchestrator("one"), "yaml")
+	writeResultsAs(t, dir, sampleOrchestrator("two"), "yaml")
+
+	out, err := runResults(t, dir, "--target", "TWO", "--fail-on", "none")
+	if err != nil {
+		t.Fatalf("results: %v", err)
+	}
+	if !strings.Contains(out, "two: Failed") || strings.Contains(out, "one: Failed") {
+		t.Errorf("expected only target two, got:\n%s", out)
+	}
+
+	_, err = runResults(t, dir, "--target", "nope")
+	if err == nil || !strings.Contains(err.Error(), `no results for target "nope"`) {
+		t.Errorf("expected an error naming the missing target, got %v", err)
+	}
+}
+
+// Nothing to read says so, and points at running pvtr first.
+func TestResultsCmd_NothingToReadHasAHint(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	empty := t.TempDir()
+
+	_, err := runResults(t, filepath.Join(empty, "missing"))
+	if err == nil || !strings.Contains(err.Error(), "no results directory") || !strings.Contains(err.Error(), "run pvtr run first") {
+		t.Errorf("missing directory: got %v", err)
+	}
+	_, err = runResults(t, empty)
+	if err == nil || !strings.Contains(err.Error(), "run pvtr run first") {
+		t.Errorf("empty directory: got %v", err)
+	}
+}
+
+// A target whose results cannot be read is still listed, and the other targets
+// are still summarized, but the command fails: a CI gate must not pass on a
+// result file it could not read.
+func TestResultsCmd_UnreadableTargetIsListedAndFails(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	writeResultsAs(t, dir, sampleOrchestrator("good"), "yaml")
+	mustWrite(t, filepath.Join(dir, "bad", "bad.yaml"), "evaluation-suites: [unclosed")
+
+	out, err := runResults(t, dir, "--fail-on", "none")
+	if err == nil {
+		t.Errorf("expected an error for the unreadable result file, output:\n%s", out)
+	}
+	if !strings.Contains(out, "good: Failed") || !strings.Contains(out, "bad: Unknown") {
+		t.Errorf("expected both targets listed, got:\n%s", out)
+	}
+}
+
+func mustWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+		t.Fatal(err)
 	}
 }
