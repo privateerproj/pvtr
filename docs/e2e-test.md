@@ -172,9 +172,9 @@ in `test/e2e/testdata/output-plugin` and need no templates checkout or hub:
   `--write=false` leaves blocked destinations untouched.
 * `validate_install_hint_test.go` checks that `config validate` includes
   `--binaries-path` in its install hint when a missing plugin is checked
-  against a non-default directory (or when `./config.yml` sets a different
-  `binaries-path` than `--config`), and that running the suggested
-  `install --local` command makes `config validate` pass.
+  against a non-default directory, or against the default directory while
+  `./config.yml` names another one. It then runs the suggested
+  `install --local` command and checks that `config validate` passes.
 
 ## Hub tests
 
