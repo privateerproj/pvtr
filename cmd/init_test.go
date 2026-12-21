@@ -581,6 +581,24 @@ func TestInitCmd_RequestedMissingPluginIncludesInstallStep(t *testing.T) {
 	}
 }
 
+// Config values can carry terminal escapes; init must strip them before
+// printing, as validate, doctor and env do.
+func TestInitCmd_SanitizesControlCharacters(t *testing.T) {
+	pluginsDir := "plug\x1b[31mRED\x1b[0m"
+	path := filepath.Join(t.TempDir(), "config.yml")
+
+	stdout, _, err := runInit(t, pluginsDir, path, "--plugin", "acme/x")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	if strings.ContainsRune(stdout, 0x1b) {
+		t.Errorf("init printed a raw escape byte:\n%q", stdout)
+	}
+	if !strings.Contains(stdout, "plug[31mRED[0m") {
+		t.Errorf("expected the sanitized binaries path in the notes, got:\n%s", stdout)
+	}
+}
+
 func TestInitCmd_InstalledPluginsAndPolicyFlags(t *testing.T) {
 	pluginsDir := t.TempDir()
 	writeManifest(t, pluginsDir, `{"plugins":{
