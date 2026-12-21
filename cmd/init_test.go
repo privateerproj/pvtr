@@ -138,7 +138,7 @@ func TestInitPluginRefs_RequestedVersionsComparedAsRunReadsThem(t *testing.T) {
 }
 
 func TestInitPluginRefs_RejectsInvalidRequested(t *testing.T) {
-	for _, bad := range []string{"", "  ", "a/b c", "a/b\nmalicious: true", "a/b@", "@v1"} {
+	for _, bad := range []string{"", "  ", "a/b c", "a/b\nmalicious: true", "a/b@", "@v1", "a/b@1.0.0@bad", "a/b@@v1", "a/b@1.0/x", "a/b@1.0:x"} {
 		if _, _, err := initPluginRefs([]string{bad}, t.TempDir()); err == nil {
 			t.Errorf("expected an error for --plugin %q", bad)
 		}
