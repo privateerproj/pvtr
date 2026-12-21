@@ -597,11 +597,12 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 // recorded digest or no longer matches the digest plugins.json recorded at
 // install. pvtr run hashes the binary just before it starts the plugin and
 // refuses it on a read error or mismatch, so validate checks readability and
-// compares the digest when a digest is recorded. It delegates to the SDK's
-// verify first for in-root binaries, and hashes binaryPath directly when verify
-// stops before hashing (for example, VerifyStatusError on a symlink or
-// non-local binaryPath outside binaries-path, which verify refuses via
-// os.OpenRoot but pvtr run still hashes and executes if the digest matches).
+// compares the digest when a digest is recorded. It asks the SDK's verify
+// first and hashes binaryPath itself when verify cannot: verify returns
+// VerifyStatusError for a non-local binaryPath or a symlink that leaves
+// binaries-path, and an error when it cannot run at all, such as on an
+// execute-only binaries-path. pvtr run still hashes and starts those binaries
+// when the digest matches, so only a read failure or mismatch is reported.
 func checkPluginDigest(report *validationReport, scope, plugin, version, binaryPath string) {
 	entry, found, err := lookupManifestPlugin(config.GetBinariesPath(), plugin, version, binaryPath)
 	if err != nil || !found || entry.BinaryDigest == "" {
@@ -665,11 +666,7 @@ func digestMismatchReinstallHint(entry manifestPlugin) string {
 	if entry.Coordinate == "" {
 		return "reinstall it from its original local binary"
 	}
-	ref := entry.Coordinate
-	if entry.Version != "" {
-		ref += "@" + entry.Version
-	}
-	return fmt.Sprintf("reinstall it with `pvtr install %s`", printableText(ref))
+	return fmt.Sprintf("reinstall it with `pvtr install %s@%s`", printableText(entry.Coordinate), printableText(entry.Version))
 }
 
 // digestBinaryFile computes the "sha256:<hex>" digest of path, matching
