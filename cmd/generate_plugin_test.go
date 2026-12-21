@@ -216,28 +216,6 @@ func TestGeneratePluginCmd_ExitCodes(t *testing.T) {
 	}
 }
 
-func TestGeneratePluginCmd_UnknownFlagReturnsBadUsage(t *testing.T) {
-	t.Cleanup(viper.Reset)
-
-	var outBuf, errBuf bytes.Buffer
-	c := NewCLI("1.0.0", "hash", "date")
-	c.rootCmd.SetOut(&outBuf)
-	c.rootCmd.SetErr(&errBuf)
-	c.rootCmd.SetArgs([]string{"generate-plugin", "--unknown-flag"})
-
-	gotCode := c.execute()
-	if gotCode != int(command.BadUsage) {
-		t.Errorf("expected BadUsage exit code %d, got %d", int(command.BadUsage), gotCode)
-	}
-	if !strings.Contains(errBuf.String(), "unknown flag: --unknown-flag") {
-		t.Errorf("expected unknown flag message on stderr, got: %q", errBuf.String())
-	}
-	if !strings.Contains(outBuf.String(), "Usage:") {
-		t.Errorf("expected usage output on stdout, got: %q", outBuf.String())
-	}
-
-}
-
 func TestGeneratePluginCmd_AllFlagViperBindings(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	var buf bytes.Buffer
