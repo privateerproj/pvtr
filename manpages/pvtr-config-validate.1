@@ -15,13 +15,17 @@ instead of stopping at the first one. It does not run any plugin.
 
 .PP
 Errors are problems that stop or break a run: a config file that is missing or
-cannot be parsed, no targets, a target without a plugin, a plugin that is not
+cannot be parsed, no targets, targets whose names differ only in case, a target
+without a plugin, a setting such as write or require-signed-plugins that is
+not true or false, a plugin that is not
 installed or whose binary is missing, has no execute permission on Unix, or no
-longer matches the digest recorded when it was installed, an empty policy, an unknown output, a concurrency that is not a non-negative
-integer, or a value still left as a <placeholder>\&. Warnings are worth fixing
-but do not stop a run, such as the legacy services key, an unknown loglevel, or
-a missing plugin that autoinstall will install. With autoinstall on, a missing
-plugin is still an error when the installer would refuse it before reaching
+longer matches the digest recorded when it was installed, an empty policy, a policy
+written as one comma-separated string, an unknown output, an invalid hub-url, a concurrency that is not a non-negative
+integer, a write-directory pvtr run cannot write results to, or a value
+still left as a <placeholder>\&. Warnings are worth fixing
+but do not stop a run, such as the legacy services key, an unknown loglevel, an
+empty write-directory, or a missing plugin that autoinstall will install. With
+autoinstall on, a missing plugin is still an error when the installer would refuse it before reaching
 grc.store: a coordinate it does not accept (a bare name, or the reserved
 local/ and catalogs/ namespaces), or a plugins.json it cannot read.
 

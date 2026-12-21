@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"text/tabwriter"
 
 	"github.com/hashicorp/go-hclog"
@@ -22,6 +24,7 @@ import (
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
 	"github.com/privateerproj/privateer-sdk/config"
+	"github.com/privateerproj/privateer-sdk/pluginkit"
 )
 
 // The TestSDKMirror_* tests hold validate to the rules it copies from the SDK
@@ -519,6 +522,239 @@ func TestSDKMirror_NotInstalledClassification(t *testing.T) {
 				if strings.Contains(valMsg, "--local") || strings.Contains(valMsg, "the file must be named") {
 					t.Errorf("validate must not suggest --local when SDK refuses local install:\n%s", valMsg)
 				}
+			}
+		})
+	}
+}
+
+func TestSDKMirror_UnreadableBinaryDigest(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix file permissions")
+	}
+
+	t.Run("execute-only binary with recorded digest fails both validate and run", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/unreadable", Version: "1.0.0", BinaryPath: "unreadable", Coordinate: "acme/unreadable", BinaryDigest: doctorBinaryDigest()},
+		})
+		bin := filepath.Join(plugins, "unreadable")
+		if err := os.Chmod(bin, 0o111); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(bin, 0o755) })
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/unreadable\n"+validPolicy, plugins)
+
+		validateRejects := hasError(validateConfig(""), "targets.one")
+		sdkRejects := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
+		if !validateRejects || !sdkRejects {
+			t.Errorf("validateRejects=%v, sdkRejects=%v; want both true", validateRejects, sdkRejects)
+		}
+	})
+
+	t.Run("readable symlink outside binaries-path passes both validate and verifyBeforeExec", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		outsideBin := filepath.Join(outsideDir, "outside")
+		if err := os.WriteFile(outsideBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("write outside bin: %v", err)
+		}
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/linked", Version: "1.0.0", BinaryPath: "linked", Coordinate: "acme/linked", BinaryDigest: doctorBinaryDigest()},
+		}, "linked")
+		link := filepath.Join(plugins, "linked")
+		if err := os.Symlink(outsideBin, link); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/linked\n"+validPolicy, plugins)
+
+		validateRejects := hasError(validateConfig(""), "targets.one")
+		sdkRejectsBadUsage := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
+		if validateRejects || sdkRejectsBadUsage {
+			t.Errorf("validateRejects=%v, sdkRejectsBadUsage=%v; want both false", validateRejects, sdkRejectsBadUsage)
+		}
+	})
+}
+
+// validate reports an error on an all-blank policy list exactly when the SDK's
+// Mobilize fails to match any suite or requirement, and only warns on a mixed
+// list that still includes a matching entry so Mobilize succeeds.
+func TestSDKMirror_PolicyBlankEntries(t *testing.T) {
+	const testCatalogYAML = `title: Test Catalog
+metadata:
+  id: test-catalog
+  type: ControlCatalog
+  gemara-version: v1.0.0
+  description: Minimal catalog for SDK policy mirror tests.
+controls:
+  - id: T.C01
+    family: test
+    title: Test Control
+    objective: Verify catalog and applicability matching.
+    assessment-requirements:
+      - id: T.C01.TR01
+        text: Must match default applicability.
+        applicability: [default]
+`
+	catalogFS := fstest.MapFS{
+		"catalogs/test.yaml": {Data: []byte(testCatalogYAML)},
+	}
+
+	cases := []struct {
+		name          string
+		catalogs      string
+		applicability string
+		wantScope     string
+		wantSeverity  string
+		wantSDKFail   bool
+	}{
+		{
+			name:          "all-blank catalogs",
+			catalogs:      `[""]`,
+			applicability: `["default"]`,
+			wantScope:     "targets.one.policy.catalogs",
+			wantSeverity:  severityError,
+			wantSDKFail:   true,
+		},
+		{
+			name:          "whitespace-only catalogs",
+			catalogs:      `["   "]`,
+			applicability: `["default"]`,
+			wantScope:     "targets.one.policy.catalogs",
+			wantSeverity:  severityError,
+			wantSDKFail:   true,
+		},
+		{
+			name:          "all-blank applicability",
+			catalogs:      `["test-catalog"]`,
+			applicability: `[""]`,
+			wantScope:     "targets.one.policy.applicability",
+			wantSeverity:  severityError,
+			wantSDKFail:   true,
+		},
+		{
+			name:          "whitespace-only applicability",
+			catalogs:      `["test-catalog"]`,
+			applicability: `["   "]`,
+			wantScope:     "targets.one.policy.applicability",
+			wantSeverity:  severityError,
+			wantSDKFail:   true,
+		},
+		{
+			name:          "mixed valid and blank catalogs",
+			catalogs:      `["test-catalog", ""]`,
+			applicability: `["default"]`,
+			wantScope:     "targets.one.policy.catalogs",
+			wantSeverity:  severityWarning,
+			wantSDKFail:   false,
+		},
+		{
+			name:          "mixed valid and blank applicability",
+			catalogs:      `["test-catalog"]`,
+			applicability: `["default", ""]`,
+			wantScope:     "targets.one.policy.applicability",
+			wantSeverity:  severityWarning,
+			wantSDKFail:   false,
+		},
+		{
+			name:          "valid policy",
+			catalogs:      `["test-catalog"]`,
+			applicability: `["default"]`,
+			wantSDKFail:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"})
+			cfg := "write: false\ntargets:\n  one:\n    plugin: acme/a\n    policy:\n      catalogs: " + tc.catalogs + "\n      applicability: " + tc.applicability + "\n"
+			loadConfig(t, cfg, dir)
+			viper.Set("target", "one")
+
+			report := validateConfig("")
+			if tc.wantSeverity == "" {
+				expectNoFindings(t, report)
+			} else {
+				var matched bool
+				for _, f := range report.Findings {
+					if f.Severity == tc.wantSeverity && f.Scope == tc.wantScope {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					t.Errorf("expected a %s at %q, got:\n%s", tc.wantSeverity, tc.wantScope, messages(report))
+				}
+				if tc.wantSeverity == severityWarning && report.count(severityError) != 0 {
+					t.Errorf("expected 0 errors for mixed list, got:\n%s", messages(report))
+				}
+			}
+
+			orch := &pluginkit.EvaluationOrchestrator{
+				PluginName:    "test",
+				PluginVersion: "0.0.0",
+			}
+			orch.AddLoader(func(*config.Config) (any, error) { return struct{}{}, nil })
+			if err := orch.AddReferenceCatalogs("catalogs", catalogFS); err != nil {
+				t.Fatalf("AddReferenceCatalogs: %v", err)
+			}
+			if err := orch.AddEvaluationSuite("test-catalog", nil, nil); err != nil {
+				t.Fatalf("AddEvaluationSuite: %v", err)
+			}
+			// Payload-only benchmark stops right after planSuites, checkApplicability,
+			// and loadPayload without needing registered assessment steps.
+			viper.Set("benchmark", true)
+			viper.Set("benchmark-payload-only", true)
+			err := orch.Mobilize()
+			if (err != nil) != tc.wantSDKFail {
+				t.Errorf("SDK Mobilize() err = %v, wantFail = %v", err, tc.wantSDKFail)
+			}
+		})
+	}
+}
+
+// validate rejects malformed hub-url values that cause the SDK's autoinstall
+// preflight to fail offline, and accepts a valid http/https hub URL that the
+// SDK actually contacts.
+func TestSDKMirror_HubURL(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+	var requests atomic.Int64
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(hub.Close)
+
+	cases := []struct {
+		name      string
+		hubURL    string
+		wantError bool
+	}{
+		{"valid http hub", hub.URL, false},
+		{"missing scheme", "grc.store", true},
+		{"unsupported scheme", "ftp://mirror.internal", true},
+		{"missing host", "https://", true},
+		{"space in host", "http://bad host", true},
+		{"placeholder", "<hub-url>", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: acme/absent\n"+validPolicy, t.TempDir())
+			viper.Set("hub-url", tc.hubURL)
+
+			validateRejects := hasError(validateConfig(""), "hub-url")
+			if validateRejects != tc.wantError {
+				t.Errorf("hub-url %q: validate reports hub-url error = %v, want %v", tc.hubURL, validateRejects, tc.wantError)
+			}
+
+			before := requests.Load()
+			code := sdkRun(t)
+			if code != command.BadUsage {
+				t.Fatalf("hub-url %q: expected SDK preflight to exit BadUsage (%d), got %d", tc.hubURL, command.BadUsage, code)
+			}
+			sdkRefusesOffline := requests.Load() == before
+			if validateRejects != sdkRefusesOffline {
+				t.Errorf("hub-url %q: validate rejects = %v, but SDK preflight failed without contacting the hub = %v",
+					tc.hubURL, validateRejects, sdkRefusesOffline)
 			}
 		})
 	}

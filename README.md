@@ -59,6 +59,8 @@ PVTR_VERSION=v0.22.0 /bin/bash -c "$(curl -sSL https://raw.githubusercontent.com
 
 Without `-y` the script asks before editing your shell config, and prints the
 `PATH` line for you to add yourself if you decline or it is run unattended.
+For zsh, the PATH entry goes in `$ZDOTDIR/.zshrc` when `ZDOTDIR` is exported
+and nonempty, otherwise in `$HOME/.zshrc`.
 Installing to a directory you do not own (such as `/usr/local/bin`) requires
 `sudo`.
 
@@ -123,7 +125,7 @@ To review the plugins you have installed, run `pvtr list`.
 
 To check that installed plugin binaries still match the digests recorded at install, run `pvtr verify`.
 
-To see which installed plugins have a newer version on grc.store, run `pvtr outdated`.
+To see which installed plugins have a newer version on grc.store, run `pvtr outdated`. To install those newer versions, run `pvtr update`, or `pvtr update --dry-run` to see what it would change first.
 
 To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
 
@@ -132,6 +134,8 @@ To see which config file, plugins directory, and plugins pvtr is using, run `pvt
 Print the installed version with `pvtr --version`. Use `pvtr version --verbose` or `pvtr version --json` for commit and build details.
 
 To check that pvtr is set up to install and run plugins, run `pvtr doctor`. Its hub check warns when a response within 1 MiB cannot be decoded as the plugin list used by `pvtr list --installable`. A larger response gives an inconclusive warning; try `pvtr list --installable` to check it directly. Use `pvtr doctor --offline` to skip the hub check.
+
+Doctor's `write-directory` check uses the selected targets' log and result paths. It skips the check when writes are disabled. Existing writable outputs can be reused in a directory that disallows file creation.
 
 To see a plugin's grc.store releases and signer next to what is installed, run `pvtr info <namespace>/<plugin_id>`.
 
@@ -158,11 +162,16 @@ To start from a generated file, run `pvtr init`. It writes `./config.yml` with o
 pvtr init --plugin openssf/github-repo --catalog osps-baseline --applicability maturity-1
 ```
 
+When a plugin named with `--plugin` is not installed at the requested version, `pvtr init` includes the required `pvtr install` command in its next steps.
+If the plugin manifest cannot be read, init still writes the config and asks you to check the manifest; it does not assume the plugin is missing.
+
 For a custom output path, use a filename ending in `.yml` or `.yaml`. Use `pvtr init -` to print the YAML to stdout.
 
 `openssf/github-repo` needs a GitHub token; its [example config](https://github.com/ossf/pvtr-github-repo-scanner/blob/main/example-config.yml) lists the scopes. Don't commit a config that holds a token.
 
 Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a missing plugin, a plugin binary with no execute permission on Unix, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step. A top-level policy value is checked when a selected target inherits it; a target policy value overrides that field.
+
+Both `pvtr config validate` and `pvtr run` check the selected targets' log and result paths when writes are enabled. If a directory or an unwritable regular file blocks any selected target, `pvtr run` reports the path and exits 3 before starting any plugin, including those for other selected targets. These checks leave existing output files intact and allow destinations such as symlinks to `/dev/null`.
 
 ### Step 6: Run and Read the Results
 

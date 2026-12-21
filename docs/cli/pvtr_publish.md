@@ -10,7 +10,7 @@ pvtr publish [flags]
 
 ## Description
 
-Assemble a multi-platform OCI plugin index from a GoReleaser dist directory, push it to the grc.store registry (discovered from the hub-url config / PVTR_HUB_URL, default <https://hub.grc.store>), and POST /sync so the hub ingests and verifies it.
+Assemble a multi-platform OCI plugin index from a GoReleaser dist directory, push it to the plugin's staging repository (staging/\<namespace\>/plugins/\<id\>) on the grc.store registry (discovered from the hub-url config / PVTR_HUB_URL, default <https://hub.grc.store>), and POST /sync so the hub verifies it and promotes it into the served repository.
 
 The plugin's coordinate and evaluated catalogs are read from the built binary itself (its publish-manifest), not from flags — set orchestrator.Publisher in the plugin (coordinate = \<publisher\>/\<plugin-name\>).
 
@@ -20,7 +20,7 @@ Authenticate first with `pvtr login` (interactive device grant); in CI set PVTR_
 
 ```text
       --dist string            GoReleaser dist directory (contains artifacts.json + metadata.json) (default "dist")
-      --no-sync[=true|false]   push-only smoke: skip signing and /sync (no signing identity needed)
+      --no-sync[=true|false]   push-only smoke: push to staging, skip signing and /sync (no signing identity needed; nothing is published)
       --registry string        registry override WITH scheme for testing, e.g. http://localhost:5000 or https://ghcr.io/<owner> (anonymous, skips signing + sync)
 ```
 

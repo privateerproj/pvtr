@@ -104,21 +104,28 @@ by hand; see the plugin's README.`,
 					return err
 				}
 				// The config is already written; informational notes are best-effort.
-				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, pluralTargets(len(targets)), targetNames(targets))
+				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, plural(len(targets), "target"), targetNames(targets))
 			}
 			binariesPath := config.GetBinariesPath()
 			flag := cmd.InheritedFlags().Lookup("binaries-path")
 			if (flag == nil || !flag.Changed) && filepath.Clean(binariesPath) == filepath.Clean(defaultBinariesPath()) {
 				binariesPath = ""
 			}
-			binariesFlag := ""
-			if binariesPath != "" {
-				binariesFlag = " --binaries-path " + shellQuote(binariesPath)
-			}
+			// Config values can carry terminal escapes; print them the way
+			// validate, doctor and env do.
+			printableBinariesPath := printableText(binariesPath)
 			if fromExample {
-				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: pvtr install%s %s\n", initExamplePlugin, binariesFlag, initExamplePlugin)
+				_, _ = fmt.Fprintf(notes, "No plugins are installed, so the config uses the example plugin %s; install it with: %s\n", initExamplePlugin, pluginInstallCommand(initExamplePlugin, printableBinariesPath, true, harness.HubURL()))
 			}
-			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, binariesPath)
+			var missing []string
+			if len(plugins) > 0 {
+				var manifestErr error
+				missing, manifestErr = missingRequestedPlugins(targets, config.GetBinariesPath())
+				if manifestErr != nil {
+					_, _ = fmt.Fprintf(notes, "Could not check installed plugins: %s; review the plugin manifest before running.\n", printableText(manifestErr.Error()))
+				}
+			}
+			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, printableBinariesPath, missing)
 			return nil
 		},
 	}
@@ -152,7 +159,7 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			if plugin == "" || (pinned && version == "") || strings.ContainsAny(r, " \t\r\n") {
 				return nil, false, fmt.Errorf("invalid --plugin value %q: want <namespace>/<plugin_id>[@<version>]", r)
 			}
-			if err := harness.ValidateCoordinate(plugin); err != nil {
+			if err := harness.ValidateCoordinate(r); err != nil {
 				// The installer refuses this name, so it is usable only as
 				// already installed, and only at an installed version.
 				versions := installedVersions(binariesPath, plugin)
@@ -165,7 +172,7 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 			}
 			refs = append(refs, r)
 		}
-		return dedupe(refs), false, nil
+		return dedupeRefs(refs), false, nil
 	}
 
 	installed, err := loadManifestPlugins(binariesPath)
@@ -201,6 +208,34 @@ func installedVersions(binariesPath, name string) []string {
 	return versions
 }
 
+// missingRequestedPlugins finds requested plugins absent from the manifest.
+// An unreadable manifest leaves installation state unknown; it does not
+// prevent init from writing a config for explicit --plugin values.
+func missingRequestedPlugins(targets []initTarget, binariesPath string) ([]string, error) {
+	installed, err := loadManifestPlugins(binariesPath)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, target := range targets {
+		found := false
+		for _, p := range installed {
+			if p.Name == target.Plugin && (target.Version == "" || p.Version == runVersion(target.Version)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			ref := target.Plugin
+			if target.Version != "" {
+				ref += "@" + target.Version
+			}
+			missing = append(missing, ref)
+		}
+	}
+	return missing, nil
+}
+
 // runVersion is the version pvtr run looks a pin up by: one leading "v"
 // before a digit is dropped, as config.GetServiceVersion does in the SDK
 // ("v1.4.0" -> "1.4.0"; "local" and "vnext" stay as they are).
@@ -209,6 +244,26 @@ func runVersion(version string) string {
 		return version[1:]
 	}
 	return version
+}
+
+// dedupeRefs drops plugin refs that name a plugin and version already given,
+// keeping the first. Versions are compared the way pvtr run reads them, so
+// "x@v1.0.0" and "x@1.0.0" are one ref: two targets for them would run the
+// same plugin version twice. An unpinned ref stays apart from a pinned one.
+func dedupeRefs(refs []string) []string {
+	seen := make(map[string]bool, len(refs))
+	out := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		key := ref
+		if plugin, version, pinned := strings.Cut(ref, "@"); pinned {
+			key = plugin + "@" + runVersion(version)
+		}
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, ref)
+		}
+	}
+	return out
 }
 
 // dedupe drops repeated values, keeping the first occurrence of each.
@@ -382,7 +437,7 @@ func writeInitConfig(path string, data []byte, force bool) error {
 
 // printInitNextSteps tells the user what to fill in before running, and how
 // to check and run the config.
-func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPath string) {
+func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPath string, missing []string) {
 	binariesFlag := ""
 	if binariesPath != "" {
 		binariesFlag = " --binaries-path " + shellQuote(binariesPath)
@@ -395,10 +450,13 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 			configFlag = " -c " + shellQuote(path)
 		}
 		if filepath.Clean(path) == defaultInitPath && shadow != "" {
-			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", shadow, defaultInitPath)
+			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", printableText(shadow), defaultInitPath)
 		}
 	}
 	_, _ = fmt.Fprintln(w, "Next steps:")
+	for _, ref := range missing {
+		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: %s\n", pluginInstallCommand(ref, binariesPath, true, harness.HubURL()))
+	}
 	if placeholders {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
 	}
@@ -435,13 +493,6 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func pluralTargets(n int) string {
-	if n == 1 {
-		return "1 target"
-	}
-	return fmt.Sprintf("%d targets", n)
 }
 
 func targetNames(targets []initTarget) string {

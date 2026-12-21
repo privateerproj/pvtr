@@ -1,7 +1,5 @@
 #!/bin/sh
 
-set -x
-
 STATUS=0
 
 # expect_exit asserts that the previous command's exit code matches.
@@ -24,6 +22,10 @@ if [ -z "$GITHUB_TOKEN" ]; then
   echo "  export GITHUB_TOKEN=\$(gh auth token)"
   exit 1
 fi
+
+# Trace commands only from here on: the check above expands GITHUB_TOKEN, and
+# set -x would print it. Keep the token out of every traced command below.
+set -x
 
 # Resolve script paths and isolate all test state inside a single temp dir.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -102,10 +104,12 @@ expect_exit 0 $? "generate-plugin happy path"
   --output-dir="$GP_OUT_PARTIAL"
 expect_exit 1 $? "generate-plugin partial templating failure"
 
-# The catalog file should be written even when some templates fail (regression
-# guard for the Walk fix in privateer-sdk/command/generate-plugin.go).
-if ! ls "$GP_OUT_PARTIAL"/data/catalogs/catalog_*.yaml >/dev/null 2>&1; then
-  echo "ERROR: partial-templating run did not write the catalog file"
+# A failed template leaves the output untouched: the generator renders the
+# whole scaffold before writing anything (privateerproj/privateer-sdk#586), so
+# neither the catalog nor the template that rendered may be written.
+if [ -d "$GP_OUT_PARTIAL" ] && [ -n "$(find "$GP_OUT_PARTIAL" -type f -print -quit)" ]; then
+  echo "ERROR: partial-templating run wrote files despite a failed template:"
+  find "$GP_OUT_PARTIAL" -type f
   STATUS=1
 fi
 
@@ -133,7 +137,7 @@ targets:
       catalogs:
         - osps-baseline-2026-02
       applicability:
-        - Maturity Level 1
+        - maturity-1
     vars:
       owner: privateerproj
       repo: pvtr

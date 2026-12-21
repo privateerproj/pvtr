@@ -8,6 +8,20 @@ Forget stored grc.store credentials.
 pvtr logout [flags]
 ```
 
+## Description
+
+Forget the credentials `pvtr login` stored for the issuer the hub advertises (hub-url config / PVTR_HUB_URL → discovery → oidc_issuer). This needs the hub: when it cannot be reached, or advertises no issuer, nothing is removed and logout fails.
+
+With --all, every stored pvtr credential is forgotten without contacting the hub, for example to drop a leaked token while the hub is down.
+
+Either way the tokens are only deleted from this machine. They are not revoked, so a leaked refresh token stays valid at the identity provider until it expires or is revoked there.
+
+## Flags
+
+```text
+      --all[=true|false]   Forget every stored pvtr credential, without contacting the hub
+```
+
 ## Flags inherited from parent commands
 
 ```text

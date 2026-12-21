@@ -658,6 +658,26 @@ test_version_flag_beats_env_var() {
     assert_not_contains "$(cat "$MOCK_URL_LOG")" "v0.21.0"
 }
 
+test_rejects_empty_version() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'release_base_url ""' 2>&1)" \
+        && fail "expected release_base_url to reject an empty version"
+    assert_contains "$output" "must not be empty"
+
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1" -v ""' "$work_dir/install" 2>&1)" \
+        && fail "expected main to reject an empty -v flag"
+    assert_contains "$output" "must not be empty"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when -v is empty"
+
+    output="$(run_in_sandbox "$work_dir" 'release_base_url() { fail "bad version"; }; main -p "$1" -v v0.22.0' "$work_dir/install" 2>&1)" \
+        && fail "expected main to abort when release_base_url fails"
+    assert_contains "$output" "bad version"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when release_base_url fails"
+}
+
 # --- install directory -------------------------------------------------------
 
 test_fails_before_downloading_when_dir_not_writable() {
@@ -700,6 +720,49 @@ test_install_dir_is_normalized() {
     assert_equals "$(run_in_sandbox "$work_dir" 'abspath /opt//pvtr/./bin/')" "/opt/pvtr/bin"
     assert_equals "$(run_in_sandbox "$work_dir" 'abspath /')" "/"
     assert_equals "$(run_in_sandbox "$work_dir" 'abspath /already/absolute')" "/already/absolute"
+}
+
+test_rejects_empty_install_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'abspath ""' 2>&1)" \
+        && fail "expected abspath to reject an empty path"
+    assert_contains "$output" "must not be empty"
+
+    output="$(run_in_sandbox "$work_dir" 'main -p ""' 2>&1)" \
+        && fail "expected main to reject an empty -p flag"
+    assert_contains "$output" "must not be empty"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when -p is empty"
+}
+
+test_fails_before_downloading_when_target_is_a_file() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local file_path="$work_dir/notadir"
+    : > "$file_path"
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' "$file_path" 2>&1)" \
+        && fail "expected main to fail when -p points to an existing file"
+    assert_contains "$output" "not a directory"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when target path is a file"
+}
+
+test_fails_before_downloading_when_parent_is_a_file() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local file_path="$work_dir/notadir"
+    : > "$file_path"
+
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' "$file_path/bin" 2>&1)" \
+        && fail "expected main to fail when an ancestor of -p is a file"
+    assert_contains "$output" "not a directory"
+    [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when an ancestor path is a file"
 }
 
 # --- PATH handling -----------------------------------------------------------
@@ -868,6 +931,34 @@ test_fish_gets_native_path_syntax() {
     assert_contains "$(cat "$work_dir/home/.config/fish/config.fish")" "fish_add_path '$work_dir/install'"
 }
 
+test_fish_path_honours_xdg_config_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/usr/local/bin/fish
+    SANDBOX_XDG_CONFIG_HOME="$work_dir/xdg-config"
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install")"
+    assert_contains "$(cat "$work_dir/xdg-config/fish/config.fish")" "fish_add_path '$work_dir/install'"
+    assert_contains "$output" "Added $work_dir/install to PATH in $work_dir/xdg-config/fish/config.fish"
+    [[ ! -e "$work_dir/home/.config/fish/config.fish" ]] || fail "must not write ~/.config/fish/config.fish, which fish does not read when XDG_CONFIG_HOME is set"
+}
+
+test_fish_path_already_in_xdg_config_is_not_added_again() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/usr/local/bin/fish
+    SANDBOX_XDG_CONFIG_HOME="$work_dir/xdg-config"
+    mkdir -p "$work_dir/xdg-config/fish"
+    printf 'fish_add_path %s\n' "$work_dir/install" > "$work_dir/xdg-config/fish/config.fish"
+    local output
+    output="$(run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install")"
+    assert_contains "$output" "already references $work_dir/install"
+    assert_equals "$(grep -c fish_add_path "$work_dir/xdg-config/fish/config.fish")" "1"
+    [[ ! -e "$work_dir/home/.config/fish/config.fish" ]] || fail "must not write ~/.config/fish/config.fish"
+}
+
 test_zsh_uses_zshrc() {
     local work_dir; setup
     trap 'rm -rf "$work_dir"' RETURN
@@ -876,6 +967,32 @@ test_zsh_uses_zshrc() {
     run_in_sandbox "$work_dir" 'update_path "$1" true' "$work_dir/install" > /dev/null
     assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH='$work_dir/install':\"\$PATH\""
     [[ ! -f "$work_dir/home/.bashrc" ]] || fail "must not write .bashrc for zsh"
+}
+
+test_zsh_path_uses_zdotdir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/bin/zsh
+    local config_dir="$work_dir/zsh config" output
+    run_in_sandbox "$work_dir" 'export ZDOTDIR="$2"; update_path "$1" true' \
+        "$work_dir/install" "$config_dir" > /dev/null
+    assert_contains "$(cat "$config_dir/.zshrc")" "export PATH='$work_dir/install':\"\$PATH\""
+    [[ ! -e "$work_dir/home/.zshrc" ]] || fail "must not write HOME/.zshrc with ZDOTDIR set"
+
+    output="$(run_in_sandbox "$work_dir" 'export ZDOTDIR="$2"; update_path "$1" true' \
+        "$work_dir/install" "$config_dir" 2>&1)"
+    assert_contains "$output" "already references"
+    assert_equals "$(grep -c 'export PATH=' "$config_dir/.zshrc")" "1"
+}
+
+test_zsh_path_uses_home_when_zdotdir_unset() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/bin/zsh
+    run_in_sandbox "$work_dir" 'unset ZDOTDIR; update_path "$1" true' "$work_dir/install" > /dev/null
+    assert_contains "$(cat "$work_dir/home/.zshrc")" "export PATH='$work_dir/install':\"\$PATH\""
 }
 
 test_unsupported_shell_prints_manual_path_instruction() {
@@ -1354,9 +1471,13 @@ test_normalizes_version_without_v_prefix
 test_version_flag_reaches_the_download_url
 test_version_env_var_is_honoured
 test_version_flag_beats_env_var
+test_rejects_empty_version
 test_fails_before_downloading_when_dir_not_writable
 test_relative_install_dir_is_made_absolute
 test_install_dir_is_normalized
+test_rejects_empty_install_dir
+test_fails_before_downloading_when_target_is_a_file
+test_fails_before_downloading_when_parent_is_a_file
 test_path_is_not_modified_without_consent
 test_path_is_modified_with_consent
 test_path_line_escapes_shell_metacharacters
@@ -1370,7 +1491,11 @@ test_eof_at_prompt_declines_without_aborting
 test_bash_on_macos_uses_bash_profile
 test_bash_on_linux_uses_bashrc
 test_fish_gets_native_path_syntax
+test_fish_path_honours_xdg_config_home
+test_fish_path_already_in_xdg_config_is_not_added_again
 test_zsh_uses_zshrc
+test_zsh_path_uses_zdotdir
+test_zsh_path_uses_home_when_zdotdir_unset
 test_unsupported_shell_prints_manual_path_instruction
 test_skips_path_update_when_already_on_path
 test_commented_out_path_line_is_not_treated_as_configured

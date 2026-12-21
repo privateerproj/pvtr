@@ -29,5 +29,6 @@ Run `pvtr <command> --help` for the same text in a terminal.
 | [pvtr run](pvtr_run.md) | Run plugins that have been specified in the config. |
 | [pvtr search](pvtr_search.md) | Find plugins published on grc.store by name. |
 | [pvtr uninstall](pvtr_uninstall.md) | Remove an installed plugin. |
+| [pvtr update](pvtr_update.md) | Install the newest grc.store release of installed plugins. |
 | [pvtr verify](pvtr_verify.md) | Check installed plugin binaries against the digests recorded at install. |
 | [pvtr version](pvtr_version.md) | Display version details. |

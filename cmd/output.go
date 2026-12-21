@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
+	"unicode"
 )
 
 // flushWriter is an io.Writer that buffers output until Flush, such as the
@@ -40,4 +42,15 @@ func writeOutput(w *tabwriter.Writer, lines ...string) error {
 		}
 	}
 	return w.Flush()
+}
+
+// printableText drops every rune unicode.IsPrint rejects, such as escape and
+// other control characters.
+func printableText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, s)
 }
