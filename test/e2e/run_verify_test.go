@@ -39,6 +39,34 @@ func TestRunPluginVerification(t *testing.T) {
 		}
 		return "local/" + filepath.Base(src), filepath.Join(env.bin, "local", filepath.Base(src))
 	}
+	// The installer runs the installed binary to read its catalog manifest.
+	// Replace its inode instead of opening it for writing: Linux returns
+	// ETXTBSY if the binary is still executing when this test tampers with it.
+	tamperInstalled := func(t *testing.T, path string, data []byte) {
+		t.Helper()
+		f, err := os.CreateTemp(filepath.Dir(path), ".tampered-*")
+		if err != nil {
+			t.Fatalf("creating tampered binary: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(f.Name()) })
+		if _, err := f.Write(data); err != nil {
+			t.Fatalf("writing tampered binary: %v", err)
+		}
+		if err := f.Chmod(0o755); err != nil {
+			t.Fatalf("chmod tampered binary: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("closing tampered binary: %v", err)
+		}
+		if runtime.GOOS == "windows" {
+			if err := os.Remove(path); err != nil {
+				t.Fatalf("removing installed binary: %v", err)
+			}
+		}
+		if err := os.Rename(f.Name(), path); err != nil {
+			t.Fatalf("replacing installed binary: %v", err)
+		}
+	}
 
 	newTarget := func(t *testing.T, name, plugin string) (target, string) {
 		t.Helper()
@@ -82,17 +110,11 @@ func TestRunPluginVerification(t *testing.T) {
 	t.Run("tampered binary is refused before execution", func(t *testing.T) {
 		env := newEnv(t)
 		plugin, installed := installCopy(t, env, "tampered")
-		f, err := os.OpenFile(installed, os.O_WRONLY|os.O_APPEND, 0)
+		data, err := os.ReadFile(installed)
 		if err != nil {
-			t.Fatalf("opening installed binary: %v", err)
+			t.Fatalf("reading installed binary: %v", err)
 		}
-		if _, err := f.Write([]byte("\n")); err != nil {
-			_ = f.Close()
-			t.Fatalf("appending to installed binary: %v", err)
-		}
-		if err := f.Close(); err != nil {
-			t.Fatalf("closing installed binary: %v", err)
-		}
+		tamperInstalled(t, installed, append(data, '\n'))
 
 		scanner, marker := newTarget(t, "scanner", plugin)
 		cfg := env.config(t, "json", scanner)
@@ -149,9 +171,7 @@ func TestRunPluginVerification(t *testing.T) {
 		env := newEnv(t)
 		healthyPlugin, _ := installCopy(t, env, "healthy")
 		tamperedPlugin, tamperedPath := installCopy(t, env, "tampered")
-		if err := os.WriteFile(tamperedPath, []byte("tampered\n"), 0o755); err != nil {
-			t.Fatalf("overwriting tampered plugin: %v", err)
-		}
+		tamperInstalled(t, tamperedPath, []byte("tampered\n"))
 		healthy, healthyMarker := newTarget(t, "healthy", healthyPlugin)
 		tampered, tamperedMarker := newTarget(t, "tampered", tamperedPlugin)
 		cfg := env.config(t, "json", healthy, tampered)
