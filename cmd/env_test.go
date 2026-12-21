@@ -579,6 +579,20 @@ func TestEnvCmd_JSONKeys(t *testing.T) {
 	}
 }
 
+// An explicitly empty binaries-path (an empty -b flag or binaries-path: "")
+// leaves viper empty, and install, run, list and doctor all then use the home
+// default. env must report and scan that same directory, not "".
+func TestEnvCmd_PluginsDirFallsBackWhenEmpty(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Set("binaries-path", "")
+
+	_, got := runEnvJSON(t, "env", "--json")
+
+	if want := defaultBinariesPath(); got.PluginsDir != want {
+		t.Errorf("PluginsDir = %q, want %q", got.PluginsDir, want)
+	}
+}
+
 func TestEnvCmd_JSONNoConfigNoPlugins(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	viper.Set("binaries-path", t.TempDir())
@@ -878,4 +892,35 @@ func TestDiscoverPlugins_MissingBinary(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestWriteEnvText_SanitizesControlCharacters(t *testing.T) {
+	var buf bytes.Buffer
+	w := tabwriter.NewWriter(&buf, 1, 1, 1, ' ', 0)
+	info := envInfo{
+		Binary:     "/usr/local/bin/pvtr\x1b[2J",
+		Config:     envConfig{Path: "/tmp/cfg\x1b[31m\nPlugins:\tevil.yml", Status: configStatusFound},
+		PluginsDir: "/tmp/plugins\t\x07",
+		Plugins:    []pluginInfo{{Name: "acme/evil\x1b[2J\nBinary:\t/fake", Version: "1.0.0\r"}},
+		Version:    "1.0.0\x1b[0m",
+		Commit:     "abc\n",
+		BuildTime:  "now\t",
+		GoVersion:  "go1.27\x1b[0m",
+		OS:         "linux\n",
+		Arch:       "amd64\r",
+	}
+
+	if err := writeEnvText(w, info); err != nil {
+		t.Fatalf("writeEnvText: %v", err)
+	}
+
+	out := buf.String()
+	if strings.ContainsAny(out, "\x1b\x07\r") {
+		t.Errorf("env output kept control bytes: %q", out)
+	}
+	// Exactly the 9 expected rows should appear; injected newlines must not forge extra lines.
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 9 {
+		t.Errorf("got %d lines, want 9 (forged newline leaked):\n%s", len(lines), out)
+	}
 }

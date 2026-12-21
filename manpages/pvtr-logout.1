@@ -1,0 +1,57 @@
+.nh
+.TH "PVTR-LOGOUT" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-logout - Forget stored grc.store credentials.
+
+
+.SH SYNOPSIS
+\fBpvtr logout [flags]\fP
+
+
+.SH DESCRIPTION
+Forget the credentials \fBpvtr login\fR stored for the issuer the hub advertises (hub-url config / PVTR_HUB_URL → discovery → oidc_issuer). This needs the hub: when it cannot be reached, or advertises no issuer, nothing is removed and logout fails.
+
+.PP
+With --all, every stored pvtr credential is forgotten without contacting the hub, for example to drop a leaked token while the hub is down.
+
+.PP
+Either way the tokens are only deleted from this machine. They are not revoked, so a leaked refresh token stays valid at the identity provider until it expires or is revoked there.
+
+
+.SH OPTIONS
+\fB--all\fP[=false]
+	Forget every stored pvtr credential, without contacting the hub
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -81,6 +82,7 @@ func TestNewCLI_WriterIsNonNil(t *testing.T) {
 	}
 }
 func TestRunCmd_DoesNotPanicWithoutPersistentPreRun(t *testing.T) {
+	useRunConfig(t)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	originalRunFn := runFn
@@ -254,6 +256,56 @@ func TestPersistentPreRun_NonRunSkipsTargetLogFileAndJSON(t *testing.T) {
 	logFilePath := filepath.Join(tmpDir, "mytarget", "mytarget.log")
 	if _, err := os.Stat(logFilePath); !os.IsNotExist(err) {
 		t.Errorf("expected non-run command not to create target log file %s, but it exists", logFilePath)
+	}
+}
+
+// A run scoped to one target must leave that target's log file to the plugin,
+// which opens and truncates it for itself, and still log as JSON when the
+// results are JSON.
+func TestPersistentPreRun_ScopedRunLeavesTargetLogFileToPlugin(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	viper.Set("target", "mytarget")
+	viper.Set("write", true)
+	viper.Set("write-directory", tmpDir)
+	viper.Set("output", " JSON ")
+
+	runCmd := &cobra.Command{Use: "run"}
+	c := &CLI{}
+
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("failed to create stderr pipe: %v", err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = origStderr }()
+
+	c.persistentPreRun(runCmd, []string{})
+	c.logger.Error("json-check")
+	_ = w.Close()
+	os.Stderr = origStderr
+
+	var logBuf bytes.Buffer
+	if _, err := logBuf.ReadFrom(r); err != nil {
+		t.Fatalf("failed to read captured stderr: %v", err)
+	}
+	_ = r.Close()
+
+	var line map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(logBuf.Bytes()), &line); err != nil || line["@message"] != "json-check" {
+		t.Errorf("expected run logger to write JSON to stderr when output is json, got %q", logBuf.String())
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected run not to create anything in the write directory, the plugin's log included; found %s", entries[0].Name())
 	}
 }
 
@@ -479,6 +531,27 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			wantUsageOut:   true,
 		},
 		{
+			name:           "coordinate with --local on install maps to BadUsage",
+			args:           []string{"install", "acme/scanner", "--local", "./scanner"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "a plugin coordinate cannot be used with --local or --from-config",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "coordinate with --from-config on install maps to BadUsage",
+			args:           []string{"install", "acme/scanner", "--from-config"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "a plugin coordinate cannot be used with --local or --from-config",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "--local with --from-config on install maps to BadUsage",
+			args:           []string{"install", "--local", "./scanner", "--from-config"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "--local and --from-config cannot be used together",
+			wantUsageOut:   true,
+		},
+		{
 			name:           "missing positional argument on uninstall maps to BadUsage",
 			args:           []string{"uninstall"},
 			wantCode:       int(command.BadUsage),
@@ -520,6 +593,40 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 		{
 			name:           "unknown flag on search maps to BadUsage",
 			args:           []string{"search", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+		},
+		{
+			name:           "unknown flag on env maps to BadUsage",
+			args:           []string{"env", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on version maps to BadUsage",
+			args:           []string{"version", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on doctor maps to BadUsage",
+			args:           []string{"doctor", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on init maps to BadUsage",
+			args:           []string{"init", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on config validate maps to BadUsage",
+			args:           []string{"config", "validate", "--unknown-flag"},
 			wantCode:       int(command.BadUsage),
 			wantErrContain: "unknown flag: --unknown-flag",
 			wantUsageOut:   true,
@@ -732,6 +839,9 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			t.Setenv("HOME", tmpHome)
 			t.Setenv("USERPROFILE", tmpHome)
 			t.Setenv("PVTR_LOGLEVEL", "")
+			if len(tc.args) > 0 && tc.args[0] == "run" {
+				useRunConfig(t)
+			}
 			t.Cleanup(viper.Reset)
 			origLogWriter := log.Writer()
 			t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -828,6 +938,40 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
 		}
 		if !strings.Contains(errBuf.String(), "writing doctor output") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("config validate output failure returns InternalError", func(t *testing.T) {
+		loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n"+validPolicy,
+			pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(io.Discard, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&failingWriter{})
+		c.rootCmd.SetErr(&errBuf)
+		c.addConfigCmd()
+		c.rootCmd.SetArgs([]string{"config", "validate"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing validation report") {
+			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("init output failure returns InternalError", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		t.Cleanup(viper.Reset)
+		var errBuf bytes.Buffer
+		c := newTestCLIWithWriter(&failingWriter{}, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&failingWriter{})
+		c.rootCmd.SetErr(&errBuf)
+		c.addInitCmd()
+		c.rootCmd.SetArgs([]string{"init", initStdoutPath, "-p", "a/x"})
+		if got := c.execute(); got != int(command.InternalError) {
+			t.Errorf("expected exit code %d, got %d", int(command.InternalError), got)
+		}
+		if !strings.Contains(errBuf.String(), "writing config") {
 			t.Errorf("expected stderr to contain error, got %q", errBuf.String())
 		}
 	})
@@ -1049,6 +1193,98 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			t.Errorf("expected empty stderr, got %q", errBuf.String())
 		}
 	})
+
+	// An unknown shell or help topic must fail with nothing on stdout, so
+	// `pvtr completion zhs > _pvtr` does not save the help text as a script.
+	for _, badCase := range []struct {
+		args           []string
+		wantErrContain string
+	}{
+		{args: []string{"completion", "ksh"}, wantErrContain: `unknown command "ksh" for "pvtr completion"`},
+		{args: []string{"completion", "zhs"}, wantErrContain: `unknown command "zhs" for "pvtr completion"`},
+		{args: []string{"help", "nosuch"}, wantErrContain: `unknown command "nosuch" for "pvtr"`},
+		{args: []string{"help", "doctr"}, wantErrContain: "Did you mean this?"},
+		{args: []string{"help", "config", "nosuch"}, wantErrContain: `unknown command "nosuch" for "pvtr config"`},
+	} {
+		t.Run(strings.Join(badCase.args, " ")+" maps to BadUsage", func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("PVTR_LOGLEVEL", "")
+			t.Cleanup(viper.Reset)
+			origLogWriter := log.Writer()
+			t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+			var errBuf bytes.Buffer
+			got, stdout := captureStdout(t, func() int {
+				c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+				c.rootCmd.SetErr(&errBuf)
+				c.rootCmd.SetArgs(badCase.args)
+				return c.execute()
+			})
+			if got != int(command.BadUsage) {
+				t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.BadUsage), stdout, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), badCase.wantErrContain) {
+				t.Errorf("expected stderr to contain %q, got %q", badCase.wantErrContain, errBuf.String())
+			}
+			if stdout != "" {
+				t.Errorf("expected empty stdout, got %q", stdout)
+			}
+		})
+	}
+
+	t.Run("completion without a shell displays help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{"completion"})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Available Commands:") || !strings.Contains(outBuf.String(), "powershell") {
+			t.Errorf("expected completion help on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("help for a nested command displays its help and returns TestPass", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
+		t.Setenv("PVTR_LOGLEVEL", "")
+		t.Cleanup(viper.Reset)
+		origLogWriter := log.Writer()
+		t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+		var outBuf, errBuf bytes.Buffer
+		c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
+		c.rootCmd.SetOut(&outBuf)
+		c.rootCmd.SetErr(&errBuf)
+		c.rootCmd.SetArgs([]string{"help", "completion", "bash"})
+
+		if got := c.execute(); got != int(command.TestPass) {
+			t.Errorf("execute() = %d, want %d (out=%q err=%q)", got, int(command.TestPass), outBuf.String(), errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "pvtr completion bash") {
+			t.Errorf("expected completion bash help on stdout, got %q", outBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", errBuf.String())
+		}
+	})
 }
 
 func TestWrapCommandValidation_PreservesPreRunHooksAndOrder(t *testing.T) {
@@ -1217,6 +1453,7 @@ func TestCLI_ReuseDoesNotLeakSilenceFlags(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	useRunConfig(t)
 	t.Cleanup(viper.Reset)
 	origLogWriter := log.Writer()
 	t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -1300,6 +1537,7 @@ func TestExecuteWithContext_PropagatesContext(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	useRunConfig(t)
 	t.Cleanup(viper.Reset)
 	origLogWriter := log.Writer()
 	t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -1562,6 +1800,19 @@ type foreignExitCodeError struct{ code int }
 
 func (e foreignExitCodeError) Error() string { return "child exited" }
 func (e foreignExitCodeError) ExitCode() int { return e.code }
+
+func TestCLI_RootHasEveryCommand(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	root := NewCLI("", "", "").Root()
+	if root == nil || root.Name() != "pvtr" {
+		t.Fatalf("expected the pvtr root command, got %v", root)
+	}
+	for _, name := range []string{"run", "install", "list", "config"} {
+		if c, _, err := root.Find([]string{name}); err != nil || c.Name() != name {
+			t.Errorf("expected %s under the root, got %v, %v", name, c, err)
+		}
+	}
+}
 
 func TestNewCLI_CommandNamesAndAliasesAreUnique(t *testing.T) {
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")

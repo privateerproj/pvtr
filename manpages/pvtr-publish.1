@@ -1,0 +1,65 @@
+.nh
+.TH "PVTR-PUBLISH" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-publish - Assemble, push, and sync a plugin's OCI index to grc.store.
+
+
+.SH SYNOPSIS
+\fBpvtr publish [flags]\fP
+
+
+.SH DESCRIPTION
+Assemble a multi-platform OCI plugin index from a GoReleaser dist directory, push it to the plugin's staging repository (staging/<namespace>/plugins/<id>) on the grc.store registry (discovered from the hub-url config / PVTR_HUB_URL, default https://hub.grc.store), and POST /sync so the hub verifies it and promotes it into the served repository.
+
+.PP
+The plugin's coordinate and evaluated catalogs are read from the built binary itself (its publish-manifest), not from flags — set orchestrator.Publisher in the plugin (coordinate = <publisher>/<plugin-name>).
+
+.PP
+Authenticate first with \fBpvtr login\fR (interactive device grant); in CI set PVTR_TOKEN to a GitHub-Actions OIDC token (trusted publishing). Use --registry to push to a different host (e.g. a local zot or GHCR) for testing — that path is anonymous and skips sync.
+
+
+.SH OPTIONS
+\fB--dist\fP="dist"
+	GoReleaser dist directory (contains artifacts.json + metadata.json)
+
+.PP
+\fB--no-sync\fP[=false]
+	push-only smoke: push to staging, skip signing and /sync (no signing identity needed; nothing is published)
+
+.PP
+\fB--registry\fP=""
+	registry override WITH scheme for testing, e.g. http://localhost:5000 or https://ghcr.io/<owner> (anonymous, skips signing + sync)
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

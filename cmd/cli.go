@@ -22,7 +22,6 @@ import (
 
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
-	"github.com/privateerproj/privateer-sdk/config"
 )
 
 // CLI holds the shared dependencies for all pvtr commands.
@@ -59,6 +58,7 @@ Get started:
   pvtr install <plugin>     install one, e.g. openssf/github-repo
   pvtr verify               check installed plugin digests
   pvtr outdated             see which installed plugins have updates
+  pvtr update               install the newest release of installed plugins
   pvtr uninstall <plugin>   remove an installed plugin
   pvtr doctor               check that pvtr is set up to install and run plugins
   pvtr info <plugin>        show a plugin's grc.store releases and signer
@@ -94,6 +94,7 @@ Get started:
 	c.addUninstallCmd()
 	c.addVerifyCmd()
 	c.addOutdatedCmd()
+	c.addUpdateCmd()
 	c.addInfoCmd()
 	c.addPublishCmd()
 	c.addResultsCmd()
@@ -102,9 +103,16 @@ Get started:
 	c.addDoctorCmd()
 	c.rootCmd.InitDefaultHelpCmd()
 	c.rootCmd.InitDefaultCompletionCmd()
+	checkHelpAndCompletionArgs(c.rootCmd)
 	wrapCommandArgs(c.rootCmd)
 
 	return c
+}
+
+// Root returns the root command with every subcommand registered, for tools
+// that read the command tree, such as the CLI reference generator.
+func (c *CLI) Root() *cobra.Command {
+	return c.rootCmd
 }
 
 // signalContext returns a context cancelled on SIGINT/SIGTERM and restores
@@ -251,6 +259,46 @@ func badUsageArgs(fn cobra.PositionalArgs) cobra.PositionalArgs {
 	}
 }
 
+// checkHelpAndCompletionArgs makes cobra's help and completion commands
+// reject what they cannot handle, so that, once wrapCommandArgs wraps them,
+// `pvtr help <unknown>` and `pvtr completion <unknown shell>` exit with
+// command.BadUsage like any other command given an argument it does not take.
+//
+// cobra's help command prints "Unknown help topic" for a command it cannot
+// find and returns no error, and shows the closest command's help when the
+// path goes on past it. Here every word must name a command, and anything else
+// gets the error cobra gives a command line. Its completion command has no
+// Run, and cobra
+// prints the help of a command that cannot run without checking its
+// arguments, so an unsupported shell printed the help to stdout and exited 0.
+// A RunE that prints the help, as pvtr config has, lets cobra check them.
+func checkHelpAndCompletionArgs(root *cobra.Command) {
+	for _, sub := range root.Commands() {
+		switch sub.Name() {
+		case "help":
+			sub.Args = func(cmd *cobra.Command, args []string) error {
+				found, rest, err := cmd.Root().Find(args)
+				if err != nil {
+					return err
+				}
+				if found == nil {
+					return fmt.Errorf("unknown help topic %q", strings.Join(args, " "))
+				}
+				if len(rest) > 0 {
+					return fmt.Errorf("unknown command %q for %q", rest[0], found.CommandPath())
+				}
+				return nil
+			}
+		case "completion":
+			if !sub.Runnable() {
+				sub.RunE = func(cmd *cobra.Command, _ []string) error {
+					return cmd.Help()
+				}
+			}
+		}
+	}
+}
+
 // isRootLookupError reports whether err came from Cobra failing to match a
 // subcommand on the non-runnable root command (e.g. `pvtr foo`).
 func isRootLookupError(executedCmd, rootCmd *cobra.Command) bool {
@@ -289,29 +337,38 @@ func (c *CLI) persistentPreRun(cmd *cobra.Command, args []string) {
 	command.ReadConfig()
 	c.configErr = checkConfigRead()
 
-	if cmd != nil && cmd.Name() == "run" {
-		cfg := config.NewConfig(nil)
-		c.logger = cfg.Logger
-	} else {
-		loglevel := viper.GetString("loglevel")
-		if loglevel == "" {
-			loglevel = "Error"
-		}
-		c.logger = hclog.New(&hclog.LoggerOptions{
-			Level:  hclog.LevelFromString(loglevel),
-			Output: os.Stderr,
-		})
-		log.SetOutput(c.logger.StandardWriter(&hclog.StandardLoggerOptions{
-			InferLevels:              false,
-			InferLevelsWithTimestamp: false,
-		}))
+	loglevel := viper.GetString("loglevel")
+	if loglevel == "" {
+		loglevel = "Error"
 	}
+	// pvtr logs to stderr only, and does not get its logger from
+	// config.NewConfig: on a run scoped to one target, that opens and
+	// truncates the target's log file, <write-directory>/<target>/<target>.log,
+	// which the plugin then opens and truncates for itself. pvtr went on
+	// writing at its own offset in it, over the plugin's lines.
+	c.logger = hclog.New(&hclog.LoggerOptions{
+		Level: hclog.LevelFromString(loglevel),
+		// A run logs as JSON when its results are JSON, as before.
+		JSONFormat: cmd != nil && cmd.Name() == "run" && runOutputIsJSON(),
+		Output:     os.Stderr,
+	})
+	log.SetOutput(c.logger.StandardWriter(&hclog.StandardLoggerOptions{
+		InferLevels:              false,
+		InferLevelsWithTimestamp: false,
+	}))
 
 	if cmd != nil {
 		c.writer = tabwriter.NewWriter(cmd.OutOrStdout(), 1, 1, 1, ' ', 0)
 	} else if c.writer == nil {
 		c.writer = tabwriter.NewWriter(os.Stdout, 1, 1, 1, ' ', 0)
 	}
+}
+
+// runOutputIsJSON reports whether a run writes its results as JSON, the case
+// in which config.NewConfig, which pvtr run used to get its logger from, sets
+// the logger to JSON.
+func runOutputIsJSON() bool {
+	return strings.ToLower(strings.TrimSpace(viper.GetString("output"))) == "json"
 }
 
 // checkConfigRead checks Viper's active config source after command.ReadConfig()

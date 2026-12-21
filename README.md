@@ -47,6 +47,7 @@ installing. Pass flags after `--`:
 | `-v <version>` | Install a specific release, e.g. `v0.22.0`, instead of the latest |
 | `-a` | Verify release build provenance attestation with `gh` (requires GitHub CLI) |
 | `-y` | Add the install directory to `PATH` without prompting |
+| `-c` | Install tab completion for your shell (bash, zsh or fish); see [Tab completion and man pages](docs/shell-completion.md) |
 | `-h` | Print usage and exit |
 
 `PVTR_VERSION` is equivalent to `-v`; the flag wins if both are set. Pin a
@@ -58,12 +59,16 @@ PVTR_VERSION=v0.22.0 /bin/bash -c "$(curl -sSL https://raw.githubusercontent.com
 
 Without `-y` the script asks before editing your shell config, and prints the
 `PATH` line for you to add yourself if you decline or it is run unattended.
+For zsh, the PATH entry goes in `$ZDOTDIR/.zshrc` when `ZDOTDIR` is exported
+and nonempty, otherwise in `$HOME/.zshrc`.
 Installing to a directory you do not own (such as `/usr/local/bin`) requires
 `sudo`.
 
 #### Option 3: Download from Releases
 
 Download the latest release from [GitHub Releases](https://github.com/privateerproj/pvtr/releases).
+Each archive also holds shell completion scripts and man pages; see
+[Tab completion and man pages](docs/shell-completion.md).
 
 #### Option 4: Build from Source
 
@@ -120,7 +125,7 @@ To review the plugins you have installed, run `pvtr list`.
 
 To check that installed plugin binaries still match the digests recorded at install, run `pvtr verify`.
 
-To see which installed plugins have a newer version on grc.store, run `pvtr outdated`.
+To see which installed plugins have a newer version on grc.store, run `pvtr outdated`. To install those newer versions, run `pvtr update`, or `pvtr update --dry-run` to see what it would change first.
 
 To remove an installed plugin, run `pvtr uninstall <namespace>/<plugin_id>`.
 
@@ -129,6 +134,8 @@ To see which config file, plugins directory, and plugins pvtr is using, run `pvt
 Print the installed version with `pvtr --version`. Use `pvtr version --verbose` or `pvtr version --json` for commit and build details.
 
 To check that pvtr is set up to install and run plugins, run `pvtr doctor`. Its hub check warns when a response within 1 MiB cannot be decoded as the plugin list used by `pvtr list --installable`. A larger response gives an inconclusive warning; try `pvtr list --installable` to check it directly. Use `pvtr doctor --offline` to skip the hub check.
+
+Doctor's `write-directory` check uses the selected targets' log and result paths. It skips the check when writes are disabled. Existing writable outputs can be reused in a directory that disallows file creation.
 
 To see a plugin's grc.store releases and signer next to what is installed, run `pvtr info <namespace>/<plugin_id>`.
 
@@ -155,11 +162,16 @@ To start from a generated file, run `pvtr init`. It writes `./config.yml` with o
 pvtr init --plugin openssf/github-repo --catalog osps-baseline --applicability maturity-1
 ```
 
+When a plugin named with `--plugin` is not installed at the requested version, `pvtr init` includes the required `pvtr install` command in its next steps.
+If the plugin manifest cannot be read, init still writes the config and asks you to check the manifest; it does not assume the plugin is missing.
+
 For a custom output path, use a filename ending in `.yml` or `.yaml`. Use `pvtr init -` to print the YAML to stdout.
 
 `openssf/github-repo` needs a GitHub token; its [example config](https://github.com/ossf/pvtr-github-repo-scanner/blob/main/example-config.yml) lists the scopes. Don't commit a config that holds a token.
 
 Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a missing plugin, a plugin binary with no execute permission on Unix, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step. A top-level policy value is checked when a selected target inherits it; a target policy value overrides that field.
+
+Both `pvtr config validate` and `pvtr run` check the selected targets' log and result paths when writes are enabled. If a directory or an unwritable regular file blocks any selected target, `pvtr run` reports the path and exits 3 before starting any plugin, including those for other selected targets. These checks leave existing output files intact and allow destinations such as symlinks to `/dev/null`.
 
 ### Step 6: Run and Read the Results
 
@@ -172,6 +184,8 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
 To summarize them, run `pvtr results`. It prints each target's result and control counts, then the failed controls with their messages and recommendations. Add `--status all` to list every control, or `--json` for scripts. It exits with status 1 when a control failed, so it can gate CI; `--fail-on needs-review` makes it stricter and `--fail-on none` turns that off.
+
+Every command and flag is described in the [command reference](docs/cli/README.md).
 
 ## Contributing
 
@@ -200,7 +214,7 @@ make testcov
 
 ### Available Make Targets
 
-See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does.
+See [Make Targets](CONTRIBUTING.md#make-targets) in the contributing guide for every target and what it does. Run `make docs` after changing a command to regenerate the [command reference](docs/cli/README.md), man pages and completion scripts.
 
 ### Project Structure
 

@@ -1,0 +1,83 @@
+.nh
+.TH "PVTR-RUN" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-run - Run plugins that have been specified in the config.
+
+
+.SH SYNOPSIS
+\fBpvtr run [flags]\fP
+
+
+.SH DESCRIPTION
+Run every target in the config with the plugin it names.
+
+.PP
+pvtr reads the file passed with -c, or ./config.yml, or ~/.privateer/config.yml.
+Results are written to evaluation_results/<target>/ (change it with -w), with the run log next to them.
+
+.PP
+pvtr logs at error level by default, so a run where every check passes prints nothing.
+Use -l info to see each check as it runs.
+
+
+.SH OPTIONS
+\fB--concurrency\fP=1
+	Max plugins to run in parallel; 0 means one per CPU; capped at 100 or the CPU count, whichever is larger; must not be negative
+
+.PP
+\fB--include-payload\fP[=false]
+	Include the raw evaluated payload in results output (large; useful for tracing)
+
+.PP
+\fB-o\fP, \fB--output\fP="yaml"
+	Output format for results: yaml, json, sarif, or gemara
+
+.PP
+\fB-s\fP, \fB--service\fP=""
+	Named service to execute from the config (alias for --target)
+
+.PP
+\fB--target\fP=""
+	Named target to execute from the config
+
+.PP
+\fB--write\fP[=true]
+	Keep all of the detailed result outputs in a file. Disabling does not disable log files
+
+.PP
+\fB-w\fP, \fB--write-directory\fP="evaluation_results"
+	Directory to write evaluation results to
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

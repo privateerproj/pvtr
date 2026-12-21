@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
-	"unicode"
 
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -80,7 +80,7 @@ func (c *CLI) addDoctorCmd() {
   binaries-path    the plugins directory exists and is writable
   plugins          the installed plugins pvtr env lists, from plugins.json
   plugin-binaries  every installed version's binary matches the digest recorded at install
-  write-directory  the results directory can be created and written to
+  write-directory  log and result paths for the selected targets, skipped when writes are disabled
   hub              grc.store answers, for pvtr install and list --installable
 
 On Windows, whether a directory accepts writes cannot be told without
@@ -145,18 +145,34 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 		doctorCheckWriteDirectory(),
 	}
 	if offline {
-		checks = append(checks, doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"})
+		checks = append(checks, doctorCheckHubOffline(ctx, harness.HubURL()))
 	} else {
 		checks = append(checks, doctorCheckHub(ctx, harness.HubURL()))
 	}
 
-	report := doctorReport{Version: c.buildVersion, Checks: checks, Healthy: true}
+	for i, check := range checks {
+		checks[i] = sanitizeDoctorCheck(check)
+	}
+
+	report := doctorReport{Version: printableText(c.buildVersion), Checks: checks, Healthy: true}
 	for _, check := range checks {
 		if check.Status == doctorFail {
 			report.Healthy = false
 		}
 	}
 	return report
+}
+
+// sanitizeDoctorCheck drops unprintable runes from a check's text fields so
+// untrusted config values, paths, or manifest entries cannot emit terminal
+// escapes or control characters in text or JSON output.
+func sanitizeDoctorCheck(check doctorCheck) doctorCheck {
+	check.Detail = printableText(check.Detail)
+	check.Fix = printableText(check.Fix)
+	for i, f := range check.Findings {
+		check.Findings[i] = printableText(f)
+	}
+	return check
 }
 
 // doctorCheckPvtrBinary reports the running binary, and warns when the first pvtr
@@ -181,7 +197,7 @@ func doctorCheckPvtrBinary() doctorCheck {
 		check.Detail = fmt.Sprintf("%s, but %s comes first on PATH", self, onPath)
 		check.Fix = fmt.Sprintf("remove or reorder %s so the pvtr you expect runs", filepath.Dir(onPath))
 	}
-	return check
+	return sanitizeDoctorCheck(check)
 }
 
 // sameFile reports whether a and b are the same file once symlinks are
@@ -207,7 +223,7 @@ func doctorCheckConfig() doctorCheck {
 		check.Fix = "pvtr run needs one: pass --config, or create ./config.yml or ~/.privateer/config.yml"
 		return check
 	}
-	report := validateConfig(validationTarget(""))
+	report := validateConfigSettings(validationTarget(""))
 	for _, f := range report.Findings {
 		line := f.Severity + ": "
 		if f.Scope != "" {
@@ -224,11 +240,11 @@ func doctorCheckConfig() doctorCheck {
 	default:
 		check.Status = doctorOK
 		check.Detail = fmt.Sprintf("%s (%s checked)", report.ConfigFile, plural(len(report.Targets), "target"))
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	check.Detail = fmt.Sprintf("%s: %s, %s", report.ConfigFile, plural(errs, "error"), plural(warns, "warning"))
 	check.Fix = "fix each finding above; pvtr config validate reports the same list"
-	return check
+	return sanitizeDoctorCheck(check)
 }
 
 // doctorCheckBinariesPath checks the plugins directory exists and is writable,
@@ -237,36 +253,55 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 	check := doctorCheck{Name: "binaries-path"}
 	info, err := os.Stat(binDir)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
-		check.Status = doctorWarn
-		check.Detail = fmt.Sprintf("%s does not exist yet", binDir)
-		check.Fix = "it is created on the first pvtr install"
-		return check
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		if link, ok := brokenSymlinkAt(binDir); ok {
+			check.Status = doctorFail
+			check.Detail = fmt.Sprintf("%s is a broken symlink", link)
+			check.Fix = "remove or repair the broken symlink, or point --binaries-path at a directory"
+			return sanitizeDoctorCheck(check)
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			if ancestor, aerr := nearestExistingDir(binDir); aerr == nil && ancestor != "" {
+				if werr := canCreateIn(ancestor); werr != nil && !errors.Is(werr, errWriteAccessNotChecked) {
+					check.Status = doctorFail
+					check.Detail = fmt.Sprintf("%s does not exist and %s is not writable: %v", binDir, ancestor, werr)
+					check.Fix = "pvtr install creates binaries-path here; fix its permissions or choose another --binaries-path"
+					return sanitizeDoctorCheck(check)
+				}
+			}
+			check.Status = doctorWarn
+			check.Detail = fmt.Sprintf("%s does not exist yet", binDir)
+			check.Fix = "it is created on the first pvtr install"
+			return sanitizeDoctorCheck(check)
+		}
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("cannot read %s: %v", binDir, err)
+		return sanitizeDoctorCheck(check)
 	case err != nil:
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("cannot read %s: %v", binDir, err)
-		return check
+		return sanitizeDoctorCheck(check)
 	case !info.IsDir():
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%s is not a directory", binDir)
 		check.Fix = "move the file aside, or point --binaries-path at a directory"
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	err = canCreateIn(binDir)
 	switch {
 	case errors.Is(err, errWriteAccessNotChecked):
 		check.Status = doctorOK
 		check.Detail = binDir + " (write access not checked on this platform)"
-		return check
+		return sanitizeDoctorCheck(check)
 	case err != nil:
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("%s is not writable: %v", binDir, err)
 		check.Fix = "pvtr install writes plugins here; fix its permissions or choose another --binaries-path"
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	check.Status = doctorOK
 	check.Detail = binDir
-	return check
+	return sanitizeDoctorCheck(check)
 }
 
 // doctorCheckPlugins lists the installed plugins the way pvtr env does, from
@@ -281,13 +316,13 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 		check.Status = doctorFail
 		check.Detail = fmt.Sprintf("cannot read %s: %v", path, loadErr)
 		check.Fix = "pvtr cannot find any installed plugin until it parses; restore it from a backup, or move it aside and reinstall your plugins"
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	plugins := installedPlugins(binDir, manifest)
 	if len(plugins) == 0 {
 		check.Status = doctorWarn
 		check.Detail = "no plugins installed"
-		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>"
+		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>" + binariesPathOption(binDir)
 		return check
 	}
 	list := fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
@@ -296,12 +331,12 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 			check.Status = doctorWarn
 			check.Detail = list
 			check.Fix = "reinstall each missing plugin; plugin-binaries and pvtr verify report the same check"
-			return check
+			return sanitizeDoctorCheck(check)
 		}
 	}
 	check.Status = doctorOK
 	check.Detail = list
-	return check
+	return sanitizeDoctorCheck(check)
 }
 
 // doctorCheckPluginBinaries re-checks every installed binary against the
@@ -327,17 +362,15 @@ func doctorCheckPluginBinaries(manifest []manifestPlugin, loadErr error) doctorC
 		return check
 	}
 
-	var out bytes.Buffer
-	err := command.VerifyInstalledPlugins(&out, command.VerifyOptions{JSON: true})
-	if err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+	results, err := verifyInstalledPluginsJSON()
+	if err != nil {
 		check.Status = doctorFail
-		check.Detail = "cannot check the installed binaries: " + printableText(err.Error())
-		return check
-	}
-	var results []command.VerifyResult
-	if jerr := json.Unmarshal(out.Bytes(), &results); jerr != nil {
-		check.Status = doctorFail
-		check.Detail = "cannot read the verify report: " + printableText(jerr.Error())
+		var decodeErr *verifyDecodeError
+		if errors.As(err, &decodeErr) {
+			check.Detail = "cannot read the verify report: " + printableText(err.Error())
+		} else {
+			check.Detail = "cannot check the installed binaries: " + printableText(err.Error())
+		}
 		return check
 	}
 
@@ -400,28 +433,175 @@ func doctorVerifyFinding(r command.VerifyResult) string {
 // nothing is created.
 func doctorCheckWriteDirectory() doctorCheck {
 	check := doctorCheck{Name: "write-directory"}
-	dir := viper.GetString("write-directory")
-	if dir == "" {
-		dir = "evaluation_results"
+	if !runWritesEnabled() {
+		check.Status = doctorSkip
+		check.Detail = "write is disabled"
+		return check
 	}
-	existing := dir
+	dir := writeDirectory()
+	var report validationReport
+	checked, notChecked := checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), selectedRunOutputTargets())
+	if checked {
+		switch len(report.Findings) {
+		case 0:
+			_, err := os.Stat(dir)
+			return sanitizeDoctorCheck(doctorWriteDirectoryOK(check, dir, errors.Is(err, os.ErrNotExist), notChecked))
+		case 1:
+			check.Detail = report.Findings[0].Message
+		default:
+			check.Detail = fmt.Sprintf("%d output path problems", len(report.Findings))
+			for _, f := range report.Findings {
+				check.Findings = append(check.Findings, f.Scope+": "+f.Message)
+			}
+		}
+		check.Status = doctorFail
+		check.Fix = "fix the blocked output paths, or set write-directory (-w) to a writable directory"
+		return sanitizeDoctorCheck(check)
+	}
+
+	// With no applicable targets, diagnose the base path for a future run.
+	existing, notChecked, problem := inspectWriteDirectory(dir)
+	if problem != nil {
+		check.Status = doctorFail
+		check.Detail = problem.detail
+		check.Fix = problem.fix
+		return sanitizeDoctorCheck(check)
+	}
+	return sanitizeDoctorCheck(doctorWriteDirectoryOK(check, dir, existing != dir, notChecked))
+}
+
+func doctorWriteDirectoryOK(check doctorCheck, dir string, createdOnRun, notChecked bool) doctorCheck {
+	check.Status = doctorOK
+	check.Detail = dir
+	if writeDirectoryEmptyInConfig() {
+		check.Detail = sdkEmptyWriteDirectoryName()
+	}
+	if createdOnRun {
+		check.Detail += " (created on the first run)"
+	}
+	if notChecked {
+		check.Detail += " (write access not checked on this platform)"
+	}
+	return check
+}
+
+// writeDirectory is the directory pvtr run writes results to, as the config
+// and PVTR_WRITE_DIRECTORY set it, or the SDK's default.
+func writeDirectory() string {
+	if dir := viper.GetString("write-directory"); dir != "" {
+		return dir
+	}
+	// pvtr run hands an empty value to each plugin as PVTR_WRITE_DIRECTORY="",
+	// which the plugin ignores, so it reads write-directory from the config
+	// file itself.
+	if dir, set := configFileWriteDirectory(); set {
+		if dir == "" {
+			return sdkEmptyWriteDirectory()
+		}
+		return dir
+	}
+	return "evaluation_results"
+}
+
+// writeDirectoryEmptyInConfig reports whether the plugins read an empty
+// write-directory from the config file, which privateer-sdk replaces with
+// sdkEmptyWriteDirectory.
+func writeDirectoryEmptyInConfig() bool {
+	if viper.GetString("write-directory") != "" {
+		return false
+	}
+	dir, set := configFileWriteDirectory()
+	return set && dir == ""
+}
+
+// configFileWriteDirectory reads write-directory from the config file alone,
+// as a plugin does when PVTR_WRITE_DIRECTORY is empty. A null value is unset.
+func configFileWriteDirectory() (dir string, set bool) {
+	path := viper.ConfigFileUsed()
+	if path == "" {
+		return "", false
+	}
+	v := viper.New()
+	v.SetConfigFile(path)
+	if v.ReadInConfig() != nil {
+		return "", false
+	}
+	value := v.Get("write-directory")
+	if value == nil {
+		return "", false
+	}
+	return cast.ToString(value), true
+}
+
+// sdkEmptyWriteDirectory is where privateer-sdk writes when write-directory is
+// empty (config.defaultWritePath): ~/.privateer/logs/<time>, with the time
+// taken once by each plugin process.
+func sdkEmptyWriteDirectory() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "." // the SDK then writes relative to the working directory
+	}
+	stamp := strings.ReplaceAll(time.Now().Local().Format(time.RFC3339), ":", "")
+	return filepath.Join(home, ".privateer", "logs", stamp)
+}
+
+// sdkEmptyWriteDirectoryName describes sdkEmptyWriteDirectory for messages.
+// Its time is the plugin's own, so it is shown as a placeholder.
+func sdkEmptyWriteDirectoryName() string {
+	dir := sdkEmptyWriteDirectory()
+	if dir == "." {
+		return "the working directory"
+	}
+	return filepath.Join(filepath.Dir(dir), "<time of the run>")
+}
+
+// writeDirectoryProblem is why pvtr run cannot write its results under a
+// write directory, and how to fix it. reason names the path at fault; detail
+// is how doctor words it. fix is empty when there is no one fix.
+type writeDirectoryProblem struct {
+	reason string
+	detail string
+	fix    string
+	// unreadable is set when the path at fault could not be stat'ed, which
+	// may be because its parent cannot be searched.
+	unreadable bool
+}
+
+// inspectWriteDirectory reports whether pvtr run can write its results under
+// dir, which its plugins create when it does not exist yet. existing is dir,
+// or its nearest parent that exists, which must then be a directory the user
+// can create files in. notChecked is true where that cannot be told without
+// writing, on Windows. Nothing is created.
+func inspectWriteDirectory(dir string) (existing string, notChecked bool, problem *writeDirectoryProblem) {
+	existing = dir
 	for {
 		info, err := os.Stat(existing)
 		if err == nil {
 			if !info.IsDir() {
-				check.Status = doctorFail
-				check.Detail = fmt.Sprintf("%s is not a directory", existing)
-				check.Fix = "move the file aside, or set write-directory to a directory"
-				return check
+				reason := fmt.Sprintf("%s is not a directory", existing)
+				return existing, false, &writeDirectoryProblem{
+					reason: reason,
+					detail: reason,
+					fix:    "move the file aside, or set write-directory to a directory",
+				}
 			}
 			break
 		}
 		// A file where a parent directory should be makes stat fail with
 		// ENOTDIR; keep walking up so the file itself is reported.
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			check.Status = doctorFail
-			check.Detail = fmt.Sprintf("cannot read %s: %v", existing, err)
-			return check
+			reason := fmt.Sprintf("cannot read %s: %v", existing, err)
+			return existing, false, &writeDirectoryProblem{reason: reason, detail: reason, unreadable: true}
+		}
+		// os.Stat follows symlinks and returns ErrNotExist/ENOTDIR for a broken
+		// symlink, whereas os.MkdirAll fails with EEXIST because the entry exists.
+		if linfo, lerr := os.Lstat(existing); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			reason := fmt.Sprintf("%s is a broken symlink", existing)
+			return existing, false, &writeDirectoryProblem{
+				reason: reason,
+				detail: reason,
+				fix:    "remove or repair the broken symlink, or set write-directory to a directory",
+			}
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
@@ -430,21 +610,65 @@ func doctorCheckWriteDirectory() doctorCheck {
 		existing = parent
 	}
 	err := canCreateIn(existing)
-	if err != nil && !errors.Is(err, errWriteAccessNotChecked) {
-		check.Status = doctorFail
-		check.Detail = fmt.Sprintf("results go to %s, but %s is not writable: %v", dir, existing, err)
-		check.Fix = "fix its permissions, or set write-directory (-w) to a writable directory"
-		return check
-	}
-	check.Status = doctorOK
-	check.Detail = dir
-	if existing != dir {
-		check.Detail += " (created on the first run)"
+	if errors.Is(err, errWriteAccessNotChecked) {
+		return existing, true, nil
 	}
 	if err != nil {
-		check.Detail += " (write access not checked on this platform)"
+		reason := fmt.Sprintf("%s is not writable: %v", existing, err)
+		return existing, false, &writeDirectoryProblem{
+			reason: reason,
+			detail: fmt.Sprintf("results go to %s, but %s", dir, reason),
+			fix:    "fix its permissions, or set write-directory (-w) to a writable directory",
+		}
 	}
-	return check
+	return existing, false, nil
+}
+
+// nearestExistingDir walks up from path's parent and returns the closest
+// existing ancestor directory, or "" if none exists.
+func nearestExistingDir(path string) (string, error) {
+	cur := filepath.Dir(filepath.Clean(path))
+	for {
+		info, err := os.Stat(cur)
+		if err == nil {
+			if info.IsDir() {
+				return cur, nil
+			}
+			return "", nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", nil
+		}
+		cur = parent
+	}
+}
+
+// brokenSymlinkAt reports whether path or one of its ancestors is a broken
+// symlink (an existing symlink whose target does not exist).
+func brokenSymlinkAt(path string) (string, bool) {
+	for cur := filepath.Clean(path); ; {
+		info, err := os.Lstat(cur)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				if _, statErr := os.Stat(cur); errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
+					return cur, true
+				}
+			}
+			return "", false
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
 }
 
 // doctorCheckHub checks the hub answers its anonymous plugin listing, which pvtr
@@ -454,19 +678,9 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	check := doctorCheck{Name: "hub"}
 	ctx, cancel := context.WithTimeout(ctx, doctorHubTimeout)
 	defer cancel()
-	shown, ok := displayHubURL(hubURL)
-	var req *http.Request
-	var err error
-	if ok {
-		req, err = http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
-	}
-	if !ok || err != nil {
-		// The URL is not echoed: it can carry a password or token, and
-		// whatever fails to parse cannot be reliably redacted.
-		check.Status = doctorFail
-		check.Detail = "the hub URL is not a valid http or https URL"
-		check.Fix = "check --hub-url, hub-url in your config file, or PVTR_HUB_URL"
-		return check
+	req, shown, ok := hubPluginsRequest(ctx, hubURL)
+	if !ok {
+		return doctorInvalidHubCheck()
 	}
 	resp, err := doctorHTTPClient.Do(req)
 	if err != nil {
@@ -522,6 +736,41 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	return check
 }
 
+// doctorCheckHubOffline validates hubURL without making any network call,
+// skipping the hub reachability probe only when the URL is syntactically valid.
+func doctorCheckHubOffline(ctx context.Context, hubURL string) doctorCheck {
+	if _, _, ok := hubPluginsRequest(ctx, hubURL); !ok {
+		return doctorInvalidHubCheck()
+	}
+	return doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"}
+}
+
+func doctorInvalidHubCheck() doctorCheck {
+	// The URL is not echoed: it can carry a password or token, and
+	// whatever fails to parse cannot be reliably redacted.
+	return doctorCheck{
+		Name:   "hub",
+		Status: doctorFail,
+		Detail: "the hub URL is not a valid http or https URL",
+		Fix:    "check --hub-url, hub-url in your config file, or PVTR_HUB_URL",
+	}
+}
+
+// hubPluginsRequest validates hubURL as an http or https URL with a host and
+// builds the /v1/plugins request for it, returning the redacted scheme://host
+// display form. ok is false when hubURL fails parsing or request construction.
+func hubPluginsRequest(ctx context.Context, hubURL string) (*http.Request, string, bool) {
+	shown, ok := displayHubURL(hubURL)
+	if !ok {
+		return nil, "", false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
+	if err != nil {
+		return nil, "", false
+	}
+	return req, shown, true
+}
+
 // displayHubURL is the hub URL as doctor prints it: only its scheme and host.
 // The rest can hold a credential (a user name, password, or query token), and
 // the URL can come from a config.yml in the current directory, so nothing
@@ -529,7 +778,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 // parse as an http or https URL with a host; doctor then prints none of it.
 func displayHubURL(hubURL string) (shown string, ok bool) {
 	u, err := url.Parse(hubURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return "", false
 	}
 	return printableText(u.Scheme + "://" + u.Host), true
@@ -548,26 +797,16 @@ func doctorErrorText(err error) string {
 	return printableText(err.Error())
 }
 
-// printableText drops every rune unicode.IsPrint rejects, such as escape and
-// other control characters.
-func printableText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsPrint(r) {
-			return r
-		}
-		return -1
-	}, s)
-}
-
 // writeDoctorReport prints one aligned line per check, with the fix under
 // each warning and failure, and a summary. It flushes w and returns the first
 // write or flush error.
 func writeDoctorReport(w *tabwriter.Writer, report doctorReport) error {
 	counts := map[string]int{}
-	lines := []string{fmt.Sprintf("pvtr %s\n\n", report.Version)}
+	lines := []string{fmt.Sprintf("pvtr %s\n\n", printableText(report.Version))}
 	for _, check := range report.Checks {
 		counts[check.Status]++
-		lines = append(lines, fmt.Sprintf("[%s]\t%s\t%s\n", check.Status, check.Name, check.Detail))
+		check = sanitizeDoctorCheck(check)
+		lines = append(lines, fmt.Sprintf("[%s]\t%s\t%s\n", printableText(check.Status), printableText(check.Name), check.Detail))
 		for _, f := range check.Findings {
 			lines = append(lines, fmt.Sprintf("\t\t%s\n", f))
 		}

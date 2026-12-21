@@ -1,0 +1,81 @@
+.nh
+.TH "PVTR-DOCTOR" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-doctor - Check that pvtr is set up to install and run plugins.
+
+
+.SH SYNOPSIS
+\fBpvtr doctor [flags]\fP
+
+
+.SH DESCRIPTION
+Run a series of checks on the pvtr setup and print a fix for each problem:
+
+.PP
+pvtr             which pvtr binary is running, and whether another one comes first on PATH
+  config           the checks of pvtr config validate, on the config pvtr run would use
+  binaries-path    the plugins directory exists and is writable
+  plugins          the installed plugins pvtr env lists, from plugins.json
+  plugin-binaries  every installed version's binary matches the digest recorded at install
+  write-directory  log and result paths for the selected targets, skipped when writes are disabled
+  hub              grc.store answers, for pvtr install and list --installable
+
+.PP
+On Windows, whether a directory accepts writes cannot be told without
+writing, so binaries-path and write-directory say it was not checked.
+
+.PP
+Nothing is installed or changed. A warning is worth fixing but does not stop
+pvtr from working, such as having no config yet. Exits with status 1 when any
+check fails, so it also works as a CI step.
+
+
+.SH OPTIONS
+\fB--json\fP[=false]
+	Print the checks as JSON
+
+.PP
+\fB--offline\fP[=false]
+	Skip the grc.store reachability check
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH EXAMPLE
+.EX
+  pvtr doctor
+  pvtr doctor --offline
+  pvtr doctor --json
+.EE
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

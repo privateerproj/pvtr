@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,8 +16,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
@@ -52,6 +57,9 @@ const (
 //     (command.ErrPluginVerification / manifest.Load vs absent plugin) and
 //     install.Local's "local/" + validNameSegmentRegex naming (exact lowercase;
 //     the SDK does not export validNameSegmentRegex).
+//   - checkPolicyBlank: pluginkit.EvaluationOrchestrator.planSuites and
+//     checkApplicability (all-blank lists fail the run; mixed lists warn and
+//     continue).
 //
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
@@ -89,7 +97,11 @@ type validationReport struct {
 }
 
 func (r *validationReport) add(severity, scope, format string, args ...any) {
-	r.Findings = append(r.Findings, finding{Severity: severity, Scope: scope, Message: fmt.Sprintf(format, args...)})
+	r.Findings = append(r.Findings, finding{
+		Severity: severity,
+		Scope:    scope,
+		Message:  printableText(fmt.Sprintf(format, args...)),
+	})
 }
 
 // count returns how many findings have the given severity.
@@ -121,13 +133,17 @@ func (c *CLI) addConfigCmd() {
 instead of stopping at the first one. It does not run any plugin.
 
 Errors are problems that stop or break a run: a config file that is missing or
-cannot be parsed, no targets, a target without a plugin, a plugin that is not
-installed or whose binary is missing or has no execute permission on Unix, an
-empty policy, an unknown output, a concurrency that is not a non-negative
-integer, or a value still left as a <placeholder>. Warnings are worth fixing
-but do not stop a run, such as the legacy services key, an unknown loglevel, or
-a missing plugin that autoinstall will install. With autoinstall on, a missing
-plugin is still an error when the installer would refuse it before reaching
+cannot be parsed, no targets, targets whose names differ only in case, a target
+without a plugin, a setting such as write or require-signed-plugins that is
+not true or false, a plugin that is not
+installed or whose binary is missing, has no execute permission on Unix, or no
+longer matches the digest recorded when it was installed, an empty policy, a policy
+written as one comma-separated string, an unknown output, an invalid hub-url, a concurrency that is not a non-negative
+integer, a write-directory pvtr run cannot write results to, or a value
+still left as a <placeholder>. Warnings are worth fixing
+but do not stop a run, such as the legacy services key, an unknown loglevel, an
+empty write-directory, or a missing plugin that autoinstall will install. With
+autoinstall on, a missing plugin is still an error when the installer would refuse it before reaching
 grc.store: a coordinate it does not accept (a bare name, or the reserved
 local/ and catalogs/ namespaces), or a plugins.json it cannot read.
 
@@ -174,6 +190,14 @@ func validationTarget(flag string) string {
 // When target is set, only that target is checked, along with the settings
 // that apply to every target.
 func validateConfig(target string) validationReport {
+	report := validateConfigSettings(target)
+	checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), report.Targets)
+	return report
+}
+
+// validateConfigSettings leaves output diagnostics to checkWriteDirectory so
+// doctor can report them in its dedicated check.
+func validateConfigSettings(target string) validationReport {
 	report := validationReport{ConfigFile: viper.ConfigFileUsed()}
 
 	if !checkConfigFile(&report) {
@@ -209,6 +233,7 @@ func validateConfig(target string) validationReport {
 		names = []string{match}
 		report.Target = match
 	}
+	checkTargetNameCase(&report, key, names)
 
 	// Shared values are reported once when several targets use them.
 	reportedVars := map[string]bool{}
@@ -221,13 +246,17 @@ func validateConfig(target string) validationReport {
 	return report
 }
 
+// noConfigFileMessage is what validate and run say when no config file was
+// found, so the two point at the same places to put one.
+const noConfigFileMessage = "no config file found: pass --config, or create ./config.yml or ~/.privateer/config.yml"
+
 // checkConfigFile reports a config file that is missing or cannot be parsed,
 // and returns false when there is nothing further to check. ReadConfig only
 // logs these failures, so they are read again here to report them.
 func checkConfigFile(report *validationReport) bool {
 	path := report.ConfigFile
 	if path == "" {
-		report.add(severityError, "", "no config file found: pass --config, or create ./config.yml or ~/.privateer/config.yml")
+		report.add(severityError, "", "%s", noConfigFileMessage)
 		return false
 	}
 	info, err := os.Stat(path)
@@ -258,12 +287,43 @@ func checkTopLevel(report *validationReport) {
 	if output := strings.ToLower(strings.TrimSpace(viper.GetString("output"))); output != "" && !slices.Contains(validOutputTypes, output) {
 		report.add(severityError, "output", "%q is not an output type; use one of: %s", output, strings.Join(validOutputTypes, ", "))
 	}
+	for _, key := range boolSettings {
+		checkBool(report, key)
+	}
 	checkLogLevel(report, "loglevel")
 	checkConcurrency(report)
+	checkHubURL(report)
+	checkEmptyWriteDirectory(report)
+}
+
+// checkEmptyWriteDirectory warns that an empty write-directory in the config
+// file does not mean evaluation_results: privateer-sdk writes under the home
+// directory instead, in a new directory for each run.
+func checkEmptyWriteDirectory(report *validationReport) {
+	if !runWritesEnabled() || !writeDirectoryEmptyInConfig() {
+		return
+	}
+	report.add(severityWarning, "write-directory", "empty, so pvtr run writes results to %s, not evaluation_results; remove the setting to use evaluation_results, or name a directory",
+		sdkEmptyWriteDirectoryName())
+}
+
+// checkHubURL reports an effective hub-url that is not a valid http or https
+// URL (or is still a <placeholder>), using the same check as pvtr doctor's hub
+// check. The raw URL is not echoed on parse or scheme errors so embedded
+// credentials or query tokens cannot leak into terminal or CI logs.
+func checkHubURL(report *validationReport) {
+	hubURL := harness.HubURL()
+	if placeholderPattern.MatchString(hubURL) {
+		report.add(severityError, "hub-url", "still the placeholder %s", hubURL)
+		return
+	}
+	if _, _, ok := hubPluginsRequest(context.Background(), hubURL); !ok {
+		report.add(severityError, "hub-url", "the hub URL is not a valid http or https URL; check --hub-url, hub-url in your config file, or PVTR_HUB_URL")
+	}
 }
 
 // checkLogLevel warns about a loglevel hclog does not recognize. pvtr run
-// carries on with such a value at hclog's default level, so it is not an error.
+// carries on with such a value at hclog's default level.
 func checkLogLevel(report *validationReport, scope string) {
 	level := strings.ToLower(strings.TrimSpace(viper.GetString(scope)))
 	if level != "" && !slices.Contains(validLogLevels, level) {
@@ -281,6 +341,32 @@ func checkConcurrency(report *validationReport) {
 	raw := viper.GetString("concurrency")
 	if n, err := strconv.Atoi(raw); err != nil || n < 0 {
 		report.add(severityError, "concurrency", "%q is not a non-negative integer; pvtr run stops on it (0 means one plugin per CPU)", raw)
+	}
+}
+
+// boolSettings are the top-level settings pvtr run reads as true or false.
+var boolSettings = []string{
+	"autoinstall",
+	"benchmark",
+	"benchmark-payload-only",
+	"include-payload",
+	"invasive",
+	"require-signed-plugins",
+	"write",
+}
+
+// checkBool reports a true or false setting set to another value. pvtr run
+// reads such a value as false without saying so, which turns off a setting
+// that is on by default, such as write, or one set to turn a check on, such
+// as require-signed-plugins. YAML reads yes and on as strings, so they are
+// common examples. It accepts what viper's GetBool reads without an error.
+func checkBool(report *validationReport, key string) {
+	value := viper.Get(key)
+	if value == nil {
+		return
+	}
+	if _, err := cast.ToBoolE(value); err != nil {
+		report.add(severityError, key, "%q is not true or false, so pvtr run reads it as false; use true or false", fmt.Sprint(value))
 	}
 }
 
@@ -306,6 +392,61 @@ func targetsKeyFor(hasTargets bool) string {
 	return "services"
 }
 
+// checkTargetNameCase reports checked targets whose names in the config file
+// differ only in case. Viper lowercases keys as it reads the file, so such
+// targets become one, and pvtr run assesses only one of them. Which one can
+// change from one run to the next.
+func checkTargetNameCase(report *validationReport, key string, checked []string) {
+	byLower := map[string][]string{}
+	for _, name := range targetNamesInFile(report.ConfigFile, key) {
+		lower := strings.ToLower(name)
+		byLower[lower] = append(byLower[lower], name)
+	}
+	for _, name := range checked {
+		spellings := byLower[name]
+		if len(spellings) < 2 {
+			continue
+		}
+		sort.Strings(spellings)
+		quoted := make([]string, len(spellings))
+		for i, s := range spellings {
+			quoted[i] = strconv.Quote(s)
+		}
+		report.add(severityError, key+"."+name, "%s differ only in case, so pvtr run reads them as one target and assesses only one of them; give each target a distinct name", strings.Join(quoted, " and "))
+	}
+}
+
+// targetNamesInFile returns the target names under key as the config file
+// spells them, before viper lowercases them. It returns nil for a file that
+// is not YAML or JSON, which a YAML parser also reads.
+func targetNamesInFile(path, key string) []string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".yml", ".yaml", ".json":
+	default:
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if yaml.Unmarshal(data, &doc) != nil {
+		return nil
+	}
+	var names []string
+	for top, value := range doc {
+		// Viper merges top-level keys that differ only in case too.
+		if !strings.EqualFold(top, key) {
+			continue
+		}
+		targets, _ := value.(map[string]any)
+		for name := range targets {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // checkTarget checks one target the way pvtr run would resolve it.
 func checkTarget(report *validationReport, key, name string, reportedPolicy map[string]bool) {
 	scope := key + "." + name
@@ -326,6 +467,7 @@ func checkTarget(report *validationReport, key, name string, reportedPolicy map[
 
 	checkPolicy(report, scope, key, name, reportedPolicy)
 	checkLogLevel(report, scope+".loglevel")
+	checkBool(report, scope+".invasive")
 	for _, field := range []string{"version", "policy"} {
 		checkPlaceholders(report, scope+"."+field, viper.Get(scope+"."+field))
 	}
@@ -427,7 +569,7 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 			// Skip install hints when plugins.json itself could not be read;
 			// the plugin may already be installed once the manifest is fixed.
 			if _, manifestErr := loadManifestPlugins(config.GetBinariesPath()); manifestErr == nil {
-				hint = missingPluginInstallHint(plugin, version, requireSigned)
+				hint = missingPluginInstallHint(plugin, version, config.GetBinariesPath(), requireSigned)
 			}
 		}
 		report.add(severityError, scope, "%v%s", pkg.Error, hint)
@@ -444,27 +586,126 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 		report.add(severityError, scope, "the binary for plugin %s at %s is a directory", plugin, pkg.Path)
 	case runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0:
 		report.add(severityError, scope, "the binary for plugin %s at %s has no execute permission; restore execute permission or reinstall the plugin", plugin, pkg.Path)
+	default:
+		checkPluginDigest(report, scope, plugin, version, pkg.Path)
 	}
+}
+
+// checkPluginDigest reports a plugin binary that cannot be read to verify its
+// recorded digest or no longer matches the digest plugins.json recorded at
+// install. pvtr run hashes the binary just before it starts the plugin and
+// refuses it on a read error or mismatch, so validate checks readability when a
+// digest is recorded and asks the SDK's verify, which makes the digest
+// comparison, about the one installed version pvtr run would start. Only a
+// read failure (for a recorded digest) or a mismatch is reported: the missing
+// binary and require-signed-plugins cases verify also covers are reported above,
+// and its stricter checks, such as a binary that resolves outside
+// binaries-path, do not stop pvtr run. When verify cannot run at all, the check
+// is skipped, as pvtr doctor reports that on its own.
+func checkPluginDigest(report *validationReport, scope, plugin, version, binaryPath string) {
+	entry, found, err := lookupManifestPlugin(config.GetBinariesPath(), plugin, version, binaryPath)
+	if err != nil || !found {
+		return
+	}
+	if entry.BinaryDigest != "" {
+		if info, statErr := os.Stat(binaryPath); statErr == nil && info.Mode().IsRegular() {
+			f, openErr := os.Open(binaryPath)
+			if openErr != nil {
+				report.add(severityError, scope, "cannot read the binary for plugin %s at %s to verify its digest: %s; restore read permission or reinstall the plugin",
+					printableText(plugin), printableText(binaryPath), printableText(openErr.Error()))
+				return
+			}
+			_ = f.Close()
+		}
+	}
+	results, err := verifyInstalledPluginsJSON(entry.Name + "@" + entry.Version)
+	if err != nil {
+		return
+	}
+	for _, r := range results {
+		if r.Version == entry.Version && r.Status == command.VerifyStatusModified {
+			// The message holds paths and digests from plugins.json; drop
+			// unprintable runes, as pvtr doctor does for the same report.
+			report.add(severityError, scope, "%s", printableText(r.Message))
+		}
+	}
+}
+
+type verifyDecodeError struct{ err error }
+
+func (e *verifyDecodeError) Error() string { return e.err.Error() }
+func (e *verifyDecodeError) Unwrap() error { return e.err }
+
+// verifyInstalledPluginsJSON runs the SDK's verify command in JSON mode and
+// decodes its report, ignoring ErrVerifyFailed (which indicates failed plugin
+// checks rather than an execution failure).
+func verifyInstalledPluginsJSON(plugins ...string) ([]command.VerifyResult, error) {
+	var out bytes.Buffer
+	opts := command.VerifyOptions{JSON: true, Plugins: plugins}
+	if err := command.VerifyInstalledPlugins(&out, opts); err != nil && !errors.Is(err, command.ErrVerifyFailed) {
+		return nil, err
+	}
+	var results []command.VerifyResult
+	if err := json.Unmarshal(out.Bytes(), &results); err != nil {
+		return nil, &verifyDecodeError{err: err}
+	}
+	return results, nil
 }
 
 // missingPluginInstallHint returns the install suggestion suffix for a plugin
 // that is genuinely absent from plugins.json. Non-grc.store names (such as
 // local/...) cannot be installed with `pvtr install <name>`, and `--local` is
 // omitted when requireSigned is true because `pvtr install --local` refuses it.
-func missingPluginInstallHint(plugin, version string, requireSigned bool) string {
+// The suggested command installs into binariesPath, the directory checked.
+func missingPluginInstallHint(plugin, version, binariesPath string, requireSigned bool) string {
+	option := binariesPathOption(binariesPath)
 	if harness.ValidateCoordinate(plugin) == nil {
 		ref := plugin
 		if version != "" {
 			ref += "@" + version
 		}
-		return "; install it with: pvtr install " + ref
+		return "; install it with: " + pluginInstallCommand(ref, "", false) + option
 	}
 	if !requireSigned {
 		if binName, isLocal := localBinaryName(plugin); isLocal {
-			return fmt.Sprintf("; install it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+			return fmt.Sprintf("; install it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
 		}
 	}
 	return ""
+}
+
+// binariesPathOption returns the --binaries-path option a suggested pvtr
+// install needs to install into binariesPath, the directory pvtr looked in.
+// A plain pvtr install takes its directory from the config it finds on its
+// own (./config.yml, then ~/.privateer/config.yml), not from a --config this
+// command was given, so the option is left out only when binariesPath is the
+// default and neither --config nor binaries-path chose it. It goes after the
+// rest of the command, which keeps the "pvtr install <ref>" wording the hints
+// have always used.
+func binariesPathOption(binariesPath string) string {
+	if binariesPath == "" {
+		return ""
+	}
+	if filepath.Clean(binariesPath) == filepath.Clean(defaultBinariesPath()) &&
+		viper.GetString("config") == "" && !viper.IsSet("binaries-path") {
+		return ""
+	}
+	return " --binaries-path " + shellQuote(binariesPath)
+}
+
+// pluginInstallCommand builds the command shown by init and validate. Init
+// shell-quotes the reference and passes binariesPath; validate retains its
+// existing unquoted text and appends binariesPathOption after the command
+// instead, so its hints keep reading "pvtr install <ref>".
+func pluginInstallCommand(ref, binariesPath string, quoteRef bool) string {
+	if quoteRef {
+		ref = shellQuote(ref)
+	}
+	command := "pvtr install"
+	if binariesPath != "" {
+		command += " --binaries-path " + shellQuote(binariesPath)
+	}
+	return command + " " + ref
 }
 
 // localBinaryName reports whether plugin matches the exact manifest name shape
@@ -491,6 +732,7 @@ func localBinaryName(plugin string) (string, bool) {
 //   - Non-empty Coordinate: reinstall with `pvtr install <coord>[@<version>]`,
 //     also telling the user to update `plugin:` when Name differs from Coordinate.
 func missingBinaryHint(binariesPath, plugin, version, binaryPath string, requireSigned bool) string {
+	option := binariesPathOption(binariesPath)
 	entry, ok, err := lookupManifestPlugin(binariesPath, plugin, version, binaryPath)
 	if err != nil || !ok {
 		if requireSigned {
@@ -501,20 +743,20 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 	if entry.Coordinate == "" {
 		if !requireSigned {
 			if binName, isLocal := localBinaryName(entry.Name); isLocal {
-				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary> (the file must be named %q)", binName)
+				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
 			}
-			return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>) or as a local binary (pvtr install --local <path-to-binary>), and update plugin: in your config to match the newly installed name"
+			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s) or as a local binary (pvtr install --local <path-to-binary>%s), and update plugin: in your config to match the newly installed name", option, option)
 		}
-		return "reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>), and update plugin: in your config to match the newly installed name"
+		return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s), and update plugin: in your config to match the newly installed name", option)
 	}
 	ref := entry.Coordinate
 	if entry.Version != "" {
 		ref += "@" + entry.Version
 	}
 	if entry.Name != entry.Coordinate {
-		return fmt.Sprintf("reinstall it with: pvtr install %s, and update plugin: in your config to %s", ref, entry.Coordinate)
+		return fmt.Sprintf("reinstall it with: pvtr install %s%s, and update plugin: in your config to %s", ref, option, entry.Coordinate)
 	}
-	return "reinstall it with: pvtr install " + ref
+	return "reinstall it with: pvtr install " + ref + option
 }
 
 // lookupManifestPlugin mirrors command.PluginPkg.getBinary's manifest lookup
@@ -563,21 +805,75 @@ func autoinstallBlocker(plugin string) error {
 // placeholder matters only when a checked target uses that field.
 func checkPolicy(report *validationReport, scope, key, name string, reported map[string]bool) {
 	for _, field := range []string{"catalogs", "applicability"} {
-		if len(viper.GetStringSlice(key+"."+name+".policy."+field)) > 0 {
+		if values := viper.GetStringSlice(key + "." + name + ".policy." + field); len(values) > 0 {
+			checkPolicyCommas(report, scope+".policy."+field, values)
+			checkPolicyBlank(report, scope+".policy."+field, values)
 			continue
 		}
 		globalKey := "policy." + field
-		if len(viper.GetStringSlice(globalKey)) == 0 {
+		globalValues := viper.GetStringSlice(globalKey)
+		if len(globalValues) == 0 {
 			report.add(severityError, scope+".policy."+field, "empty; set it on the target or at the top level")
 			continue
 		}
 		if !reported[field] {
-			for i, value := range viper.GetStringSlice(globalKey) {
+			for i, value := range globalValues {
 				checkPlaceholders(report, fmt.Sprintf("%s[%d]", globalKey, i), value)
 			}
+			checkPolicyCommas(report, globalKey, globalValues)
+			checkPolicyBlank(report, globalKey, globalValues)
 			reported[field] = true
 		}
 	}
+}
+
+// checkPolicyCommas reports policy values that hold a comma. A policy field
+// written as one string, such as "a, b", is split on spaces only, so pvtr run asks the plugin for "a," and the plugin
+// stops the run because nothing matches. No catalog id or applicability
+// level has a comma in it.
+func checkPolicyCommas(report *validationReport, scope string, values []string) {
+	var quoted, split []string
+	hasComma := false
+	for _, value := range values {
+		quoted = append(quoted, strconv.Quote(value))
+		if strings.Contains(value, ",") {
+			hasComma = true
+		}
+		for _, part := range strings.Split(value, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				split = append(split, part)
+			}
+		}
+	}
+	if !hasComma {
+		return
+	}
+	report.add(severityError, scope, "pvtr run reads this as %s, since it splits a value on spaces and not commas, so the plugin finds nothing to match; write it as a list: [%s]", strings.Join(quoted, ", "), strings.Join(split, ", "))
+}
+
+// checkPolicyBlank reports blank or whitespace-only entries in a policy list.
+// When every entry is blank, pvtr run finds no matching catalog or requirement
+// and exits 4. When valid entries are also present, pvtr run warns on the
+// unmatched blank entry and continues, so validate reports a warning.
+func checkPolicyBlank(report *validationReport, scope string, values []string) {
+	blanks := 0
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			blanks++
+		}
+	}
+	if blanks == 0 {
+		return
+	}
+	if blanks == len(values) {
+		report.add(severityError, scope, "all entries are blank, so pvtr run finds nothing to match; set at least one non-blank value")
+		return
+	}
+	if blanks == 1 {
+		report.add(severityWarning, scope, "contains a blank entry that matches nothing in pvtr run; remove it")
+		return
+	}
+	report.add(severityWarning, scope, "contains %d blank entries that match nothing in pvtr run; remove them", blanks)
 }
 
 // checkPlaceholders reports every string under value that is still a
@@ -612,21 +908,21 @@ func writeValidationReport(w io.Writer, report validationReport) error {
 		return err
 	}
 	if report.ConfigFile != "" {
-		if err := write("Config: %s\n", report.ConfigFile); err != nil {
+		if err := write("Config: %s\n", printableText(report.ConfigFile)); err != nil {
 			return err
 		}
 	}
 	if report.Target != "" {
-		if err := write("Target: %s\n", report.Target); err != nil {
+		if err := write("Target: %s\n", printableText(report.Target)); err != nil {
 			return err
 		}
 	}
 	for _, f := range report.Findings {
 		var err error
 		if f.Scope == "" {
-			err = write("%s: %s\n", f.Severity, f.Message)
+			err = write("%s: %s\n", printableText(f.Severity), printableText(f.Message))
 		} else {
-			err = write("%s: %s: %s\n", f.Severity, f.Scope, f.Message)
+			err = write("%s: %s: %s\n", printableText(f.Severity), printableText(f.Scope), printableText(f.Message))
 		}
 		if err != nil {
 			return err
@@ -634,7 +930,7 @@ func writeValidationReport(w io.Writer, report validationReport) error {
 	}
 	for _, name := range report.Targets {
 		if !targetHasFindings(report, name) {
-			if err := write("ok: %s\n", name); err != nil {
+			if err := write("ok: %s\n", printableText(name)); err != nil {
 				return err
 			}
 		}
