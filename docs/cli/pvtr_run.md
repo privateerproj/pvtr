@@ -15,6 +15,7 @@ Run every target in the config with the plugin it names.
 ```text
 pvtr reads the file passed with -c, or ./config.yml, or ~/.privateer/config.yml.
 Results are written to evaluation_results/<target>/ (change it with -w), with the run log next to them.
+A run waits for another pvtr run that is still writing to the same results.
 ```
 
 ```text
