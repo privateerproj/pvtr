@@ -719,6 +719,10 @@ func TestPluginInstallCommand(t *testing.T) {
 		{"hub with credentials is not printed", "acme/a", "", false, "https://user:token@mirror.example.invalid", "pvtr install --hub-url <your hub URL> acme/a"},
 		{"hub with a token query is not printed", "acme/a", "", false, "https://mirror.example.invalid?token=s3cret", "pvtr install --hub-url <your hub URL> acme/a"},
 		{"hub with a control character is not printed", "acme/a", "", false, "https://mirror.example.invalid\x1b[31m", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a bell control character is not printed", "acme/a", "", false, "https://mirror.example.invalid\x07", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a non-http scheme is not printed", "acme/a", "", false, "ftp://mirror.example.invalid", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with an empty host is not printed", "acme/a", "", false, "https://", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a trailing question mark is not printed", "acme/a", "", false, "https://mirror.example.invalid?", "pvtr install --hub-url <your hub URL> acme/a"},
 		{"custom hub with a path and a space", "acme/a", "/tmp/plugins", true, "https://mirror.example.invalid/a b", "pvtr install --binaries-path /tmp/plugins --hub-url 'https://mirror.example.invalid/a b' acme/a"},
 	}
 	for _, tt := range tests {

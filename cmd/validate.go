@@ -769,11 +769,19 @@ func pluginInstallCommand(ref, binariesPath string, quoteRef bool, hubURL string
 // the flag and leaves the value to the reader's own setting. Doctor's
 // displayHubURL keeps the same secret out of its output.
 func hubURLFlag(hubURL string) string {
-	hubURL = printableText(hubURL)
 	if hubURL == "" || hubURL == harness.DefaultHubURL {
 		return ""
 	}
-	if u, err := url.Parse(hubURL); err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+	if printableText(hubURL) != hubURL {
+		return " --hub-url <your hub URL>"
+	}
+	if u, err := url.Parse(hubURL); err == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") &&
+		u.Hostname() != "" &&
+		u.User == nil &&
+		u.RawQuery == "" &&
+		!u.ForceQuery &&
+		u.Fragment == "" {
 		return " --hub-url " + shellQuote(hubURL)
 	}
 	return " --hub-url <your hub URL>"
@@ -815,9 +823,9 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 	if entry.Coordinate == "" {
 		if !requireSigned {
 			if binName, isLocal := localBinaryName(entry.Name); isLocal {
-				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s%s (the file must be named %q)", option, hub, binName)
+				return fmt.Sprintf("recover or rebuild the binary and reinstall it with: pvtr install --local <path-to-binary>%s (the file must be named %q)", option, binName)
 			}
-			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s%s) or as a local binary (pvtr install --local <path-to-binary>%s%s), and update plugin: in your config to match the newly installed name", option, hub, option, hub)
+			return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s%s) or as a local binary (pvtr install --local <path-to-binary>%s), and update plugin: in your config to match the newly installed name", option, hub, option)
 		}
 		return fmt.Sprintf("reinstall a replacement from grc.store (pvtr install <namespace>/<plugin_id>%s%s), and update plugin: in your config to match the newly installed name", option, hub)
 	}
