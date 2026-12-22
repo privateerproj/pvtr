@@ -101,6 +101,34 @@ func TestSDKMirror_AutoinstallPreflight(t *testing.T) {
 			}
 		})
 	}
+
+	// A plugin that is installed but refused by require-signed-plugins is not
+	// missing, so the preflight does not install it: validate must agree with
+	// the run that refuses it offline instead of promising an autoinstall.
+	t.Run("refused by require-signed-plugins", func(t *testing.T) {
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/unsigned", Version: "1.0.0", BinaryPath: "unsigned", Coordinate: "acme/unsigned"},
+		})
+		loadConfig(t, "autoinstall: true\nrequire-signed-plugins: true\ntargets:\n  one:\n    plugin: acme/unsigned\n"+validPolicy, dir)
+		viper.Set("hub-url", hub.URL)
+
+		validateRefuses := hasError(validateConfig(""), "targets.one")
+
+		before := requests.Load()
+		pkg := harness.NewPluginPkg("acme/unsigned", config.GetServiceVersion("one"), "one")
+		pkg.Requested = true
+		if code := sdkRun(t, pkg); code != command.BadUsage {
+			t.Fatalf("expected the run to refuse the plugin, got exit code %d", code)
+		}
+		sdkRefusesOffline := requests.Load() == before
+
+		if !sdkRefusesOffline {
+			t.Fatal("expected the run to refuse the plugin without contacting the hub")
+		}
+		if !validateRefuses {
+			t.Errorf("validate reports no error, but the SDK run refuses the plugin:\n%s", messages(validateConfig("")))
+		}
+	})
 }
 
 // validate accepts a concurrency value exactly when run does. A run with a

@@ -1311,6 +1311,32 @@ func TestValidateConfig_AutoInstall(t *testing.T) {
 		loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: acme/absent\n"+validPolicy, dir)
 		expectFinding(t, validateConfig(""), severityError, "targets.one", "cannot read plugins.json")
 	})
+
+	// A plugin that plugins.json lists but require-signed-plugins refuses is
+	// not missing, so the preflight never reinstalls it: validate must report
+	// the refusal as an error, not promise an autoinstall.
+	t.Run("require-signed-plugins refusal is not an autoinstall", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/unsigned", Version: "1.0.0", BinaryPath: "unsigned", Coordinate: "acme/unsigned"},
+			{Name: "local/mine", Version: "local", BinaryPath: filepath.Join("local", "mine")},
+		})
+		loadConfig(t, "autoinstall: true\nrequire-signed-plugins: true\ntargets:\n"+
+			"  hub:\n    plugin: acme/unsigned\n"+validPolicy+
+			"  loc:\n    plugin: local/mine\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.hub", "is not signed")
+		expectFinding(t, report, severityError, "targets.hub", "reinstall it with: pvtr install acme/unsigned")
+		expectFinding(t, report, severityError, "targets.hub", "turn off require-signed-plugins")
+		expectFinding(t, report, severityError, "targets.loc", "is not signed")
+		expectFinding(t, report, severityError, "targets.loc", "install a signed replacement from grc.store")
+		if strings.Contains(messages(report), "pvtr install local/mine") {
+			t.Errorf("must not suggest pvtr install for a reserved local name:\n%s", messages(report))
+		}
+		if strings.Contains(messages(report), "will install it first") {
+			t.Errorf("must not promise autoinstall for a plugin signing refused:\n%s", messages(report))
+		}
+	})
 }
 
 func TestValidateConfig_Policy(t *testing.T) {

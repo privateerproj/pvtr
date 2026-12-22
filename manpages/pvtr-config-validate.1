@@ -27,7 +27,9 @@ but do not stop a run, such as the legacy services key, an unknown loglevel, an
 empty write-directory, or a missing plugin that autoinstall will install. With
 autoinstall on, a missing plugin is still an error when the installer would refuse it before reaching
 grc.store: a coordinate it does not accept (a bare name, or the reserved
-local/ and catalogs/ namespaces), or a plugins.json it cannot read.
+local/ and catalogs/ namespaces), a plugins.json it cannot read, or a plugin
+already in plugins.json that require-signed-plugins refuses, since autoinstall
+never replaces an installed plugin.
 
 .PP
 The config is read the same way as for pvtr run: --config, else ./config.yml,
