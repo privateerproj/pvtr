@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -347,6 +348,26 @@ func TestInitCmd_BlankPolicyFlagsUsePlaceholders(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestInitCmd_MixedBlankPolicyFlagsPreserveValues(t *testing.T) {
+	stdout, stderr, err := runInit(t, t.TempDir(),
+		"--plugin", "openssf/github-repo",
+		"--catalog", "   ", "--catalog", "osps-baseline",
+		"--applicability", "maturity-1", "--applicability", "  ", "-")
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	policy := parseGenerated(t, []byte(stdout)).Targets["github-repo"].Policy
+	if want := []string{"   ", "osps-baseline"}; !slices.Equal(policy.Catalogs, want) {
+		t.Errorf("catalogs = %q, want %q", policy.Catalogs, want)
+	}
+	if want := []string{"maturity-1", "  "}; !slices.Equal(policy.Applicability, want) {
+		t.Errorf("applicability = %q, want %q", policy.Applicability, want)
+	}
+	if strings.Contains(stdout, "# TODO:") || strings.Contains(stderr, "Replace the policy placeholders") {
+		t.Errorf("mixed policy values should not produce placeholder guidance:\nstdout: %s\nstderr: %s", stdout, stderr)
 	}
 }
 
