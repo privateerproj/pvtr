@@ -480,7 +480,7 @@ func dirNames(t *testing.T, dir string) []string {
 func TestDoctorCheckHub(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ok/v1/plugins" {
-			_, _ = w.Write([]byte(`{"items":[]}`))
+			_, _ = w.Write([]byte("{\"items\":[]}\n \t"))
 			return
 		}
 		w.WriteHeader(http.StatusBadGateway)
@@ -504,7 +504,7 @@ func TestDoctorCheckHub(t *testing.T) {
 }
 
 func TestDoctorCheckHub_InvalidPluginList(t *testing.T) {
-	for _, body := range []string{"<html>not a plugin list</html>", `{"items":{}}`} {
+	for _, body := range []string{"<html>not a plugin list</html>", `{"items":{}}`, `{"items":[]}garbage`, `{"items":[]}{"items":[]}`} {
 		t.Run(body, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/plugins" {
