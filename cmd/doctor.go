@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -725,7 +724,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 			Signed        bool   `json:"signed"`
 		} `json:"items"`
 	}
-	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&listing); err != nil {
+	if err := json.Unmarshal(body, &listing); err != nil {
 		check.Status = doctorWarn
 		check.Detail = shown + " returned an invalid plugin list"
 		check.Fix = "check the hub URL and whether the hub serves a JSON plugin list at /v1/plugins"
