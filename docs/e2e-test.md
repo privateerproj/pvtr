@@ -237,13 +237,15 @@ written by the test and checks `--dry-run` and refusal/failure paths with
 `--json`, leaving the plugin directory unchanged:
 
 * `--dry-run` reports `would-update` (exit `0`) when a newer version is
-  published; up-to-date plugins report `up-to-date` (exit `0`), unpublished
-  plugins report `skipped` (exit `0`), and a changed signer identity is refused
-  with `identity-changed` (exit `3`) without attempting an install.
+  published. Without `--dry-run`, an up-to-date plugin reports `up-to-date`
+  (exit `0`), an unpublished plugin reports `skipped` (exit `0`), and a
+  changed signer identity is refused with `identity-changed` (exit `3`)
+  without attempting an install.
 * `--dry-run --prune` lists an unpinned older version under `pruned`, and keeps
   it under `kept` (with `configPins`) when the active config pins that version.
 * Exits `3` with `failed` status when the hub cannot be reached, `4` when the
   named plugin is not installed, and `4` when the active config is malformed.
 
-For everything else above, the tests check that pvtr fails, not which exit code
+For everything else above except `update`, the tests check that pvtr fails,
+not which exit code
 it uses. All of them match the part of each error that names the cause.
