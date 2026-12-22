@@ -125,7 +125,7 @@ by hand; see the plugin's README.`,
 					_, _ = fmt.Fprintf(notes, "Could not check installed plugins: %s; review the plugin manifest before running.\n", printableText(manifestErr.Error()))
 				}
 			}
-			printInitNextSteps(notes, path, len(catalogs) == 0 || len(applicability) == 0, printableBinariesPath, missing)
+			printInitNextSteps(notes, path, allBlankPolicyValues(catalogs) || allBlankPolicyValues(applicability), printableBinariesPath, missing)
 			return nil
 		},
 	}
@@ -386,11 +386,22 @@ func addPair(mapping, key, value *yaml.Node) {
 	mapping.Content = append(mapping.Content, key, value)
 }
 
+// allBlankPolicyValues reports a policy flag that has no usable value, including
+// one or more whitespace-only entries.
+func allBlankPolicyValues(values []string) bool {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // listOrPlaceholder is a flow sequence of values, or of the placeholder with a
-// TODO comment when values is empty.
+// TODO comment when every value is blank.
 func listOrPlaceholder(values []string, placeholder, hint string) *yaml.Node {
 	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
-	if len(values) == 0 {
+	if allBlankPolicyValues(values) {
 		seq.Content = append(seq.Content, scalarNode(placeholder))
 		seq.LineComment = "TODO: " + hint
 		return seq

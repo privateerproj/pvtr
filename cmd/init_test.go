@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -303,6 +305,69 @@ func TestRenderInitConfig_Placeholders(t *testing.T) {
 	}
 	if got := strings.Count(string(data), "# TODO:"); got != 2 {
 		t.Errorf("expected 2 TODO comments, got %d:\n%s", got, data)
+	}
+}
+
+func TestInitCmd_BlankPolicyFlagsUsePlaceholders(t *testing.T) {
+	tests := []struct {
+		name          string
+		catalog       string
+		applicability string
+		wantCatalog   string
+		wantApplies   string
+	}{
+		{"blank catalog", "   ", "maturity-1", placeholderCatalog, "maturity-1"},
+		{"blank applicability", "osps-baseline", "\t ", "osps-baseline", placeholderApplicability},
+	}
+	for _, tc := range tests {
+		for _, toFile := range []bool{false, true} {
+			t.Run(tc.name+"/file="+strconv.FormatBool(toFile), func(t *testing.T) {
+				path := "-"
+				if toFile {
+					path = filepath.Join(t.TempDir(), "config.yml")
+				}
+				stdout, stderr, err := runInit(t, t.TempDir(),
+					"--plugin", "openssf/github-repo", "--catalog", tc.catalog,
+					"--applicability", tc.applicability, path)
+				if err != nil {
+					t.Fatalf("init: %v", err)
+				}
+				data, notes := []byte(stdout), stderr
+				if toFile {
+					data, notes = readFile(t, path), stdout
+				}
+				policy := parseGenerated(t, data).Targets["github-repo"].Policy
+				if got := policy.Catalogs; len(got) != 1 || got[0] != tc.wantCatalog {
+					t.Errorf("catalogs = %q, want [%q]", got, tc.wantCatalog)
+				}
+				if got := policy.Applicability; len(got) != 1 || got[0] != tc.wantApplies {
+					t.Errorf("applicability = %q, want [%q]", got, tc.wantApplies)
+				}
+				if !strings.Contains(notes, "Replace the policy placeholders") {
+					t.Errorf("missing placeholder guidance:\n%s", notes)
+				}
+			})
+		}
+	}
+}
+
+func TestInitCmd_MixedBlankPolicyFlagsPreserveValues(t *testing.T) {
+	stdout, stderr, err := runInit(t, t.TempDir(),
+		"--plugin", "openssf/github-repo",
+		"--catalog", "   ", "--catalog", "osps-baseline",
+		"--applicability", "maturity-1", "--applicability", "  ", "-")
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	policy := parseGenerated(t, []byte(stdout)).Targets["github-repo"].Policy
+	if want := []string{"   ", "osps-baseline"}; !slices.Equal(policy.Catalogs, want) {
+		t.Errorf("catalogs = %q, want %q", policy.Catalogs, want)
+	}
+	if want := []string{"maturity-1", "  "}; !slices.Equal(policy.Applicability, want) {
+		t.Errorf("applicability = %q, want %q", policy.Applicability, want)
+	}
+	if strings.Contains(stdout, "# TODO:") || strings.Contains(stderr, "Replace the policy placeholders") {
+		t.Errorf("mixed policy values should not produce placeholder guidance:\nstdout: %s\nstderr: %s", stdout, stderr)
 	}
 }
 
