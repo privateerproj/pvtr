@@ -185,6 +185,21 @@ Results are written to `evaluation_results/<target>/<target>.yaml`, with the run
 
 Every command and flag is described in the [command reference](docs/cli/README.md).
 
+### Exit Codes
+
+`pvtr run` sets the process exit code so CI jobs can tell the outcomes apart. (`pvtr generate-plugin` has its own codes, listed in its [command reference](docs/cli/pvtr_generate-plugin.md).)
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| `0` | TestPass | Every check passed. |
+| `1` | TestFail | At least one check failed, needs review, or couldn't be determined. |
+| `2` | Aborted | The run was interrupted with Ctrl-C or SIGTERM. |
+| `3` | InternalError | A plugin or pvtr failed to run, for example a plugin reported `missing required variables`. |
+| `4` | BadUsage | The run was set up incorrectly, for example the target you named isn't in the config, a plugin the config asks for isn't installed, or `concurrency` is invalid. A config file that is missing, can't be read or can't be parsed, an unknown flag and an extra argument also exit `4`. |
+| `5` | NoTests | Nothing ran: the config is readable but defines no targets with a plugin. |
+
+The codes come from [privateer-sdk](https://github.com/privateerproj/privateer-sdk/blob/main/shared/exitcodes.go). When a run covers several plugins, the most severe outcome wins, in this order: `3`, `4`, `2`, `1`, `5`, `0`.
+
 ## Contributing
 
 We welcome contributions! See our [Contributing Guidelines](https://github.com/privateerproj/pvtr?tab=contributing-ov-file) for details.
@@ -193,7 +208,7 @@ All contributions are covered by the [Apache 2 License](https://github.com/priva
 
 ### Local Development Prerequisites
 
-- **Go 1.27.4 or later** - Required for building pvtr and running tests
+- **Go 1.27.5 or later** - Required for building pvtr and running tests
 - **Make** - For using the Makefile build targets
 
 ### Testing
