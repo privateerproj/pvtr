@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -250,6 +252,18 @@ func validateConfigSettings(target string) validationReport {
 // noConfigFileMessage is what validate and run say when no config file was
 // found, so the two point at the same places to put one.
 const noConfigFileMessage = "no config file found: pass --config, or create ./config.yml or ~/.privateer/config.yml"
+
+// requireConfigFile returns a BadUsage error without printing usage when config
+// reading failed or no config file was loaded.
+func (c *CLI) requireConfigFile() error {
+	if c.configErr != nil {
+		return newBadUsageErrorNoUsage(c.configErr)
+	}
+	if viper.ConfigFileUsed() == "" {
+		return newBadUsageErrorNoUsage(errors.New(noConfigFileMessage + "; pvtr init writes a starter one"))
+	}
+	return nil
+}
 
 // checkConfigFile reports a config file that is missing or cannot be parsed,
 // and returns false when there is nothing further to check. ReadConfig only
@@ -595,41 +609,92 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 // checkPluginDigest reports a plugin binary that cannot be read to verify its
 // recorded digest or no longer matches the digest plugins.json recorded at
 // install. pvtr run hashes the binary just before it starts the plugin and
-// refuses it on a read error or mismatch, so validate checks readability when a
-// digest is recorded and asks the SDK's verify, which makes the digest
-// comparison, about the one installed version pvtr run would start. Only a
-// read failure (for a recorded digest) or a mismatch is reported: the missing
-// binary and require-signed-plugins cases verify also covers are reported above,
-// and its stricter checks, such as a binary that resolves outside
-// binaries-path, do not stop pvtr run. When verify cannot run at all, the check
-// is skipped, as pvtr doctor reports that on its own.
+// refuses it on a read error or mismatch, so validate checks readability and
+// compares the digest when a digest is recorded. It asks the SDK's verify
+// first and hashes binaryPath itself when verify cannot: verify returns
+// VerifyStatusError for a non-local binaryPath or a symlink that leaves
+// binaries-path, and an error when it cannot run at all, such as on an
+// execute-only binaries-path. pvtr run still hashes and starts those binaries
+// when the digest matches, so only a read failure or mismatch is reported.
 func checkPluginDigest(report *validationReport, scope, plugin, version, binaryPath string) {
 	entry, found, err := lookupManifestPlugin(config.GetBinariesPath(), plugin, version, binaryPath)
-	if err != nil || !found {
+	if err != nil || !found || entry.BinaryDigest == "" {
 		return
 	}
-	if entry.BinaryDigest != "" {
-		if info, statErr := os.Stat(binaryPath); statErr == nil && info.Mode().IsRegular() {
-			f, openErr := os.Open(binaryPath)
-			if openErr != nil {
-				report.add(severityError, scope, "cannot read the binary for plugin %s at %s to verify its digest: %s; restore read permission or reinstall the plugin",
-					printableText(plugin), printableText(binaryPath), printableText(openErr.Error()))
-				return
-			}
-			_ = f.Close()
+	if info, statErr := os.Stat(binaryPath); statErr == nil && info.Mode().IsRegular() {
+		f, openErr := os.Open(binaryPath)
+		if openErr != nil {
+			reportUnreadableBinaryDigest(report, scope, plugin, binaryPath, openErr)
+			return
 		}
+		_ = f.Close()
 	}
 	results, err := verifyInstalledPluginsJSON(entry.Name + "@" + entry.Version)
 	if err != nil {
+		checkBinaryDigestOnDisk(report, scope, plugin, binaryPath, entry)
 		return
 	}
 	for _, r := range results {
-		if r.Version == entry.Version && r.Status == command.VerifyStatusModified {
+		if r.Version != entry.Version {
+			continue
+		}
+		switch r.Status {
+		case command.VerifyStatusModified:
 			// The message holds paths and digests from plugins.json; drop
 			// unprintable runes, as pvtr doctor does for the same report.
 			report.add(severityError, scope, "%s", printableText(r.Message))
+		case command.VerifyStatusError:
+			checkBinaryDigestOnDisk(report, scope, plugin, binaryPath, entry)
 		}
 	}
+}
+
+// checkBinaryDigestOnDisk hashes binaryPath directly (matching pvtr run's
+// manifest.DigestFile) when VerifyInstalledPlugins cannot check it inside
+// binaries-path, e.g. for a symlink or non-local path resolving outside it.
+func checkBinaryDigestOnDisk(report *validationReport, scope, plugin, binaryPath string, entry manifestPlugin) {
+	info, err := os.Stat(binaryPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	got, err := digestBinaryFile(binaryPath)
+	if err != nil {
+		reportUnreadableBinaryDigest(report, scope, plugin, binaryPath, err)
+		return
+	}
+	if got == entry.BinaryDigest {
+		return
+	}
+	report.add(severityError, scope, "%s@%s binary at %s does not match the digest recorded at install (got %s, want %s); it may have been tampered with. pvtr run will refuse it: %s",
+		printableText(entry.Name), printableText(entry.Version), printableText(binaryPath),
+		printableText(got), printableText(entry.BinaryDigest), digestMismatchReinstallHint(entry))
+}
+
+func reportUnreadableBinaryDigest(report *validationReport, scope, plugin, binaryPath string, err error) {
+	report.add(severityError, scope, "cannot read the binary for plugin %s at %s to verify its digest: %s; restore read permission or reinstall the plugin",
+		printableText(plugin), printableText(binaryPath), printableText(err.Error()))
+}
+
+func digestMismatchReinstallHint(entry manifestPlugin) string {
+	if entry.Coordinate == "" {
+		return "reinstall it from its original local binary"
+	}
+	return fmt.Sprintf("reinstall it with `pvtr install %s@%s`", printableText(entry.Coordinate), printableText(entry.Version))
+}
+
+// digestBinaryFile computes the "sha256:<hex>" digest of path, matching
+// manifest.DigestFile in privateer-sdk.
+func digestBinaryFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 type verifyDecodeError struct{ err error }
@@ -716,11 +781,19 @@ func pluginInstallCommand(ref, binariesPath string, quoteRef bool, hubURL string
 // the flag and leaves the value to the reader's own setting. Doctor's
 // displayHubURL keeps the same secret out of its output.
 func hubURLFlag(hubURL string) string {
-	hubURL = printableText(hubURL)
 	if hubURL == "" || hubURL == harness.DefaultHubURL {
 		return ""
 	}
-	if u, err := url.Parse(hubURL); err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+	if printableText(hubURL) != hubURL {
+		return " --hub-url <your hub URL>"
+	}
+	if u, err := url.Parse(hubURL); err == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") &&
+		u.Hostname() != "" &&
+		u.User == nil &&
+		u.RawQuery == "" &&
+		!u.ForceQuery &&
+		u.Fragment == "" {
 		return " --hub-url " + shellQuote(hubURL)
 	}
 	return " --hub-url <your hub URL>"

@@ -454,13 +454,10 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 		binariesFlag = " --binaries-path " + shellQuote(binariesPath)
 	}
 
-	configFlag := ""
+	configFlag := " -c <saved-config-path>"
 	if path != initStdoutPath {
-		shadow := shadowingConfig()
-		if filepath.Clean(path) != defaultInitPath || shadow != "" {
-			configFlag = " -c " + shellQuote(path)
-		}
-		if filepath.Clean(path) == defaultInitPath && shadow != "" {
+		configFlag = " -c " + shellQuote(path)
+		if shadow := shadowingConfig(); filepath.Clean(path) == defaultInitPath && shadow != "" {
 			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", printableText(shadow), defaultInitPath)
 		}
 	}
@@ -470,6 +467,9 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 	}
 	if placeholders {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
+	}
+	if path == initStdoutPath {
+		_, _ = fmt.Fprintln(w, "  - Replace <saved-config-path> with the file where you saved the generated config.")
 	}
 	_, _ = fmt.Fprintln(w, "  - Add the vars each plugin needs; see its README.")
 	commandArgs := binariesFlag + configFlag
