@@ -1413,6 +1413,57 @@ func TestValidateConfig_AutoInstall(t *testing.T) {
 		loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: acme/absent\n"+validPolicy, dir)
 		expectFinding(t, validateConfig(""), severityError, "targets.one", "cannot read plugins.json")
 	})
+
+	// A plugin that plugins.json lists but require-signed-plugins refuses is
+	// not missing, so the preflight never reinstalls it: validate must report
+	// the refusal as an error, not promise an autoinstall.
+	t.Run("require-signed-plugins refusal is not an autoinstall", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/unsigned", Version: "1.0.0", BinaryPath: "unsigned", Coordinate: "acme/unsigned"},
+			{Name: "local/mine", Version: "local", BinaryPath: filepath.Join("local", "mine")},
+		})
+		loadConfig(t, "autoinstall: true\nrequire-signed-plugins: true\ntargets:\n"+
+			"  hub:\n    plugin: acme/unsigned\n"+validPolicy+
+			"  loc:\n    plugin: local/mine\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.hub", "is not signed")
+		expectFinding(t, report, severityError, "targets.hub", "reinstall it with: pvtr install acme/unsigned@1.0.0 --binaries-path "+shellQuote(plugins))
+		expectFinding(t, report, severityError, "targets.hub", "turn off require-signed-plugins")
+		expectFinding(t, report, severityError, "targets.loc", "is not signed")
+		expectFinding(t, report, severityError, "targets.loc", "reinstall a replacement from grc.store")
+		expectFinding(t, report, severityError, "targets.loc", "update plugin: in your config to match the newly installed name")
+		if strings.Contains(messages(report), "pvtr install local/mine") {
+			t.Errorf("must not suggest pvtr install for a reserved local name:\n%s", messages(report))
+		}
+		if strings.Contains(messages(report), "will install it first") {
+			t.Errorf("must not promise autoinstall for a plugin signing refused:\n%s", messages(report))
+		}
+	})
+
+	// A refused entry with no recorded digest triggers an SDK error that
+	// already names `pvtr install`, but without --binaries-path or --hub-url.
+	// validate must still suggest its own command so a reinstall lands where
+	// it was checked and uses the selected hub.
+	t.Run("require-signed-plugins refusal with no digest includes reinstall flags", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{{
+			Name:           "acme/old",
+			Version:        "1.0.0",
+			BinaryPath:     "old",
+			Coordinate:     "acme/old",
+			IndexDigest:    "sha256:index",
+			SignerIdentity: "keyless:test",
+		}})
+		loadConfig(t, "autoinstall: true\nrequire-signed-plugins: true\ntargets:\n"+
+			"  old:\n    plugin: acme/old\n"+validPolicy, plugins)
+		viper.Set("hub-url", "https://mirror.example.invalid")
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.old", "has no recorded binary digest")
+		expectFinding(t, report, severityError, "targets.old",
+			"reinstall it with: pvtr install acme/old@1.0.0 --binaries-path "+shellQuote(plugins)+" --hub-url https://mirror.example.invalid")
+		expectFinding(t, report, severityError, "targets.old", "turn off require-signed-plugins")
+	})
 }
 
 func TestValidateConfig_Policy(t *testing.T) {
