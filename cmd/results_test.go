@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/goccy/go-yaml"
 	"github.com/spf13/viper"
 
+	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/pluginkit"
 	"github.com/privateerproj/privateer-sdk/results"
 )
@@ -218,11 +220,11 @@ func TestResultsCmd_DirectoryFromConfig(t *testing.T) {
 func TestResultsCmd_DefaultDirectory(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	t.Chdir(t.TempDir())
-	writeResultsAs(t, defaultResultsDir, sampleOrchestrator("default"), "yaml")
+	writeResultsAs(t, "evaluation_results", sampleOrchestrator("default"), "yaml")
 
 	out, _ := runResults(t, "--fail-on", "none")
 	if !strings.Contains(out, "default: Failed") {
-		t.Errorf("expected results from ./%s, got:\n%s", defaultResultsDir, out)
+		t.Errorf("expected results from ./evaluation_results, got:\n%s", out)
 	}
 }
 
@@ -361,5 +363,163 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// exitCodeOf is the process exit code pvtr would use for err.
+func exitCodeOf(err error) int {
+	if err == nil {
+		return int(command.TestPass)
+	}
+	var exitErr *exitCodeError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return int(command.TestFail)
+}
+
+// The exit codes are pvtr run's, so a CI gate can tell a failed control from a
+// mistake in the command or a run that checked nothing.
+func TestResultsCmd_ExitCodes(t *testing.T) {
+	dir := t.TempDir()
+	writeResultsAs(t, dir, sampleOrchestrator("t"), "yaml")
+
+	empty := sampleOrchestrator("empty")
+	empty.Evaluation_Suites = nil
+	noSuites := t.TempDir()
+	writeResultsAs(t, noSuites, empty, "yaml")
+
+	unreadable := t.TempDir()
+	writeResultsAs(t, unreadable, sampleOrchestrator("good"), "yaml")
+	mustWrite(t, filepath.Join(unreadable, "bad", "bad.yaml"), "evaluation-suites: [unclosed")
+
+	for name, tc := range map[string]struct {
+		args []string
+		want int
+	}{
+		"a failed control":                        {[]string{dir}, int(command.TestFail)},
+		"a control worse than needs-review":       {[]string{dir, "--fail-on", "needs-review"}, int(command.TestFail)},
+		"nothing fails with none":                 {[]string{dir, "--fail-on", "none"}, int(command.TestPass)},
+		"invalid --status":                        {[]string{dir, "--status", "bogus"}, int(command.BadUsage)},
+		"invalid --fail-on":                       {[]string{dir, "--fail-on", "bogus"}, int(command.BadUsage)},
+		"missing directory":                       {[]string{filepath.Join(dir, "missing")}, int(command.BadUsage)},
+		"directory with no results":               {[]string{t.TempDir()}, int(command.BadUsage)},
+		"target that has no results":              {[]string{dir, "--target", "nope"}, int(command.BadUsage)},
+		"an unreadable result file":               {[]string{unreadable, "--fail-on", "none"}, int(command.BadUsage)},
+		"a run that evaluated nothing":            {[]string{noSuites}, int(command.NoTests)},
+		"nothing evaluated, fail-on needs-review": {[]string{noSuites, "--fail-on", "needs-review"}, int(command.NoTests)},
+		"nothing evaluated, fail-on none":         {[]string{noSuites, "--fail-on", "none"}, int(command.TestPass)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(viper.Reset)
+			out, err := runResults(t, tc.args...)
+			if got := exitCodeOf(err); got != tc.want {
+				t.Errorf("exit code = %d (%v), want %d\n%s", got, err, tc.want, out)
+			}
+		})
+	}
+}
+
+// A failed control wins over a run that also evaluated nothing in another
+// target, as in pvtr run: the more severe outcome decides.
+func TestResultsCmd_FailedControlOutranksNothingEvaluated(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	writeResultsAs(t, dir, sampleOrchestrator("failing"), "yaml")
+	empty := sampleOrchestrator("empty")
+	empty.Evaluation_Suites = nil
+	writeResultsAs(t, dir, empty, "yaml")
+
+	_, err := runResults(t, dir)
+	if got := exitCodeOf(err); got != int(command.TestFail) {
+		t.Errorf("exit code = %d (%v), want %d", got, err, command.TestFail)
+	}
+}
+
+// Text from a result file is written to a terminal, so an escape sequence in it
+// must not reach the output: it could rewrite or hide the result line.
+func TestWriteResultsReport_DropsControlCharactersFromFileText(t *testing.T) {
+	const esc = "\x1b"
+	report := results.Report{
+		Directory: "dir",
+		Counts:    map[string]int{resultFailed: 1},
+		Targets: []results.Target{{
+			Target: "t" + esc + "[2J", File: "f" + esc + "[31m", Plugin: "p" + esc + "c", PluginVersion: "1" + esc + "0",
+			Result: resultFailed, Counts: map[string]int{resultFailed: 1},
+			Suites: []results.Suite{{
+				Name: "s" + esc + "[2K", Catalog: "c" + esc + "x", Result: resultFailed,
+				Counts: map[string]int{resultFailed: 1},
+				Controls: []results.Control{{
+					ID: "ID" + esc + "1", Name: "name" + esc + "[1A", Result: resultFailed,
+					Message: "message" + esc + "[8m\r\nhidden",
+					Assessments: []results.Assessment{{
+						Requirement: "R" + esc + "1", Result: resultFailed,
+						Message: "assessment" + esc + "[2J", Recommendation: "fix" + esc + "[0m it",
+					}},
+				}},
+			}},
+		}, {
+			Target: "noted", File: "n", Result: resultUnknown, Note: "note" + esc + "[2J",
+			Counts: map[string]int{resultUnknown: 1},
+		}},
+	}
+
+	var buf bytes.Buffer
+	writeResultsReport(&buf, report, statusFlagValues["all"])
+	out := buf.String()
+
+	if strings.ContainsAny(out, esc+"\r") {
+		t.Errorf("output holds a control character:\n%q", out)
+	}
+	for _, want := range []string{"[2J", "message[8m", "assessment[2J", "fix[0m it", "note[2J"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lost the visible text %q:\n%s", want, out)
+		}
+	}
+}
+
+// An error that quotes the result file is cleaned as well.
+func TestResultsCmd_ErrorTextHasNoControlCharacters(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	writeResultsAs(t, dir, sampleOrchestrator("good"), "yaml")
+	mustWrite(t, filepath.Join(dir, "bad", "bad.yaml"), "evaluation-suites: [\x1b[2Junclosed")
+
+	_, err := runResults(t, dir, "--fail-on", "none")
+	if err == nil {
+		t.Fatal("expected an error for the unreadable result file")
+	}
+	if strings.ContainsAny(err.Error(), "\x1b\r") {
+		t.Errorf("error holds a control character: %q", err)
+	}
+}
+
+// When the config leaves write-directory empty, the plugins write to a directory
+// named for the time of the run, which cannot be found from here. Say so rather
+// than read an older ./evaluation_results that could pass the gate.
+func TestResultsCmd_EmptyWriteDirectoryInConfigIsNotGuessed(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	writeResultsAs(t, "evaluation_results", sampleOrchestrator("stale"), "yaml") // an older run
+
+	cfg := filepath.Join(t.TempDir(), "config.yml")
+	mustWrite(t, cfg, "write-directory: \"\"\n")
+	viper.SetConfigFile(cfg)
+	if err := viper.ReadInConfig(); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runResults(t, "--fail-on", "none")
+	if err == nil || exitCodeOf(err) != int(command.BadUsage) {
+		t.Fatalf("expected a BadUsage error, got %v\n%s", err, out)
+	}
+	if !strings.Contains(err.Error(), "write-directory is empty in the config file") || strings.Contains(out, "stale") {
+		t.Errorf("expected the empty write-directory explained and the stale results left unread, got %q\n%s", err, out)
+	}
+
+	// Naming the directory works.
+	if _, err := runResults(t, "evaluation_results", "--fail-on", "none"); err != nil {
+		t.Errorf("an explicit directory was refused: %v", err)
 	}
 }

@@ -200,6 +200,8 @@ Every command and flag is described in the [command reference](docs/cli/README.m
 | `4` | BadUsage | The run was set up incorrectly, for example the target you named isn't in the config, a plugin the config asks for isn't installed, or `concurrency` is invalid. A config file that is missing, can't be read or can't be parsed, an unknown flag and an extra argument also exit `4`. |
 | `5` | NoTests | Nothing ran: the config is readable but defines no targets with a plugin. |
 
+`pvtr results` uses the same codes: `1` when a control has a result that `--fail-on` counts as a failure, `4` for an invalid `--status` or `--fail-on`, a results directory or target that is missing, or a result file that cannot be read, and `5` when the results show nothing was evaluated (`--fail-on none` turns that off).
+
 The codes come from [privateer-sdk](https://github.com/privateerproj/privateer-sdk/blob/main/shared/exitcodes.go). When a run covers several plugins, the most severe outcome wins, in this order: `3`, `4`, `2`, `1`, `5`, `0`.
 
 ## Contributing

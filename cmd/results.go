@@ -12,14 +12,9 @@ import (
 
 	"github.com/gemaraproj/go-gemara"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
 	"github.com/privateerproj/privateer-sdk/results"
 )
-
-// defaultResultsDir is where `pvtr run` writes results when write-directory
-// is not set (the default of run's --write-directory flag).
-const defaultResultsDir = "evaluation_results"
 
 // The result values the SDK writes, so that the flag values below name them the
 // way a run does.
@@ -65,19 +60,22 @@ config, else from ./evaluation_results. Each target's results are expected at
 <directory>/<target>/<target>.yaml or .json (output yaml, json or gemara);
 SARIF files are listed but not summarized.
 
-The command exits with status 1 when any control failed, so it can gate CI;
-use --fail-on to change which results count as a failure.`,
+The exit status is the one pvtr run uses, so a CI gate can tell the outcomes
+apart: 1 when a control has a result --fail-on counts as a failure; 4 for an
+invalid --status or --fail-on, a results directory or target that is missing,
+or a result file that cannot be read; 5 when the results show nothing was
+evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 		Example: `  pvtr results
   pvtr results --status all
   pvtr results --target my-repo --fail-on needs-review
   pvtr results ci-results --json`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dir := viper.GetString("write-directory")
-			if dir == "" {
-				dir = defaultResultsDir
-			}
-			if len(args) == 1 {
+			// Read from where pvtr run wrote, which write-directory can leave empty
+			// in the config file: the SDK then picks a timestamped directory.
+			dir := writeDirectory()
+			dirGiven := len(args) == 1
+			if dirGiven {
 				dir = args[0]
 			}
 			target, _ := cmd.Flags().GetString("target")
@@ -87,18 +85,18 @@ use --fail-on to change which results count as a failure.`,
 
 			show, ok := statusFlagValues[status]
 			if !ok {
-				return fmt.Errorf("invalid --status %q: use one of %s", status, flagChoices(statusFlagValues))
+				return newBadUsageErrorNoUsage(fmt.Errorf("invalid --status %q: use one of %s", status, flagChoices(statusFlagValues)))
 			}
 			failing, ok := failOnFlagValues[failOn]
 			if !ok {
-				return fmt.Errorf("invalid --fail-on %q: use one of %s", failOn, flagChoices(failOnFlagValues))
+				return newBadUsageErrorNoUsage(fmt.Errorf("invalid --fail-on %q: use one of %s", failOn, flagChoices(failOnFlagValues)))
 			}
 
 			// The SDK reads and summarizes the files; this command only chooses
 			// what to show and when to fail.
 			report, readErr := results.Summarize(dir, target)
 			if len(report.Targets) == 0 {
-				return nothingToSummarize(readErr, dir, target)
+				return newBadUsageErrorNoUsage(nothingToSummarize(readErr, dir, target, dirGiven))
 			}
 
 			out := cmd.OutOrStdout()
@@ -112,13 +110,22 @@ use --fail-on to change which results count as a failure.`,
 				writeResultsReport(out, report, show)
 			}
 
+			// The exit status follows pvtr run's order of severity: BadUsage,
+			// then TestFail, then NoTests.
+			//
 			// A target whose files could not be read is in the report, as
-			// Unknown, and the other targets were still summarized.
+			// Unknown, and the other targets were still summarized. The error
+			// can quote the file, so it is cleaned before it is printed.
 			if readErr != nil {
-				return readErr
+				return newBadUsageErrorNoUsage(errors.New(printableText(readErr.Error())))
 			}
 			if n := report.Count(failing...); n > 0 {
 				return fmt.Errorf("%s with a failing result (--fail-on %s)", countNoun(n, "control"), failOn)
+			}
+			// A result file with no suites reports Not Run with no findings, which
+			// is not a pass: nothing was checked. --fail-on none opts out.
+			if n := notRunTargets(report); n > 0 && failing != nil {
+				return newNoTestsError("%s evaluated nothing, so there is no passing result (--fail-on %s)", countNoun(n, "target"), failOn)
 			}
 			return nil
 		},
@@ -132,18 +139,33 @@ use --fail-on to change which results count as a failure.`,
 	c.rootCmd.AddCommand(resultsCmd)
 }
 
+// notRunTargets counts the targets whose results show nothing was evaluated.
+func notRunTargets(report results.Report) int {
+	n := 0
+	for _, t := range report.Targets {
+		if t.Result == resultNotRun {
+			n++
+		}
+	}
+	return n
+}
+
 // nothingToSummarize words the error for a run that left nothing to read, with
 // a hint when the reason is that no run has written here.
-func nothingToSummarize(err error, dir, target string) error {
+func nothingToSummarize(err error, dir, target string, dirGiven bool) error {
 	switch {
+	case errors.Is(err, fs.ErrNotExist) && !dirGiven && writeDirectoryEmptyInConfig():
+		// The plugins took the time of their own start for the directory name,
+		// so it cannot be found from here.
+		return fmt.Errorf("write-directory is empty in the config file, so pvtr run wrote to a directory named for the time of the run under %s: pass that directory", sdkEmptyWriteDirectoryName())
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("no results directory %s: %s", dir, resultsHint)
+		return fmt.Errorf("no results directory %s: %s", printableText(dir), resultsHint)
 	case err != nil && target == "":
-		return fmt.Errorf("%w: %s", err, resultsHint)
+		return fmt.Errorf("%s: %s", printableText(err.Error()), resultsHint)
 	case err != nil:
-		return err
+		return errors.New(printableText(err.Error()))
 	}
-	return fmt.Errorf("no results in %s: %s", dir, resultsHint)
+	return fmt.Errorf("no results in %s: %s", printableText(dir), resultsHint)
 }
 
 // formatCounts renders non-zero counts worst first, e.g. "2 failed, 10 passed".
@@ -168,25 +190,25 @@ func writeResultsReport(w io.Writer, report results.Report, show []string) {
 		if i > 0 {
 			_, _ = fmt.Fprintln(w)
 		}
-		header := fmt.Sprintf("%s: %s", t.Target, t.Result)
+		header := fmt.Sprintf("%s: %s", printableText(t.Target), t.Result)
 		if t.Plugin != "" {
-			plugin := t.Plugin
+			plugin := printableText(t.Plugin)
 			if t.PluginVersion != "" {
-				plugin += " " + t.PluginVersion
+				plugin += " " + printableText(t.PluginVersion)
 			}
 			header += " (" + plugin + ")"
 		}
 		_, _ = fmt.Fprintln(w, header)
-		_, _ = fmt.Fprintf(w, "  file: %s\n", t.File)
+		_, _ = fmt.Fprintf(w, "  file: %s\n", printableText(t.File))
 		if t.Note != "" {
-			_, _ = fmt.Fprintf(w, "  note: %s\n", t.Note)
+			_, _ = fmt.Fprintf(w, "  note: %s\n", printableText(t.Note))
 			continue
 		}
 
 		for _, s := range t.Suites {
-			name := s.Name
+			name := printableText(s.Name)
 			if s.Catalog != "" {
-				name += " [" + s.Catalog + "]"
+				name += " [" + printableText(s.Catalog) + "]"
 			}
 			_, _ = fmt.Fprintf(w, "  suite %s: %s\n", name, formatCounts(s.Counts))
 			if s.Corrupted {
@@ -196,18 +218,18 @@ func writeResultsReport(w io.Writer, report results.Report, show []string) {
 				if !slices.Contains(show, c.Result) {
 					continue
 				}
-				line := fmt.Sprintf("    %s %s", c.Result, c.ID)
+				line := fmt.Sprintf("    %s %s", c.Result, printableText(c.ID))
 				if c.Name != "" && c.Name != c.ID {
-					line += " - " + c.Name
+					line += " - " + printableText(c.Name)
 				}
 				_, _ = fmt.Fprintln(w, line)
 				if c.Message != "" {
-					_, _ = fmt.Fprintf(w, "      %s\n", c.Message)
+					_, _ = fmt.Fprintf(w, "      %s\n", printableText(c.Message))
 				}
 				for _, a := range c.Assessments {
-					_, _ = fmt.Fprintf(w, "      %s %s: %s\n", a.Result, a.Requirement, a.Message)
+					_, _ = fmt.Fprintf(w, "      %s %s: %s\n", a.Result, printableText(a.Requirement), printableText(a.Message))
 					if a.Recommendation != "" {
-						_, _ = fmt.Fprintf(w, "        recommendation: %s\n", a.Recommendation)
+						_, _ = fmt.Fprintf(w, "        recommendation: %s\n", printableText(a.Recommendation))
 					}
 				}
 			}

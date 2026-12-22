@@ -14,7 +14,7 @@ Summarize the result files pvtr run wrote: the overall result and the count of c
 
 Results are read from the given directory, else from write-directory in the config, else from ./evaluation_results. Each target's results are expected at \<directory\>/\<target\>/\<target\>.yaml or .json (output yaml, json or gemara); SARIF files are listed but not summarized.
 
-The command exits with status 1 when any control failed, so it can gate CI; use --fail-on to change which results count as a failure.
+The exit status is the one pvtr run uses, so a CI gate can tell the outcomes apart: 1 when a control has a result --fail-on counts as a failure; 4 for an invalid --status or --fail-on, a results directory or target that is missing, or a result file that cannot be read; 5 when the results show nothing was evaluated (every control or suite Not Run), which --fail-on none turns off.
 
 ## Examples
 
