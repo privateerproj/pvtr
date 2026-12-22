@@ -148,7 +148,9 @@ but do not stop a run, such as the legacy services key, an unknown loglevel, an
 empty write-directory, or a missing plugin that autoinstall will install. With
 autoinstall on, a missing plugin is still an error when the installer would refuse it before reaching
 grc.store: a coordinate it does not accept (a bare name, or the reserved
-local/ and catalogs/ namespaces), or a plugins.json it cannot read.
+local/ and catalogs/ namespaces), a plugins.json it cannot read, or a plugin
+already in plugins.json that require-signed-plugins refuses, since autoinstall
+never replaces an installed plugin.
 
 The config is read the same way as for pvtr run: --config, else ./config.yml,
 else ~/.privateer/config.yml, with PVTR_* environment variables applied on
@@ -567,6 +569,13 @@ func envVarKey(s string) string {
 func checkPluginInstalled(report *validationReport, scope, plugin, version, target string) {
 	pkg := harness.NewPluginPkg(plugin, version, target)
 	if !pkg.Installed && config.AutoInstall() {
+		// A plugin listed in plugins.json that signing refused is not
+		// missing: the preflight only installs plugins absent from the
+		// manifest, so autoinstall will never replace it.
+		if errors.Is(pkg.Error, command.ErrPluginVerification) {
+			report.add(severityError, scope, "%v%s", pkg.Error, refusedPluginHint(config.GetBinariesPath(), plugin, version, pkg.Error))
+			return
+		}
 		// pvtr run installs missing plugins before it starts, so this only
 		// fails later if the install itself does, except where the preflight
 		// refuses before trying.
@@ -738,6 +747,29 @@ func missingPluginInstallHint(plugin, version, binariesPath string, requireSigne
 		}
 	}
 	return ""
+}
+
+// refusedPluginHint returns the guidance for a plugin that
+// require-signed-plugins refused while autoinstall is on. autoinstall only
+// installs plugins missing from plugins.json, so it never replaces a refused
+// entry: the plugin must be reinstalled, or the policy turned off. A reinstall
+// command is offered only for grc.store coordinates, and not when the SDK
+// error already names one.
+func refusedPluginHint(binariesPath, plugin, version string, refusal error) string {
+	hint := "; autoinstall will not replace an installed plugin"
+	switch {
+	case strings.Contains(refusal.Error(), "pvtr install"):
+		// The SDK error already names the reinstall command.
+	case harness.ValidateCoordinate(plugin) == nil:
+		ref := plugin
+		if version != "" {
+			ref += "@" + version
+		}
+		hint += "; reinstall it with: " + pluginInstallCommand(ref, "", false, harness.HubURL()) + binariesPathOption(binariesPath)
+	default:
+		hint += "; install a signed replacement from grc.store and update plugin: in your config"
+	}
+	return hint + ", or turn off require-signed-plugins"
 }
 
 // binariesPathOption returns the --binaries-path option a suggested pvtr
