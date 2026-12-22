@@ -1369,6 +1369,37 @@ test_completion_skips_root_in_another_home() {
     fi
 }
 
+test_update_path_skips_root_in_another_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    make_completion_archive "$work_dir" no
+    SHELL=/usr/bin/fish
+    local output
+    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; main -p "$1" -y; echo REACHED_END' "$work_dir/install" 2>&1)" \
+        || fail "expected the install to succeed" "$output"
+    assert_contains "$output" "PATH setup: skipped, because root would own files created in"
+    assert_contains "$output" "fish_add_path '$work_dir/install'"
+    assert_contains "$output" "REACHED_END"
+    [[ ! -e "$work_dir/home/.config" ]] || fail "update_path created directory in another user's home"
+}
+
+test_update_path_skips_prompt_for_root_in_another_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SHELL=/bin/zsh
+    local output
+    printf 'y\n' > "$work_dir/reply"
+    SANDBOX_STDIN="$work_dir/reply"
+    output="$(run_in_sandbox "$work_dir" 'root_in_another_home() { return 0; }; is_interactive() { return 0; }; update_path "$1" false; echo REACHED_END' "$work_dir/install" 2>&1)" \
+        || fail "expected update_path to succeed" "$output"
+    assert_contains "$output" "PATH setup: skipped, because root would own files created in"
+    assert_contains "$output" "export PATH='$work_dir/install':\"\$PATH\""
+    assert_contains "$output" "REACHED_END"
+    [[ ! -e "$work_dir/home/.zshrc" ]] || fail "update_path wrote .zshrc in another user's home"
+}
+
 test_completion_write_failure_does_not_fail_the_install() {
     local work_dir; setup
     trap 'rm -rf "$work_dir"' RETURN
@@ -1522,6 +1553,8 @@ test_completion_failure_does_not_fail_the_install
 test_completion_skips_unsupported_shell
 test_completion_skips_without_home
 test_completion_skips_root_in_another_home
+test_update_path_skips_root_in_another_home
+test_update_path_skips_prompt_for_root_in_another_home
 test_completion_write_failure_does_not_fail_the_install
 test_completion_flag_reaches_main
 test_no_completion_without_the_flag
