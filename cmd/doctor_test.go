@@ -605,7 +605,9 @@ func TestDoctorCheckHub_NeverPrintsCredentials(t *testing.T) {
 	}{
 		{"password", "https://ci-user:s3cret@hub.example", "s3cret", "cannot reach https://hub.example: "},
 		{"user name token", "https://ghp_tokenvalue@hub.example", "ghp_tokenvalue", "cannot reach https://hub.example: "},
-		{"query token", "https://hub.example/api?token=s3cret", "s3cret", "cannot reach https://hub.example: "},
+		{"query token", "https://hub.example/api?token=s3cret", "s3cret", "the hub URL must not have a query or fragment"},
+		{"fragment token", "https://hub.example/api#s3cret", "s3cret", "the hub URL must not have a query or fragment"},
+		{"trailing question mark", "https://hub.example?", "unused", "the hub URL must not have a query or fragment"},
 		{"path", "https://hub.example/t/s3cret", "s3cret", "cannot reach https://hub.example: "},
 		{"unparseable with password", "http://ci-user:s3cret@bad host", "s3cret", "the hub URL is not a valid http or https URL"},
 		{"control character", "https://ci-user:s3cret@hub.example\x7f", "s3cret", "the hub URL is not a valid http or https URL"},
@@ -622,6 +624,22 @@ func TestDoctorCheckHub_NeverPrintsCredentials(t *testing.T) {
 			}
 			if !strings.HasPrefix(check.Detail, tc.wantDetail) {
 				t.Errorf("detail = %q, want prefix %q", check.Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
+func TestDoctorCheckHubOffline_RejectsQueryAndFragment(t *testing.T) {
+	for _, hubURL := range []string{
+		"https://hub.example/api?token=s3cret",
+		"https://hub.example?",
+		"https://hub.example/api#s3cret",
+	} {
+		t.Run(hubURL, func(t *testing.T) {
+			check := doctorCheckHubOffline(context.Background(), hubURL)
+			expectDoctorCheck(t, check, doctorFail, "the hub URL must not have a query or fragment")
+			if strings.Contains(check.Detail, "s3cret") || strings.Contains(check.Fix, "s3cret") {
+				t.Errorf("secret leaked in offline hub check: detail=%q fix=%q", check.Detail, check.Fix)
 			}
 		})
 	}
