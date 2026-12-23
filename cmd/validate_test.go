@@ -1905,6 +1905,27 @@ func TestValidateConfig_HubURL(t *testing.T) {
 		})
 	}
 
+	t.Run("query or fragment rejected without leaking value", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			hubURL string
+			secret string
+		}{
+			{"query", "https://hub.example?token=s3cret", "s3cret"},
+			{"trailing query", "https://hub.example?", ""},
+			{"fragment", "https://hub.example#fragsecret", "fragsecret"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				loadConfig(t, fmt.Sprintf("hub-url: %q\n", tc.hubURL)+target, plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "hub-url", "the hub URL must not have a query or fragment")
+				if tc.secret != "" && strings.Contains(messages(report), tc.secret) {
+					t.Errorf("hub-url finding leaked secret %q:\n%s", tc.secret, messages(report))
+				}
+			})
+		}
+	})
+
 	t.Run("placeholder", func(t *testing.T) {
 		loadConfig(t, "hub-url: <hub-url>\n"+target, plugins)
 		report := validateConfig("")

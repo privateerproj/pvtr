@@ -680,7 +680,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	defer cancel()
 	req, shown, ok := hubPluginsRequest(ctx, hubURL)
 	if !ok {
-		return doctorInvalidHubCheck()
+		return doctorInvalidHubCheck(hubURL)
 	}
 	resp, err := doctorHTTPClient.Do(req)
 	if err != nil {
@@ -740,28 +740,45 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 // skipping the hub reachability probe only when the URL is syntactically valid.
 func doctorCheckHubOffline(ctx context.Context, hubURL string) doctorCheck {
 	if _, _, ok := hubPluginsRequest(ctx, hubURL); !ok {
-		return doctorInvalidHubCheck()
+		return doctorInvalidHubCheck(hubURL)
 	}
 	return doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"}
 }
 
-func doctorInvalidHubCheck() doctorCheck {
+func doctorInvalidHubCheck(hubURL string) doctorCheck {
 	// The URL is not echoed: it can carry a password or token, and
 	// whatever fails to parse cannot be reliably redacted.
+	detail := "the hub URL is not a valid http or https URL"
+	if hubURLHasQueryOrFragment(hubURL) {
+		detail = "the hub URL must not have a query or fragment"
+	}
 	return doctorCheck{
 		Name:   "hub",
 		Status: doctorFail,
-		Detail: "the hub URL is not a valid http or https URL",
+		Detail: detail,
 		Fix:    "check --hub-url, hub-url in your config file, or PVTR_HUB_URL",
 	}
 }
 
+// hubURLHasQueryOrFragment reports whether hubURL parses as an http/https URL
+// with a host and also carries a query string, trailing '?', or fragment.
+// privateer-sdk's oci.CheckHubURL rejects these because it appends request
+// paths to the hub base URL.
+func hubURLHasQueryOrFragment(hubURL string) bool {
+	u, err := url.Parse(hubURL)
+	return err == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") &&
+		u.Hostname() != "" &&
+		(u.RawQuery != "" || u.ForceQuery || u.Fragment != "")
+}
+
 // hubPluginsRequest validates hubURL as an http or https URL with a host and
-// builds the /v1/plugins request for it, returning the redacted scheme://host
-// display form. ok is false when hubURL fails parsing or request construction.
+// no query or fragment, and builds the /v1/plugins request for it, returning
+// the redacted scheme://host display form. ok is false when hubURL fails
+// validation or request construction.
 func hubPluginsRequest(ctx context.Context, hubURL string) (*http.Request, string, bool) {
 	shown, ok := displayHubURL(hubURL)
-	if !ok {
+	if !ok || hubURLHasQueryOrFragment(hubURL) {
 		return nil, "", false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
