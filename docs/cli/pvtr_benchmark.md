@@ -12,7 +12,7 @@ pvtr benchmark <plugin-binary> [flags]
 
 Run a plugin once with benchmark instrumentation enabled and print a breakdown of where the time went: payload retrieval (the loader) separately from each individual assessment step, using monotonic sub-millisecond durations.
 
-Takes the path to a compiled plugin binary — the plugin runs as a separate process, so build it first (`make build`, or `go build -o \<name\> .`) and pass the resulting executable. The named --target (or its legacy alias --service) must exist in the config file so the plugin has its vars, catalogs, and applicability.
+Takes the path to a compiled plugin binary — the plugin runs as a separate process, so build it first (`make build`, or `go build -o \<name\> .`) and pass the resulting executable. The named --target (or its legacy alias --service) must exist in the config file so the plugin has its vars, catalogs, and applicability. With --json, the report goes to stdout and plugin console output goes to stderr.
 
 ## Flags
 

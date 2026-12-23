@@ -16,7 +16,7 @@ Show what grc.store publishes for a plugin: its latest version, every release an
 Use it before installing a plugin to see who signs it, or afterwards to check an install against the hub.
 
 .PP
-Exit status: 0 when the hub publishes the plugin, 1 when it does not (the report is still printed), 3 when the hub cannot be reached or answers with an error, or the manifest cannot be read, and 4 for a usage error such as a malformed coordinate or one with a version.
+Exit status: 0 when the hub publishes the plugin, 1 when it does not (the report is still printed), 3 when the hub cannot be reached or answers with an error, or the manifest cannot be read or output cannot be written or flushed, and 4 for a usage error such as a malformed coordinate, one with a version, or an unreadable config.
 
 
 .SH OPTIONS

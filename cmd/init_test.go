@@ -138,7 +138,7 @@ func TestInitPluginRefs_RequestedVersionsComparedAsRunReadsThem(t *testing.T) {
 }
 
 func TestInitPluginRefs_RejectsInvalidRequested(t *testing.T) {
-	for _, bad := range []string{"", "  ", "a/b c", "a/b\nmalicious: true", "a/b@", "@v1"} {
+	for _, bad := range []string{"", "  ", "a/b c", "a/b\nmalicious: true", "a/b@", "@v1", "a/b@1.0.0@bad", "a/b@@v1", "a/b@1.0/x", "a/b@1.0:x"} {
 		if _, _, err := initPluginRefs([]string{bad}, t.TempDir()); err == nil {
 			t.Errorf("expected an error for --plugin %q", bad)
 		}
@@ -543,8 +543,8 @@ func TestInitCmd_DefaultPathUsesExample(t *testing.T) {
 		"Wrote config.yml with 1 target: github-repo",
 		"pvtr install " + initExamplePlugin,
 		"Replace the policy placeholders",
-		"Check it: pvtr config validate\n",
-		"Run: pvtr run\n",
+		"Check it: pvtr config validate -c config.yml\n",
+		"Run: pvtr run -c config.yml\n",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("expected output to contain %q, got:\n%s", want, stdout)
@@ -578,6 +578,42 @@ func TestInitCmd_RequestedMissingPluginIncludesInstallStep(t *testing.T) {
 	}
 	if strings.Contains(stdout, "pvtr install --binaries-path "+shellQuote(pluginsDir)+" acme/ready@v1.0.0") {
 		t.Errorf("already installed plugin was suggested for installation:\n%s", stdout)
+	}
+}
+
+// Config values can carry terminal escapes; init must strip them before
+// printing, as validate, doctor and env do.
+func TestInitCmd_SanitizesControlCharacters(t *testing.T) {
+	pluginsDir := "plug\x1b[31mRED\x1b[0m"
+	path := filepath.Join(t.TempDir(), "config.yml")
+
+	stdout, _, err := runInit(t, pluginsDir, path, "--plugin", "acme/x")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	if strings.ContainsRune(stdout, 0x1b) {
+		t.Errorf("init printed a raw escape byte:\n%q", stdout)
+	}
+	if !strings.Contains(stdout, "plug[31mRED[0m") {
+		t.Errorf("expected the sanitized binaries path in the notes, got:\n%s", stdout)
+	}
+}
+
+func TestInitCmd_InstallHintKeepsCustomHub(t *testing.T) {
+	viper.Set("hub-url", "https://mirror.example.invalid")
+	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.yml")
+
+	stdout, _, err := runInit(t, pluginsDir, path, "-p", "acme/new@v2.0.0")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	want := "Install the requested plugin: pvtr install --binaries-path " + shellQuote(pluginsDir) + " --hub-url https://mirror.example.invalid acme/new@v2.0.0"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("install step must keep the selected hub, want %q in:\n%s", want, stdout)
 	}
 }
 
@@ -669,19 +705,30 @@ func TestPluginInstallCommand(t *testing.T) {
 		ref          string
 		binariesPath string
 		quoteRef     bool
+		hubURL       string
 		want         string
 	}{
-		{"validate unpinned", "acme/a", "", false, "pvtr install acme/a"},
-		{"validate pinned", "acme/a@v1.2.0", "", false, "pvtr install acme/a@v1.2.0"},
-		{"init default path", "acme/a", "", true, "pvtr install acme/a"},
-		{"init custom path", "acme/a@v1.2.0", "/tmp/plugins", true, "pvtr install --binaries-path /tmp/plugins acme/a@v1.2.0"},
-		{"init path with spaces", "acme/a", "/tmp/my plugins", true, "pvtr install --binaries-path '/tmp/my plugins' acme/a"},
-		{"init quoted reference", "acme/a@it's", "", true, `pvtr install 'acme/a@it'\''s'`},
+		{"validate unpinned", "acme/a", "", false, "", "pvtr install acme/a"},
+		{"validate pinned", "acme/a@v1.2.0", "", false, "", "pvtr install acme/a@v1.2.0"},
+		{"init default path", "acme/a", "", true, "", "pvtr install acme/a"},
+		{"init custom path", "acme/a@v1.2.0", "/tmp/plugins", true, "", "pvtr install --binaries-path /tmp/plugins acme/a@v1.2.0"},
+		{"init path with spaces", "acme/a", "/tmp/my plugins", true, "", "pvtr install --binaries-path '/tmp/my plugins' acme/a"},
+		{"init quoted reference", "acme/a@it's", "", true, "", `pvtr install 'acme/a@it'\''s'`},
+		{"default hub is left out", "acme/a", "", false, harness.DefaultHubURL, "pvtr install acme/a"},
+		{"custom hub is passed on", "acme/a", "", false, "https://mirror.example.invalid", "pvtr install --hub-url https://mirror.example.invalid acme/a"},
+		{"hub with credentials is not printed", "acme/a", "", false, "https://user:token@mirror.example.invalid", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a token query is not printed", "acme/a", "", false, "https://mirror.example.invalid?token=s3cret", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a control character is not printed", "acme/a", "", false, "https://mirror.example.invalid\x1b[31m", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a bell control character is not printed", "acme/a", "", false, "https://mirror.example.invalid\x07", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a non-http scheme is not printed", "acme/a", "", false, "ftp://mirror.example.invalid", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with an empty host is not printed", "acme/a", "", false, "https://", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a trailing question mark is not printed", "acme/a", "", false, "https://mirror.example.invalid?", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"custom hub with a path and a space", "acme/a", "/tmp/plugins", true, "https://mirror.example.invalid/a b", "pvtr install --binaries-path /tmp/plugins --hub-url 'https://mirror.example.invalid/a b' acme/a"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := pluginInstallCommand(tt.ref, tt.binariesPath, tt.quoteRef); got != tt.want {
-				t.Errorf("pluginInstallCommand(%q, %q, %t) = %q, want %q", tt.ref, tt.binariesPath, tt.quoteRef, got, tt.want)
+			if got := pluginInstallCommand(tt.ref, tt.binariesPath, tt.quoteRef, tt.hubURL); got != tt.want {
+				t.Errorf("pluginInstallCommand(%q, %q, %t, %q) = %q, want %q", tt.ref, tt.binariesPath, tt.quoteRef, tt.hubURL, got, tt.want)
 			}
 		})
 	}
@@ -978,5 +1025,186 @@ func TestInitCmd_ConfigBinariesPathPreserved(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("expected %q, got:\n%s", want, stdout)
 		}
+	}
+}
+
+func TestInitCmd_NextStepsExplicitConfigSelection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	tests := []struct {
+		name      string
+		pvtrCfg   string
+		competing string
+		argPath   string
+		wantFlag  string
+	}{
+		{
+			name:     "default config.yml without env or sibling",
+			argPath:  "",
+			wantFlag: "-c config.yml",
+		},
+		{
+			name:     "default config.yml with PVTR_CONFIG set",
+			pvtrCfg:  "old.yml",
+			argPath:  "",
+			wantFlag: "-c config.yml",
+		},
+		{
+			name:      "default config.yml with competing config.json",
+			competing: "config.json",
+			argPath:   "",
+			wantFlag:  "-c config.yml",
+		},
+		{
+			name:     "custom output filename",
+			argPath:  "custom.yml",
+			wantFlag: "-c custom.yml",
+		},
+		{
+			name:     "nested output directory",
+			argPath:  filepath.Join("configs", "assessment.yml"),
+			wantFlag: "-c " + shellQuote(filepath.Join("configs", "assessment.yml")),
+		},
+		{
+			name:     "filename with spaces",
+			argPath:  filepath.Join("configs", "my assessment.yml"),
+			wantFlag: "-c " + shellQuote(filepath.Join("configs", "my assessment.yml")),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			work := t.TempDir()
+			t.Chdir(work)
+
+			if tt.competing != "" {
+				if err := os.WriteFile(tt.competing, []byte(`{"targets":{"competing":{"plugin":"a/competing"}}}`), 0o600); err != nil {
+					t.Fatalf("writing competing config: %v", err)
+				}
+			}
+			if tt.pvtrCfg != "" {
+				oldPath := filepath.Join(work, tt.pvtrCfg)
+				if err := os.WriteFile(oldPath, []byte("targets:\n  old:\n    plugin: a/old\n"), 0o600); err != nil {
+					t.Fatalf("writing PVTR_CONFIG target: %v", err)
+				}
+				t.Setenv("PVTR_CONFIG", oldPath)
+			} else {
+				t.Setenv("PVTR_CONFIG", "")
+			}
+
+			var args []string
+			if tt.argPath != "" {
+				if dir := filepath.Dir(tt.argPath); dir != "." {
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatalf("creating output dir: %v", err)
+					}
+				}
+				args = append(args, tt.argPath)
+			}
+			args = append(args, "-p", "a/intended", "--catalog", "osps-baseline", "--applicability", "default")
+
+			stdout, _, err := runInit(t, "", args...)
+			if err != nil {
+				t.Fatalf("init failed: %v", err)
+			}
+
+			for _, want := range []string{
+				"Check it: pvtr config validate " + tt.wantFlag + "\n",
+				"Run: pvtr run " + tt.wantFlag + "\n",
+			} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("expected %q, got:\n%s", want, stdout)
+				}
+			}
+		})
+	}
+}
+
+func TestInitCmd_NextStepsWindowsPathPreserved(t *testing.T) {
+	var buf bytes.Buffer
+	winPath := `D:\Privateer Projects\config.yml`
+	printInitNextSteps(&buf, winPath, false, "", nil)
+	got := buf.String()
+
+	wantFlag := `-c 'D:\Privateer Projects\config.yml'`
+	for _, want := range []string{
+		"Check it: pvtr config validate " + wantFlag + "\n",
+		"Run: pvtr run " + wantFlag + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q, got:\n%s", want, got)
+		}
+	}
+}
+
+func TestInitCmd_NextStepsSelectsGeneratedConfigOverPVTRConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	work := t.TempDir()
+	t.Chdir(work)
+
+	pluginsDir := t.TempDir()
+	oldPath := filepath.Join(work, "old.yml")
+	if err := os.WriteFile(oldPath, []byte("targets:\n  wrong:\n    plugin: a/wrong\n"), 0o600); err != nil {
+		t.Fatalf("writing old.yml: %v", err)
+	}
+	t.Setenv("PVTR_CONFIG", oldPath)
+
+	stdout, _, err := runInit(t, pluginsDir, "--plugin", "openssf/github-repo", "--catalog", "osps-baseline", "--applicability", "default")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	wantValidate := "Check it: pvtr config validate --binaries-path " + shellQuote(pluginsDir) + " -c config.yml"
+	if !strings.Contains(stdout, wantValidate) {
+		t.Fatalf("expected %q, got:\n%s", wantValidate, stdout)
+	}
+	wantRun := "Run: pvtr run --binaries-path " + shellQuote(pluginsDir) + " -c config.yml"
+	if !strings.Contains(stdout, wantRun) {
+		t.Fatalf("expected %q, got:\n%s", wantRun, stdout)
+	}
+}
+
+func TestInitCmd_StdoutNextStepsRequireSavedPath(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+
+	if err := os.WriteFile("config.json", []byte(`{"targets":{"competing":{"plugin":"a/competing"}}}`), 0o600); err != nil {
+		t.Fatalf("writing competing config.json: %v", err)
+	}
+
+	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatalf("creating plugins dir: %v", err)
+	}
+
+	stdout, stderr, err := runInit(t, "", initStdoutPath, "--binaries-path", pluginsDir, "-p", "a/x", "--catalog", "osps-baseline", "--applicability", "default")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	if cfg := parseGenerated(t, []byte(stdout)); cfg.Targets["x"].Plugin != "a/x" {
+		t.Errorf("unexpected YAML on stdout:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "Next steps") || strings.Contains(stdout, "<saved-config-path>") {
+		t.Errorf("guidance leaked onto stdout:\n%s", stdout)
+	}
+
+	quotedBinaries := shellQuote(pluginsDir)
+	for _, want := range []string{
+		"Replace <saved-config-path> with the file where you saved the generated config.",
+		"Check it: pvtr config validate --binaries-path " + quotedBinaries + " -c <saved-config-path>\n",
+		"Run: pvtr run --binaries-path " + quotedBinaries + " -c <saved-config-path>\n",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("expected %q on stderr, got:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "config.yml") || strings.Contains(stderr, " -c -") {
+		t.Errorf("stdout guidance must not hardcode config.yml or -: %s", stderr)
 	}
 }

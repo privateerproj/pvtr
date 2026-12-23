@@ -544,6 +544,13 @@ update_path() {
         return
     fi
 
+    if root_in_another_home; then
+        echo "PATH setup: skipped, because root would own files created in $HOME."
+        echo "As yourself, add $install_dir to PATH in $config_file:"
+        echo "  $path_line"
+        return
+    fi
+
     consent="$assume_yes"
     if [[ "$consent" != true ]] && is_interactive; then
         reply=""
