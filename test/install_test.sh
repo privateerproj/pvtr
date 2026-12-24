@@ -678,6 +678,39 @@ test_rejects_empty_version() {
     [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download when release_base_url fails"
 }
 
+test_rejects_invalid_version() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local bad output
+    for bad in \
+        "v0.25.0/../../evil" \
+        "v0.25.0?foo=bar" \
+        "v0.25.0#frag" \
+        "v0.25.0 extra" \
+        "v0.20.0.1" \
+        "../v0.25.0"; do
+        output="$(run_in_sandbox "$work_dir" 'release_base_url "$1"' "$bad" 2>&1)" \
+            && fail "expected release_base_url to reject invalid version: $bad"
+        assert_contains "$output" "Invalid version format"
+
+        output="$(run_in_sandbox "$work_dir" 'check_attestation_version "$1"' "$bad" 2>&1)" \
+            && fail "expected check_attestation_version to reject invalid version: $bad"
+        assert_contains "$output" "Invalid version format"
+
+        output="$(run_in_sandbox "$work_dir" 'main -p "$1" -v "$2"' "$work_dir/install" "$bad" 2>&1)" \
+            && fail "expected main to reject invalid version: $bad"
+        assert_contains "$output" "Invalid version format"
+        [[ ! -e "$MOCK_URL_LOG" ]] || fail "must not download for invalid version: $bad"
+        [[ ! -e "$MOCK_GH_LOG" ]] || fail "must not call gh for invalid version: $bad"
+    done
+
+    assert_equals "$(run_in_sandbox "$work_dir" 'release_base_url v0.25.0-rc.1')" \
+        "https://github.com/privateerproj/pvtr/releases/download/v0.25.0-rc.1"
+    assert_equals "$(run_in_sandbox "$work_dir" 'release_base_url 0.25.0-alpha.2')" \
+        "https://github.com/privateerproj/pvtr/releases/download/v0.25.0-alpha.2"
+}
+
 # --- install directory -------------------------------------------------------
 
 test_fails_before_downloading_when_dir_not_writable() {
@@ -1542,6 +1575,7 @@ test_explicit_install_dir_works_without_home
 test_missing_home_without_p_fails_clearly
 test_rejects_unexpected_arguments
 test_rejects_unknown_flag
+test_rejects_invalid_version
 test_bash_completion_comes_from_the_archive
 test_bash_completion_honours_xdg_data_home
 test_fish_completion_goes_where_fish_loads_it
