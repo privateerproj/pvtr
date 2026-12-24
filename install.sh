@@ -96,10 +96,24 @@ detect_platform() {
     PLATFORM="Linux_${arch}"
 }
 
-release_base_url() {
+validate_version() {
     local version="$1"
 
     [[ -n "$version" ]] || fail "Version must not be empty."
+
+    if [[ "$version" == "latest" ]]; then
+        return 0
+    fi
+
+    if [[ ! "$version" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+        fail "Invalid version format (expected 'latest' or vX.Y.Z): $version"
+    fi
+}
+
+release_base_url() {
+    local version="$1"
+
+    validate_version "$version"
 
     if [[ "$version" == "latest" ]]; then
         printf '%s\n' "https://github.com/${REPO}/releases/latest/download"
@@ -142,6 +156,7 @@ ensure_prerequisites() {
 }
 
 check_attestation_version() {
+    validate_version "$1"
     local version="${1#v}"
     local major minor patch
 
@@ -155,6 +170,7 @@ check_attestation_version() {
 
 resolve_release_tag() {
     local version="$1"
+    validate_version "$version"
     if [[ "$version" == "latest" ]]; then
         gh api "repos/${REPO}/releases/latest" --jq '.tag_name' \
             || fail "Failed to resolve latest release tag for ${REPO}."
@@ -165,6 +181,7 @@ resolve_release_tag() {
 
 resolve_tag_commit() {
     local tag="$1"
+    validate_version "$tag"
     gh api "repos/${REPO}/commits/${tag}" --jq '.sha' \
         || fail "Failed to resolve commit SHA for tag ${tag}."
 }
@@ -596,6 +613,7 @@ main() {
         fail "HOME is not set; pass the install directory with -p, or set HOME."
     fi
 
+    validate_version "$version"
     install_dir="$(abspath "$install_dir")"
     ensure_prerequisites "$verify_attestation"
     detect_platform
