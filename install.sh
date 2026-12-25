@@ -174,6 +174,15 @@ resolve_tag_commit() {
 ensure_writable_dir() {
     local dir="$1" ancestor="$1"
 
+    # Root writing into another user's home leaves a directory that user cannot
+    # update or remove without sudo again, so refuse it before the download, the
+    # way tab completion and the PATH line already do. inside_home runs first:
+    # it is the check that tolerates HOME being unset, and root_in_another_home
+    # would expand a bare $HOME under set -u and abort a -p install.
+    if inside_home "$dir" && root_in_another_home; then
+        fail "Refusing to install into $dir: root would own it in $HOME. Re-run without sudo, or pass -p to install into a directory root should own."
+    fi
+
     if [[ -d "$dir" ]]; then
         [[ -w "$dir" ]] || fail "$dir is not writable. Re-run with sudo, or choose another directory with -p."
         return
@@ -315,6 +324,16 @@ completion_paths() {
 # replace them.
 root_in_another_home() {
     [[ "$(id -u)" == 0 && ! -O "$HOME" ]]
+}
+
+# True when a path is HOME itself or inside it, the part of the filesystem root
+# should not write into on another user's behalf. HOME is normalized first, so a
+# trailing slash cannot turn the pattern into one that matches nothing.
+inside_home() {
+    [[ -n "${HOME:-}" ]] || return 1
+    local home
+    home="$(abspath "$HOME")"
+    [[ "$1" == "$home" || "$1" == "$home"/* ]]
 }
 
 # Removes the half-written script, which for zsh would otherwise sit on fpath.
