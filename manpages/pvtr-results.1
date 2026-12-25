@@ -1,0 +1,86 @@
+.nh
+.TH "PVTR-RESULTS" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-results - Summarize the results of the last run.
+
+
+.SH SYNOPSIS
+\fBpvtr results [directory] [flags]\fP
+
+
+.SH DESCRIPTION
+Summarize the result files pvtr run wrote: the overall result and the count of
+controls by result for each target, then the details of each failed control.
+
+.PP
+Results are read from the given directory, else from write-directory in the
+config, else from ./evaluation_results. Each target's results are expected at
+<directory>/<target>/<target>\&.yaml or .json (output yaml, json or gemara);
+SARIF files are listed but not summarized.
+
+.PP
+The exit status is the one pvtr run uses, so a CI gate can tell the outcomes
+apart: 1 when a control has a result --fail-on counts as a failure; 4 for an
+invalid --status or --fail-on, a results directory or target that is missing,
+or a result file that cannot be read; 5 when the results show nothing was
+evaluated (every control or suite Not Run), which --fail-on none turns off.
+
+
+.SH OPTIONS
+\fB--fail-on\fP="failed"
+	Exit with status 1 when a control has this result or worse: failed, needs-review, or none
+
+.PP
+\fB--json\fP[=false]
+	Print the full summary as JSON
+
+.PP
+\fB--status\fP="failed"
+	Which controls to list in detail: failed, needs-review, not-run, passed, not-applicable, or all
+
+.PP
+\fB--target\fP=""
+	Only summarize this target
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH EXAMPLE
+.EX
+  pvtr results
+  pvtr results --status all
+  pvtr results --target my-repo --fail-on needs-review
+  pvtr results ci-results --json
+.EE
+
+
+.SH SEE ALSO
+\fBpvtr(1)\fP

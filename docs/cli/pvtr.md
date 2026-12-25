@@ -40,6 +40,7 @@ Get started:
 - [pvtr logout](pvtr_logout.md): Forget stored grc.store credentials.
 - [pvtr outdated](pvtr_outdated.md): Show installed plugins that have a newer version on grc.store.
 - [pvtr publish](pvtr_publish.md): Assemble, push, and sync a plugin's OCI index to grc.store.
+- [pvtr results](pvtr_results.md): Summarize the results of the last run.
 - [pvtr run](pvtr_run.md): Run plugins that have been specified in the config.
 - [pvtr search](pvtr_search.md): Find plugins published on grc.store by name.
 - [pvtr uninstall](pvtr_uninstall.md): Remove an installed plugin.

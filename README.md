@@ -183,6 +183,8 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
+To summarize them, run `pvtr results`. It prints each target's result and control counts, then the failed controls with their messages and recommendations. Add `--status all` to list every control, or `--json` for scripts. It exits with status 1 when a control failed, so it can gate CI; `--fail-on needs-review` makes it stricter and `--fail-on none` turns that off.
+
 Every command and flag is described in the [command reference](docs/cli/README.md).
 
 ### Exit Codes
@@ -197,6 +199,8 @@ Every command and flag is described in the [command reference](docs/cli/README.m
 | `3` | InternalError | A plugin or pvtr failed to run, for example a plugin reported `missing required variables`. |
 | `4` | BadUsage | The run was set up incorrectly, for example the target you named isn't in the config, a plugin the config asks for isn't installed, or `concurrency` is invalid. A config file that is missing, can't be read or can't be parsed, an unknown flag and an extra argument also exit `4`. |
 | `5` | NoTests | Nothing ran: the config is readable but defines no targets with a plugin. |
+
+`pvtr results` uses the same codes: `1` when a control has a result that `--fail-on` counts as a failure, `4` for an invalid `--status` or `--fail-on`, a results directory or target that is missing, or a result file that cannot be read, and `5` when the results show nothing was evaluated (`--fail-on none` turns that off).
 
 The codes come from [privateer-sdk](https://github.com/privateerproj/privateer-sdk/blob/main/shared/exitcodes.go). When a run covers several plugins, the most severe outcome wins, in this order: `3`, `4`, `2`, `1`, `5`, `0`.
 

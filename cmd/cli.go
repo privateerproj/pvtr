@@ -97,6 +97,7 @@ Get started:
 	c.addUpdateCmd()
 	c.addInfoCmd()
 	c.addPublishCmd()
+	c.addResultsCmd()
 	c.addLoginCmds()
 	c.addBenchmarkCmd()
 	c.addDoctorCmd()
