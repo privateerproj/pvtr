@@ -104,7 +104,7 @@ by hand; see the plugin's README.`,
 					return err
 				}
 				// The config is already written; informational notes are best-effort.
-				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, plural(len(targets), "target"), targetNames(targets))
+				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", printableText(path), plural(len(targets), "target"), printableText(targetNames(targets)))
 			}
 			binariesPath := config.GetBinariesPath()
 			flag := cmd.InheritedFlags().Lookup("binaries-path")
@@ -445,14 +445,14 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 
 	configFlag := " -c <saved-config-path>"
 	if path != initStdoutPath {
-		configFlag = " -c " + shellQuote(path)
+		configFlag = " -c " + shellQuote(printableText(path))
 		if shadow := shadowingConfig(); filepath.Clean(path) == defaultInitPath && shadow != "" {
 			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", printableText(shadow), defaultInitPath)
 		}
 	}
 	_, _ = fmt.Fprintln(w, "Next steps:")
 	for _, ref := range missing {
-		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: %s\n", pluginInstallCommand(ref, binariesPath, true, harness.HubURL()))
+		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: %s\n", pluginInstallCommand(printableText(ref), binariesPath, true, harness.HubURL()))
 	}
 	if placeholders {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")
