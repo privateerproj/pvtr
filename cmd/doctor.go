@@ -182,7 +182,7 @@ func doctorCheckPvtrBinary() doctorCheck {
 	if err != nil {
 		check.Status = doctorWarn
 		check.Detail = fmt.Sprintf("cannot tell which binary is running: %v", err)
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	check.Detail = self
 	onPath, err := exec.LookPath("pvtr")
@@ -321,8 +321,8 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 	if len(plugins) == 0 {
 		check.Status = doctorWarn
 		check.Detail = "no plugins installed"
-		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>" + binariesPathOption(binDir)
-		return check
+		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>" + binariesPathOption(binDir) + hubURLFlag(harness.HubURL())
+		return sanitizeDoctorCheck(check)
 	}
 	list := fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
 	for _, p := range plugins {
