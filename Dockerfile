@@ -13,8 +13,15 @@ RUN make test binary
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
-WORKDIR /app
+RUN addgroup -g 10001 -S pvtr && \
+  adduser -u 10001 -S pvtr -G pvtr -h /home/pvtr && \
+  mkdir -p /home/pvtr/.privateer/bin && \
+  chown -R pvtr:pvtr /home/pvtr/.privateer
 
-COPY --from=build /app/pvtr /app/pvtr
+WORKDIR /home/pvtr
 
-CMD ["/app/pvtr", "--help"]
+COPY --from=build /app/pvtr /usr/local/bin/pvtr
+
+USER 10001:10001
+
+CMD ["pvtr", "--help"]
