@@ -1955,3 +1955,79 @@ func TestValidateConfig_HubURL(t *testing.T) {
 		}
 	})
 }
+
+func TestVerifyDecodeError(t *testing.T) {
+	cause := errors.New("unexpected EOF")
+	err := &verifyDecodeError{err: cause}
+	if err.Error() != cause.Error() {
+		t.Errorf("Error() = %q, want %q", err.Error(), cause.Error())
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("errors.Is(err, cause) = false, want true")
+	}
+}
+
+func TestCheckBinaryDigestOnDisk_EdgeCases(t *testing.T) {
+	t.Run("skips non-regular file", func(t *testing.T) {
+		var report validationReport
+		dir := t.TempDir()
+		entry := manifestPlugin{Name: "acme/a", Version: "1.0.0", BinaryDigest: "sha256:deadbeef"}
+		checkBinaryDigestOnDisk(&report, "targets.a", "acme/a", dir, entry)
+		expectNoFindings(t, report)
+	})
+
+	t.Run("matching digest produces no finding", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(path, []byte("ok"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		digest, err := digestBinaryFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report validationReport
+		entry := manifestPlugin{Name: "acme/a", Version: "1.0.0", BinaryDigest: digest}
+		checkBinaryDigestOnDisk(&report, "targets.a", "acme/a", path, entry)
+		expectNoFindings(t, report)
+	})
+
+	t.Run("mismatched digest hints local reinstall when coordinate is empty", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(path, []byte("tampered"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var report validationReport
+		entry := manifestPlugin{Name: "local/plugin", Version: "local", BinaryDigest: "sha256:expected"}
+		checkBinaryDigestOnDisk(&report, "targets.a", "local/plugin", path, entry)
+		expectFinding(t, report, severityError, "targets.a", "reinstall it from its original local binary")
+	})
+
+	t.Run("mismatched digest hints coordinate reinstall when coordinate is set", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(path, []byte("tampered"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var report validationReport
+		entry := manifestPlugin{Name: "acme/a", Version: "1.0.0", Coordinate: "acme/a", BinaryDigest: "sha256:expected"}
+		checkBinaryDigestOnDisk(&report, "targets.a", "acme/a", path, entry)
+		expectFinding(t, report, severityError, "targets.a", "reinstall it with `pvtr install acme/a@1.0.0`")
+	})
+
+	t.Run("unreadable regular file reports digest read error", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 000 does not block reads on Windows or as root")
+		}
+		path := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(path, []byte("secret"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		var report validationReport
+		entry := manifestPlugin{Name: "acme/a", Version: "1.0.0", BinaryDigest: "sha256:expected"}
+		checkBinaryDigestOnDisk(&report, "targets.a", "acme/a", path, entry)
+		expectFinding(t, report, severityError, "targets.a", "cannot read the binary for plugin acme/a")
+	})
+}

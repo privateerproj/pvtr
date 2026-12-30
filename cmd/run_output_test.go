@@ -458,3 +458,57 @@ func TestValidateConfig_BrokenSymlinkOutputFile(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckDanglingOutputSymlink_EdgeCases(t *testing.T) {
+	t.Run("symlink loop reports too many levels", func(t *testing.T) {
+		dir := t.TempDir()
+		a := filepath.Join(dir, "a.log")
+		b := filepath.Join(dir, "b.log")
+		if err := os.Symlink(b, a); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := os.Symlink(a, b); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := checkDanglingOutputSymlink(a); err == nil || !strings.Contains(err.Error(), "too many levels of symbolic links") {
+			t.Errorf("checkDanglingOutputSymlink(loop) = %v, want too many levels error", err)
+		}
+	})
+
+	t.Run("dangling symlink with file parent reports not a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		fileParent := filepath.Join(dir, "notadir")
+		writeRunOutputTest(t, fileParent, "content")
+		link := filepath.Join(dir, "a.log")
+		if err := os.Symlink(filepath.Join(fileParent, "child.log"), link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := checkDanglingOutputSymlink(link); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Errorf("checkDanglingOutputSymlink(file parent) = %v, want not a directory error", err)
+		}
+	})
+
+	t.Run("dangling symlink with missing parent reports broken symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		link := filepath.Join(dir, "a.log")
+		if err := os.Symlink(filepath.Join(dir, "no-such-dir", "child.log"), link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := checkDanglingOutputSymlink(link); err == nil || !strings.Contains(err.Error(), "is a broken symlink") {
+			t.Errorf("checkDanglingOutputSymlink(missing parent) = %v, want broken symlink error", err)
+		}
+	})
+
+	t.Run("dangling symlink into writable existing parent succeeds", func(t *testing.T) {
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "target")
+		mkdirRunOutputTest(t, targetDir)
+		link := filepath.Join(dir, "a.log")
+		if err := os.Symlink(filepath.Join(targetDir, "new.log"), link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := checkDanglingOutputSymlink(link); err != nil {
+			t.Errorf("checkDanglingOutputSymlink(writable parent) = %v, want nil", err)
+		}
+	})
+}
