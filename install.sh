@@ -105,8 +105,10 @@ validate_version() {
         return 0
     fi
 
+    # Match .github/scripts/update-formula.sh (allowing an optional leading 'v').
+    # Semver build metadata (+...) is deliberately excluded.
     if [[ ! "$version" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-        fail "Invalid version format (expected 'latest' or vX.Y.Z): $version"
+        fail "Invalid version format (expected 'latest' or [v]X.Y.Z[-prerelease]): $version"
     fi
 }
 
