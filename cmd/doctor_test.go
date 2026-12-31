@@ -608,6 +608,7 @@ func TestDoctorCheckHub_NeverPrintsCredentials(t *testing.T) {
 		{"query token", "https://hub.example/api?token=s3cret", "s3cret", "the hub URL must not have a query or fragment"},
 		{"fragment token", "https://hub.example/api#s3cret", "s3cret", "the hub URL must not have a query or fragment"},
 		{"trailing question mark", "https://hub.example?", "unused", "the hub URL must not have a query or fragment"},
+		{"trailing hash", "https://hub.example/api#", "unused", "the hub URL must not have a query or fragment"},
 		{"path", "https://hub.example/t/s3cret", "s3cret", "cannot reach https://hub.example: "},
 		{"unparseable with password", "http://ci-user:s3cret@bad host", "s3cret", "the hub URL is not a valid http or https URL"},
 		{"control character", "https://ci-user:s3cret@hub.example\x7f", "s3cret", "the hub URL is not a valid http or https URL"},
@@ -634,6 +635,7 @@ func TestDoctorCheckHubOffline_RejectsQueryAndFragment(t *testing.T) {
 		"https://hub.example/api?token=s3cret",
 		"https://hub.example?",
 		"https://hub.example/api#s3cret",
+		"https://hub.example/api#",
 	} {
 		t.Run(hubURL, func(t *testing.T) {
 			check := doctorCheckHubOffline(context.Background(), hubURL)

@@ -761,15 +761,16 @@ func doctorInvalidHubCheck(hubURL string) doctorCheck {
 }
 
 // hubURLHasQueryOrFragment reports whether hubURL parses as an http/https URL
-// with a host and also carries a query string, trailing '?', or fragment.
-// privateer-sdk's oci.CheckHubURL rejects these because it appends request
+// with a host and also carries a query string, trailing '?', or fragment
+// (including a bare trailing '#', which url.Parse drops). privateer-sdk's
+// oci.CheckHubURL rejects queries and fragments because it appends request
 // paths to the hub base URL.
 func hubURLHasQueryOrFragment(hubURL string) bool {
 	u, err := url.Parse(hubURL)
 	return err == nil &&
 		(u.Scheme == "http" || u.Scheme == "https") &&
 		u.Hostname() != "" &&
-		(u.RawQuery != "" || u.ForceQuery || u.Fragment != "")
+		(u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(hubURL, "#"))
 }
 
 // hubPluginsRequest validates hubURL as an http or https URL with a host and

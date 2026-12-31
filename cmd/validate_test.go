@@ -1914,6 +1914,7 @@ func TestValidateConfig_HubURL(t *testing.T) {
 			{"query", "https://hub.example?token=s3cret", "s3cret"},
 			{"trailing query", "https://hub.example?", ""},
 			{"fragment", "https://hub.example#fragsecret", "fragsecret"},
+			{"trailing fragment", "https://hub.example/api#", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				loadConfig(t, fmt.Sprintf("hub-url: %q\n", tc.hubURL)+target, plugins)
