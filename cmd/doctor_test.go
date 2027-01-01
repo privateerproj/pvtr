@@ -26,6 +26,7 @@ import (
 func doctorEnv(t *testing.T) string {
 	t.Helper()
 	t.Cleanup(viper.Reset)
+	t.Setenv("PVTR_HUB_URL", "")
 	binDir := filepath.Join(t.TempDir(), "bin")
 	viper.Set("binaries-path", binDir)
 	viper.Set("write-directory", filepath.Join(t.TempDir(), "results"))
@@ -281,6 +282,7 @@ func TestDoctorCheckBinariesPath(t *testing.T) {
 }
 
 func TestDoctorCheckPlugins(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
 	t.Run("nothing installed", func(t *testing.T) {
 		binDir := doctorEnv(t)
 		manifest, err := loadManifestPlugins(binDir)
@@ -301,6 +303,26 @@ func TestDoctorCheckPlugins(t *testing.T) {
 		check := doctorCheckPlugins(binDir, nil, nil)
 		if want := "install one with: pvtr install <namespace>/<plugin_id>"; check.Fix != want {
 			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
+	})
+	t.Run("nothing installed keeps the selected hub", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		viper.Set("hub-url", "https://mirror.example.invalid")
+		check := doctorCheckPlugins(binDir, nil, nil)
+		want := "install one with: pvtr install <namespace>/<plugin_id> --binaries-path " + shellQuote(binDir) + " --hub-url https://mirror.example.invalid"
+		if check.Fix != want {
+			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
+	})
+	t.Run("nothing installed redacts hub credentials", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		viper.Set("hub-url", "https://user:secret@mirror.example.invalid")
+		check := doctorCheckPlugins(binDir, nil, nil)
+		if strings.Contains(check.Fix, "secret") {
+			t.Errorf("Fix leaked hub credentials: %q", check.Fix)
+		}
+		if want := " --hub-url <your hub URL>"; !strings.Contains(check.Fix, want) {
+			t.Errorf("Fix = %q, want it to contain %q", check.Fix, want)
 		}
 	})
 	t.Run("does not parse", func(t *testing.T) {
@@ -1010,6 +1032,11 @@ func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
 		binCheck := doctorCheckBinariesPath(viper.GetString("binaries-path"))
 		if strings.ContainsAny(binCheck.Detail, "\x1b\r\n\t") {
 			t.Errorf("binaries-path check keeps control runes: %q", binCheck.Detail)
+		}
+
+		emptyPluginsCheck := doctorCheckPlugins(viper.GetString("binaries-path"), nil, nil)
+		if strings.ContainsAny(emptyPluginsCheck.Fix, "\x1b\r\n\t") {
+			t.Errorf("empty plugins check fix keeps control runes: %q", emptyPluginsCheck.Fix)
 		}
 
 		writeCheck := doctorCheckWriteDirectory()
