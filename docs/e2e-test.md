@@ -170,6 +170,19 @@ network:
   output, marks deleted binaries as missing, and reports a missing explicit
   config as `not found` while `config validate` fails.
 
+## Doctor tests
+
+`test/e2e/doctor_test.go` runs `pvtr doctor` against stub plugins and the
+local fake hub, so it needs no templates checkout or network:
+
+* Reports a healthy setup in both `--json` and text output while keeping
+  `plugins.json` untouched and leaving a missing `write-directory` uncreated.
+* Skips the hub check with `--offline` without sending any hub request.
+* Warns without failing when the hub cannot be reached, and fails when
+  `--hub-url` is not a valid HTTP(S) URL.
+* Fails on a modified or deleted plugin binary, a corrupt `plugins.json`, or a
+  config referencing an uninstalled plugin.
+
 ## Output preflight and install-hint tests
 
 `test/e2e/doctor_output_test.go`, `test/e2e/run_output_test.go`, and
