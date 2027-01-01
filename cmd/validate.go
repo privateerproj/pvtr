@@ -194,7 +194,7 @@ func validationTarget(flag string) string {
 // that apply to every target.
 func validateConfig(target string) validationReport {
 	report := validateConfigSettings(target)
-	checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), report.Targets)
+	checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), localTargetNames(report.Targets))
 	return report
 }
 
@@ -237,6 +237,7 @@ func validateConfigSettings(target string) validationReport {
 		report.Target = match
 	}
 	checkTargetNameCase(&report, key, names)
+	checkLocalTargetNames(&report, key, names)
 
 	// Shared values are reported once when several targets use them.
 	reportedVars := map[string]bool{}
