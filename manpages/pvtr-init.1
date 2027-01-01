@@ -14,8 +14,9 @@ Write a starter config file for pvtr run, with one target per plugin.
 
 .PP
 The config is written to ./config.yml by default. Use a .yml or .yaml filename
-for a custom path, or pass "-" to print the YAML to stdout. An existing file
-is never overwritten unless --force is set.
+for a custom path, or pass "-" to print the YAML to stdout. Missing parent
+directories are created. An existing file is never overwritten unless --force
+is set.
 
 .PP
 Targets come from --plugin when it is given, otherwise from the plugins
