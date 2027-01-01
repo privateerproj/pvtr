@@ -221,6 +221,33 @@ plugins are never executed. It checks that:
   before execution.
 * A tampered unselected target does not block running a healthy `--target`.
 
+## Publish tests
+
+`test/e2e/publish_test.go` runs `pvtr publish` against the compiled binary,
+GoReleaser `dist` fixtures, and the local fake hub, so it needs no templates
+checkout, network, or credentials. It checks that:
+
+* Unknown flags and unexpected positional arguments exit `4` with `Error:` and
+  `Usage:` on stderr and make no hub requests.
+* A malformed active config fails before reading `--dist`, and missing, empty,
+  or incomplete GoReleaser `dist` directories (`metadata.json` without
+  `version`, `artifacts.json` with no `Binary` entries) fail cleanly with
+  `Error:` and no `Usage:` text.
+* A non-plugin binary is rejected by the static go-plugin handshake scan
+  before execution, a `dist` missing the host OS/arch binary fails before
+  running `publish-manifest`, and the SDK fixture plugin in
+  `test/e2e/testdata/output-plugin` (which sets no `orchestrator.Publisher`)
+  fails cleanly at `publish-manifest`.
+* Hub preflight rejects a missing license, an invalid SPDX expression, and an
+  empty `evaluates` list before contacting the hub.
+* `--registry` rejects missing or non-HTTP(S) schemes before contacting the
+  hub, and an unreachable `--registry` override assembles the index and skips
+  hub discovery before failing on push.
+* Against the hub path, an unreachable hub fails at discovery after index
+  assembly, a discovery document missing `registry_url` fails cleanly, and an
+  unauthenticated sandbox fails with `authentication required to publish`
+  after discovery.
+
 ## Hub tests
 
 The hub tests (`test/e2e/hub_*_test.go` and `test/e2e/search_test.go`) run
