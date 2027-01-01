@@ -154,6 +154,22 @@ needs no templates, hub or network. It checks that `uninstall`:
   without `local/`, and an empty version, leaving the directory as it was.
 * Still removes a plugin whose binary is already gone.
 
+## Init, validate, and env tests
+
+`test/e2e/init_validate_env_test.go` runs `pvtr init`, `pvtr config validate`,
+and `pvtr env` against stub plugins, so it needs no templates checkout, hub, or
+network:
+
+* Scaffolds a config from an installed stub plugin, validates it with
+  `config validate`, and confirms `--require-signed-plugins` refuses an
+  unsigned local plugin.
+* Refuses to overwrite an existing config without `--force`, overwrites with
+  `--force`, prints pure YAML to stdout with `init -` while keeping the empty
+  plugins hint on stderr, and rejects non-YAML output extensions.
+* Reports valid config and installed plugin states in `env --json` and text
+  output, marks deleted binaries as missing, and reports a missing explicit
+  config as `not found` while `config validate` fails.
+
 ## Output preflight and install-hint tests
 
 `test/e2e/doctor_output_test.go`, `test/e2e/run_output_test.go`, and
@@ -175,6 +191,22 @@ in `test/e2e/testdata/output-plugin` and need no templates checkout or hub:
   against a non-default directory, or against the default directory while
   `./config.yml` names another one. It then runs the suggested
   `install --local` command and checks that `config validate` passes.
+
+## Plugin verification tests
+
+`test/e2e/run_verify_test.go` compiles the fixture plugin in
+`test/e2e/testdata/output-plugin` and needs no templates checkout or hub. The
+fixture writes a marker file only when its loader starts, proving refused
+plugins are never executed. It checks that:
+
+* An intact local plugin validates and runs (writing the marker file).
+* A tampered binary fails `config validate` and is refused by `run` (exit `4`)
+  before execution.
+* An unsigned local plugin is refused under `PVTR_REQUIRE_SIGNED_PLUGINS=true`
+  before execution.
+* An unreadable binary with a recorded digest (Unix, non-root) is refused
+  before execution.
+* A tampered unselected target does not block running a healthy `--target`.
 
 ## Hub tests
 
@@ -254,5 +286,20 @@ command documents, so these tests check them:
 `outdated` also leaves the plugin directory as it was, and `info` says whether
 the pinned signer matches the one the hub declares.
 
-For everything else above, the tests check that pvtr fails, not which exit code
+`update` (`test/e2e/hub_update_test.go`) also runs against a `plugins.json`
+written by the test and checks `--dry-run` and refusal/failure paths with
+`--json`, leaving the plugin directory unchanged:
+
+* `--dry-run` reports `would-update` (exit `0`) when a newer version is
+  published. Without `--dry-run`, an up-to-date plugin reports `up-to-date`
+  (exit `0`), an unpublished plugin reports `skipped` (exit `0`), and a
+  changed signer identity is refused with `identity-changed` (exit `3`)
+  without attempting an install.
+* `--dry-run --prune` lists an unpinned older version under `pruned`, and keeps
+  it under `kept` (with `configPins`) when the active config pins that version.
+* Exits `3` with `failed` status when the hub cannot be reached, `4` when the
+  named plugin is not installed, and `4` when the active config is malformed.
+
+For everything else above except `update`, the tests check that pvtr fails,
+not which exit code
 it uses. All of them match the part of each error that names the cause.
