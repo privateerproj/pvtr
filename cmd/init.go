@@ -438,7 +438,7 @@ func writeInitConfig(path string, data []byte, force bool) error {
 			return fmt.Errorf("creating config: %s is a directory", printableText(path))
 		}
 		if err := utils.WriteFileAtomic(path, data, 0o600); err != nil {
-			return fmt.Errorf("writing config: %w", err)
+			return fmt.Errorf("writing config: %s", printableText(err.Error()))
 		}
 		return nil
 	}
@@ -447,14 +447,14 @@ func writeInitConfig(path string, data []byte, force bool) error {
 		return fmt.Errorf("%s already exists; pass --force to overwrite it", printableText(path))
 	}
 	if err != nil {
-		return fmt.Errorf("creating config: %w", err)
+		return fmt.Errorf("creating config: %s", printableText(err.Error()))
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("writing config: %w", err)
+		return fmt.Errorf("writing config: %s", printableText(err.Error()))
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("writing config: %w", err)
+		return fmt.Errorf("writing config: %s", printableText(err.Error()))
 	}
 	return nil
 }

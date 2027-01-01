@@ -752,6 +752,17 @@ func TestInitCmd_SanitizesOutputPathAndPluginRef(t *testing.T) {
 	if !strings.Contains(err.Error(), "cfg[31mRED[0m.yml already exists") {
 		t.Errorf("expected sanitized path in already-exists error, got: %q", err.Error())
 	}
+
+	missingErr := writeInitConfig(filepath.Join(t.TempDir(), "missing", "b\x1b[31mRED.yml"), []byte("a: b\n"), false)
+	if missingErr == nil {
+		t.Fatal("expected writeInitConfig into missing directory to fail")
+	}
+	if strings.ContainsRune(missingErr.Error(), 0x1b) {
+		t.Errorf("creating-config error printed a raw escape byte: %q", missingErr.Error())
+	}
+	if !strings.Contains(missingErr.Error(), "b[31mRED.yml") {
+		t.Errorf("expected sanitized path in creating-config error, got: %q", missingErr.Error())
+	}
 }
 
 func TestInitCmd_InstallHintKeepsCustomHub(t *testing.T) {
