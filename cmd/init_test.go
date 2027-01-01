@@ -741,6 +741,17 @@ func TestInitCmd_SanitizesOutputPathAndPluginRef(t *testing.T) {
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Errorf("expected config file to be written at the raw path %q: %v", path, statErr)
 	}
+
+	_, _, err = runInit(t, pluginsDir, path, "--plugin", "local/my\x1b[32mplugin@local")
+	if err == nil {
+		t.Fatal("expected second init without --force to fail")
+	}
+	if strings.ContainsRune(err.Error(), 0x1b) {
+		t.Errorf("already-exists error printed a raw escape byte: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "cfg[31mRED[0m.yml already exists") {
+		t.Errorf("expected sanitized path in already-exists error, got: %q", err.Error())
+	}
 }
 
 func TestInitCmd_InstallHintKeepsCustomHub(t *testing.T) {
