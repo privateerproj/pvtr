@@ -688,7 +688,7 @@ func digestMismatchReinstallHint(binariesPath string, entry manifestPlugin) stri
 		ref += "@" + v
 	}
 	return fmt.Sprintf("reinstall it with `pvtr install %s%s%s`",
-		ref, printableText(binariesPathOption(binariesPath)), hubURLFlag(harness.HubURL()))
+		shellQuote(ref), printableText(binariesPathOption(binariesPath)), hubURLFlag(harness.HubURL()))
 }
 
 // digestBinaryFile computes the "sha256:<hex>" digest of path, matching
@@ -781,11 +781,10 @@ func pluginInstallCommand(ref, binariesPath string, quoteRef bool, hubURL string
 }
 
 // hubURLFlag returns the --hub-url flag the hints suggest for hubURL, or "" when
-// hubURL is empty or the default. A hub URL can come from a config file or the
-// environment and can carry credentials (user:password@, or a token in the
-// query), so it is only printed when it has neither: otherwise the hint names
-// the flag and leaves the value to the reader's own setting. Doctor's
-// displayHubURL keeps the same secret out of its output.
+// hubURL is empty or the default. The value is printed only when the URL is
+// just a scheme and host (with at most a root path), which is all doctor's
+// displayHubURL shows. Any user info, path, query or fragment makes the hint
+// name the flag and leave the value to the reader's own setting.
 func hubURLFlag(hubURL string) string {
 	if hubURL == "" || hubURL == harness.DefaultHubURL {
 		return ""
@@ -797,6 +796,7 @@ func hubURLFlag(hubURL string) string {
 		(u.Scheme == "http" || u.Scheme == "https") &&
 		u.Hostname() != "" &&
 		u.User == nil &&
+		(u.EscapedPath() == "" || u.EscapedPath() == "/") &&
 		u.RawQuery == "" &&
 		!u.ForceQuery &&
 		u.Fragment == "" {
@@ -851,6 +851,9 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 	if entry.Version != "" {
 		ref += "@" + entry.Version
 	}
+	// The reference comes from plugins.json; quote it so the command can be
+	// pasted as is.
+	ref = shellQuote(ref)
 	if entry.Name != entry.Coordinate {
 		return fmt.Sprintf("reinstall it with: pvtr install %s%s%s, and update plugin: in your config to %s", ref, option, hub, entry.Coordinate)
 	}

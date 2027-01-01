@@ -1009,6 +1009,69 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 		}
 	})
 
+	t.Run("reinstall hints never print a hub path", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Set("hub-url", "https://mirror.example.invalid/team-a")
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/a", Version: "1.0.0", BinaryPath: "a", Coordinate: "acme/a"},
+		}, "a")
+
+		for name, hint := range map[string]string{
+			"missingBinaryHint":           missingBinaryHint(dir, "acme/a", "1.0.0", filepath.Join(dir, "a"), false),
+			"digestMismatchReinstallHint": digestMismatchReinstallHint(dir, manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"}),
+			"missingPluginInstallHint":    missingPluginInstallHint("acme/a", "1.0.0", dir, false),
+		} {
+			if strings.Contains(hint, "team-a") {
+				t.Errorf("%s() printed the hub path: %q", name, hint)
+			}
+			if want := "--hub-url <your hub URL>"; !strings.Contains(hint, want) {
+				t.Errorf("%s() = %q, want it to contain %q", name, hint, want)
+			}
+		}
+	})
+
+	t.Run("reinstall hints keep a hub with a root or empty path", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		for _, hub := range []string{"https://mirror.example.invalid", "https://mirror.example.invalid/"} {
+			viper.Set("hub-url", hub)
+			dir := pluginsDirFrom(t, []manifestPlugin{
+				{Name: "acme/a", Version: "1.0.0", BinaryPath: "a", Coordinate: "acme/a"},
+			}, "a")
+			// harness.HubURL trims a trailing slash, so both print the same.
+			want := "--hub-url https://mirror.example.invalid"
+			if hint := missingBinaryHint(dir, "acme/a", "1.0.0", filepath.Join(dir, "a"), false); !strings.Contains(hint, want) {
+				t.Errorf("missingBinaryHint() = %q, want it to contain %q", hint, want)
+			}
+			if hint := digestMismatchReinstallHint(dir, manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"}); !strings.Contains(hint, want) {
+				t.Errorf("digestMismatchReinstallHint() = %q, want it to contain %q", hint, want)
+			}
+		}
+	})
+
+	t.Run("reinstall hints quote a plugin reference from plugins.json", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		coord := "acme/a;touch $(pwned) `x`"
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: coord, Version: "1.0.0", BinaryPath: "a", Coordinate: coord},
+		}, "a")
+		quoted := "'acme/a;touch $(pwned) `x`@1.0.0'"
+
+		if hint, want := missingBinaryHint(dir, coord, "1.0.0", filepath.Join(dir, "a"), false), "pvtr install "+quoted; !strings.Contains(hint, want) {
+			t.Errorf("missingBinaryHint() = %q, want it to contain %q", hint, want)
+		}
+		if hint, want := digestMismatchReinstallHint(defaultBinariesPath(), manifestPlugin{Coordinate: coord, Version: "1.0.0"}), "reinstall it with `pvtr install "+quoted+"`"; hint != want {
+			t.Errorf("digestMismatchReinstallHint() = %q, want %q", hint, want)
+		}
+		// A single quote in the version must not end the quoting early.
+		if hint, want := digestMismatchReinstallHint(defaultBinariesPath(), manifestPlugin{Coordinate: "acme/a", Version: "1.0.0'; id; '"}), `pvtr install 'acme/a@1.0.0'\''; id; '\'''`; !strings.Contains(hint, want) {
+			t.Errorf("digestMismatchReinstallHint() = %q, want it to contain %q", hint, want)
+		}
+	})
+
 	t.Run("digestMismatchReinstallHint keeps binaries-path, selected hub, and omits trailing @", func(t *testing.T) {
 		t.Cleanup(viper.Reset)
 		viper.Reset()

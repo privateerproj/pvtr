@@ -788,7 +788,12 @@ func TestPluginInstallCommand(t *testing.T) {
 		{"hub with a non-http scheme is not printed", "acme/a", "", false, "ftp://mirror.example.invalid", "pvtr install --hub-url <your hub URL> acme/a"},
 		{"hub with an empty host is not printed", "acme/a", "", false, "https://", "pvtr install --hub-url <your hub URL> acme/a"},
 		{"hub with a trailing question mark is not printed", "acme/a", "", false, "https://mirror.example.invalid?", "pvtr install --hub-url <your hub URL> acme/a"},
-		{"custom hub with a path and a space", "acme/a", "/tmp/plugins", true, "https://mirror.example.invalid/a b", "pvtr install --binaries-path /tmp/plugins --hub-url 'https://mirror.example.invalid/a b' acme/a"},
+		{"hub with a path is not printed", "acme/a", "", false, "https://mirror.example.invalid/team-a", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a nested path is not printed", "acme/a", "", false, "https://mirror.example.invalid/team-a/hub/", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with an escaped slash path is not printed", "acme/a", "", false, "https://mirror.example.invalid/%2F", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"custom hub with a path and a space is not printed", "acme/a", "/tmp/plugins", true, "https://mirror.example.invalid/a b", "pvtr install --binaries-path /tmp/plugins --hub-url <your hub URL> acme/a"},
+		{"hub with a root path is passed on", "acme/a", "", false, "https://mirror.example.invalid/", "pvtr install --hub-url https://mirror.example.invalid/ acme/a"},
+		{"hub with a port is passed on", "acme/a", "", false, "http://127.0.0.1:8080", "pvtr install --hub-url http://127.0.0.1:8080 acme/a"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
