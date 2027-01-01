@@ -1141,3 +1141,26 @@ func TestDoctorCmd_OfflineFailsInvalidHubURL(t *testing.T) {
 		expectDoctorCheck(t, *hubCheck, doctorFail, "the hub URL is not a valid http or https URL")
 	})
 }
+
+// TestDoctorCmd_HintsNeverPrintHubPath checks the pasteable hints in doctor's
+// text and JSON output show a hub URL with a path only as the placeholder,
+// matching the hub check, which shows only the scheme and host.
+func TestDoctorCmd_HintsNeverPrintHubPath(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+	for _, args := range [][]string{{"--offline"}, {"--offline", "--json"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			binDir := doctorEnv(t)
+			plugin := doctorGrcPlugin("acme/a", "1.0.0")
+			doctorInstall(t, binDir, []manifestPlugin{plugin}, plugin.BinaryPath)
+			doctorConfig(t, "hub-url: \"https://mirror.example.invalid/team-a\"\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+
+			out, _ := runDoctorCmd(t, args...)
+			if strings.Contains(out, "team-a") {
+				t.Errorf("doctor printed the hub path:\n%s", out)
+			}
+			if !strings.Contains(out, "your hub URL") {
+				t.Errorf("expected a --hub-url placeholder in:\n%s", out)
+			}
+		})
+	}
+}
