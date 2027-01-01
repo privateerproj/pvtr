@@ -1928,6 +1928,12 @@ func TestValidateConfig_BoolSettings(t *testing.T) {
 		t.Run(key+" yes", func(t *testing.T) {
 			loadConfig(t, key+": yes\n"+target, plugins)
 			report := validateConfig("")
+			if failClosedBoolSettings[key] {
+				// Read as true, so the unsigned plugin also fails verification.
+				expectFinding(t, report, severityError, key, `"yes" is not true or false, so pvtr run reads it as true`)
+				expectFinding(t, report, severityError, "targets.a", "require-signed-plugins is enabled")
+				return
+			}
 			expectFinding(t, report, severityError, key, `"yes" is not true or false, so pvtr run reads it as false`)
 			if len(report.Findings) != 1 {
 				t.Errorf("expected only the %s finding, got:\n%s", key, messages(report))

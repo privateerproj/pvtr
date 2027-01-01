@@ -34,7 +34,7 @@ The digests are read from plugins.json next to the binaries, so this catches acc
 
 .PP
 \fB-c\fP, \fB--config\fP=""
-	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml; a ./config.yml found through fallback cannot set ai_base_url, autoinstall, binaries-path or hub-url, or turn off require-signed-plugins)
 
 .PP
 \fB-h\fP, \fB--help\fP[=false]
