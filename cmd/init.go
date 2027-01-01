@@ -166,8 +166,14 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 				if len(versions) == 0 {
 					return nil, false, fmt.Errorf("invalid --plugin value %q: %w", r, err)
 				}
-				if pinned && !slices.Contains(versions, runVersion(version)) {
-					return nil, false, fmt.Errorf("invalid --plugin value %q: %s is installed at version %s, not %s; drop @%s", r, plugin, strings.Join(versions, ", "), version, version)
+				if pinned {
+					lookup := runVersion(version)
+					if !slices.Contains(versions, lookup) {
+						if slices.Contains(versions, version) {
+							return nil, false, fmt.Errorf("invalid --plugin value %q: %s is installed at version %s, which pvtr run cannot look up by pin (it looks up %s); drop @%s", r, plugin, version, lookup, version)
+						}
+						return nil, false, fmt.Errorf("invalid --plugin value %q: %s is installed at version %s, not %s; drop @%s", r, plugin, strings.Join(versions, ", "), version, version)
+					}
 				}
 			}
 			refs = append(refs, r)
@@ -192,8 +198,9 @@ func initPluginRefs(requested []string, binariesPath string) (refs []string, fro
 	return refs, false, nil
 }
 
-// installedVersions returns the versions the manifest in binariesPath records
-// for a plugin named name. An unreadable manifest counts as not installed.
+// installedVersions returns the sorted, deduplicated versions the manifest in
+// binariesPath records for a plugin named name. An unreadable manifest counts
+// as not installed.
 func installedVersions(binariesPath, name string) []string {
 	installed, err := loadManifestPlugins(binariesPath)
 	if err != nil {
@@ -205,7 +212,8 @@ func installedVersions(binariesPath, name string) []string {
 			versions = append(versions, p.Version)
 		}
 	}
-	return versions
+	sort.Strings(versions)
+	return dedupe(versions)
 }
 
 // missingRequestedPlugins finds requested plugins absent from the manifest.
