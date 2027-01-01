@@ -333,6 +333,10 @@ func checkHubURL(report *validationReport) {
 		return
 	}
 	if _, _, ok := hubPluginsRequest(context.Background(), hubURL); !ok {
+		if hubURLHasQueryOrFragment(hubURL) {
+			report.add(severityError, "hub-url", "the hub URL must not have a query or fragment; check --hub-url, hub-url in your config file, or PVTR_HUB_URL")
+			return
+		}
 		report.add(severityError, "hub-url", "the hub URL is not a valid http or https URL; check --hub-url, hub-url in your config file, or PVTR_HUB_URL")
 	}
 }
