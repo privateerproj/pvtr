@@ -11,6 +11,15 @@ make_mock_commands() {
     local real_tar
     real_tar="$(type -P tar 2>/dev/null || command -v tar 2>/dev/null || echo /usr/bin/tar)"
 
+    cat <<'EOF' > "$mock_bin/id"
+#!/bin/bash
+if [[ "${1:-}" == "-u" && -n "${MOCK_ID_U:-}" ]]; then
+    printf '%s\n' "$MOCK_ID_U"
+    exit 0
+fi
+exec /usr/bin/id "$@"
+EOF
+
     cat <<'EOF' > "$mock_bin/uname"
 #!/bin/bash
 case "$1" in
@@ -109,7 +118,7 @@ fi
 exit "${MOCK_GH_EXIT:-0}"
 EOF
 
-    chmod +x "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum" "$mock_bin/gh"
+    chmod +x "$mock_bin/id" "$mock_bin/uname" "$mock_bin/curl" "$mock_bin/tar" "$mock_bin/sha256sum" "$mock_bin/shasum" "$mock_bin/gh"
 }
 
 fail() {
@@ -146,12 +155,14 @@ run_in_sandbox() {
         export PATH="$mock_bin:$PATH"
         if [[ "${SANDBOX_UNSET_HOME:-0}" == "1" ]]; then
             unset HOME
+        elif [[ -n "${SANDBOX_HOME:-}" ]]; then
+            export HOME="$SANDBOX_HOME"
         else
             export HOME="$work_dir/home"
         fi
         export MOCK_UNAME_S MOCK_UNAME_M MOCK_ARCHIVE_NAME MOCK_CHECKSUMS_CONTENT
         export MOCK_CHECKSUMS_NAME MOCK_ACTUAL_CHECKSUM MOCK_FAIL_CHECKSUM_DOWNLOAD
-        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG MOCK_GH_EXIT MOCK_GH_AUTH_EXIT MOCK_GH_LATEST_TAG MOCK_GH_COMMIT_SHA MOCK_GH_LOG SHELL PVTR_VERSION
+        export MOCK_TAR_FAIL MOCK_USE_REAL_TAR MOCK_ARCHIVE_FILE MOCK_URL_LOG MOCK_GH_EXIT MOCK_GH_AUTH_EXIT MOCK_GH_LATEST_TAG MOCK_GH_COMMIT_SHA MOCK_GH_LOG MOCK_ID_U SHELL PVTR_VERSION
         # The developer's own settings must not decide where completions go.
         export XDG_DATA_HOME="${SANDBOX_XDG_DATA_HOME:-}" XDG_CONFIG_HOME="${SANDBOX_XDG_CONFIG_HOME:-}" ZDOTDIR=""
         bash -c 'source "$1"; snippet="$2"; shift 2; eval "$snippet"' \
@@ -182,6 +193,8 @@ setup() {
     SANDBOX_XDG_DATA_HOME=""
     SANDBOX_XDG_CONFIG_HOME=""
     SANDBOX_UNSET_HOME=0
+    SANDBOX_HOME=""
+    MOCK_ID_U=""
     work_dir="$(mktemp -d)"
     MOCK_URL_LOG="$work_dir/urls.txt"
     MOCK_GH_LOG="$work_dir/gh.txt"
@@ -1474,6 +1487,89 @@ test_source_does_not_install() {
     assert_equals "$output" ""
 }
 
+# A root-owned HOME (such as /tmp) with id -u mocked to 0 makes the real
+# root_in_another_home true without stubbing it, so the guard itself is tested.
+test_install_refuses_root_install_into_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_HOME=/tmp
+    MOCK_ID_U=0
+    local target="/tmp/pvtr-refuse-$$"
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' "$target" 2>&1)" \
+        && fail "expected the install to refuse a root-owned path in HOME" "$output"
+    assert_contains "$output" "Refusing to install into"
+    if [[ -e "$target" ]]; then
+        fail "install created a directory in another user's home" "$output"
+    fi
+}
+
+test_install_refuses_home_itself_as_install_dir() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_HOME=/tmp
+    MOCK_ID_U=0
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"' /tmp 2>&1)" \
+        && fail "expected -p HOME to be refused as root" "$output"
+    assert_contains "$output" "Refusing to install into"
+}
+
+test_root_install_outside_home_still_works() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    SANDBOX_HOME=/usr
+    MOCK_ID_U=0
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"; echo REACHED_END' "$work_dir/opt/bin" 2>&1)" \
+        || fail "expected a root install outside HOME to succeed" "$output"
+    assert_contains "$output" "REACHED_END"
+}
+
+# HOME unset used to abort here, because root_in_another_home expanded a bare
+# $HOME under set -u before inside_home could short-circuit.
+test_explicit_install_dir_works_without_home_under_the_guard() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    # id -u is mocked to 0: root_in_another_home only reaches the bare $HOME
+    # expansion when the first half of its condition is true.
+    SANDBOX_UNSET_HOME=1
+    MOCK_ID_U=0
+    local output
+    output="$(run_in_sandbox "$work_dir" 'main -p "$1"; echo REACHED_END' "$work_dir/install" 2>&1)" \
+        || fail "expected an install with HOME unset and -p to succeed" "$output"
+    assert_contains "$output" "REACHED_END"
+    if [[ "$output" == *"unbound variable"* ]]; then
+        fail "HOME unset aborted the install" "$output"
+    fi
+}
+
+test_inside_home_normalizes_a_trailing_slash() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(HOME=/home/u/ bash -c 'source "$1"; for d in /home/u/.privateer/bin /home/u /home/other; do if inside_home "$d"; then echo "in $d"; else echo "out $d"; fi; done' _ "$INSTALL_SCRIPT" 2>&1)" \
+        || fail "inside_home failed with a trailing slash in HOME" "$output"
+    assert_contains "$output" "in /home/u/.privateer/bin"
+    assert_contains "$output" "in /home/u"
+    assert_contains "$output" "out /home/other"
+}
+
+test_inside_home_without_home() {
+    local work_dir; setup
+    trap 'rm -rf "$work_dir"' RETURN
+
+    local output
+    output="$(env -u HOME bash -c 'source "$1"; set -u; if inside_home /tmp/x; then echo IN; else echo OUT; fi' _ "$INSTALL_SCRIPT" 2>&1)" \
+        || fail "inside_home aborted with HOME unset" "$output"
+    assert_contains "$output" "OUT"
+}
+
 test_detects_linux_arm64_from_aarch64
 test_detects_universal_darwin_archive
 test_rejects_unsupported_os
@@ -1552,6 +1648,12 @@ test_completion_falls_back_to_the_installed_binary
 test_completion_failure_does_not_fail_the_install
 test_completion_skips_unsupported_shell
 test_completion_skips_without_home
+test_install_refuses_root_install_into_home
+test_install_refuses_home_itself_as_install_dir
+test_root_install_outside_home_still_works
+test_explicit_install_dir_works_without_home_under_the_guard
+test_inside_home_normalizes_a_trailing_slash
+test_inside_home_without_home
 test_completion_skips_root_in_another_home
 test_update_path_skips_root_in_another_home
 test_update_path_skips_prompt_for_root_in_another_home
