@@ -206,6 +206,44 @@ func TestInitPluginRefs_InstalledNonCoordinateVersionPin(t *testing.T) {
 	}
 }
 
+func TestInitPluginRefs_VPrefixedManifestVersionPin(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{`+
+		`"local/legacy@v1":{"name":"local/legacy","version":"v1","binaryPath":"legacy"},`+
+		`"local/multi@v2":{"name":"local/multi","version":"v2","binaryPath":"multi-v2"},`+
+		`"local/multi@1.0.0":{"name":"local/multi","version":"1.0.0","binaryPath":"multi-1"}}}`)
+
+	t.Run("v-prefixed pin explains pvtr run lookup", func(t *testing.T) {
+		_, _, err := initPluginRefs([]string{"local/legacy@v1"}, dir)
+		if err == nil {
+			t.Fatal("expected local/legacy@v1 to be refused")
+		}
+		got := err.Error()
+		want := `invalid --plugin value "local/legacy@v1": local/legacy is installed at version v1, which pvtr run cannot look up by pin (it looks up 1); drop @v1`
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("unpinned v-prefixed plugin is accepted", func(t *testing.T) {
+		refs, _, err := initPluginRefs([]string{"local/legacy"}, dir)
+		if err != nil || len(refs) != 1 || refs[0] != "local/legacy" {
+			t.Fatalf("expected local/legacy to be accepted, got %v, %v", refs, err)
+		}
+	})
+
+	t.Run("multiple installed versions are sorted deterministically", func(t *testing.T) {
+		_, _, err := initPluginRefs([]string{"local/multi@3.0.0"}, dir)
+		if err == nil {
+			t.Fatal("expected local/multi@3.0.0 to be refused")
+		}
+		want := `invalid --plugin value "local/multi@3.0.0": local/multi is installed at version 1.0.0, v2, not 3.0.0; drop @3.0.0`
+		if err.Error() != want {
+			t.Fatalf("got %q, want %q", err.Error(), want)
+		}
+	})
+}
+
 func TestInitPluginRefs_FromManifest(t *testing.T) {
 	dir := t.TempDir()
 	writeManifest(t, dir, `{"plugins":{
@@ -571,11 +609,27 @@ func TestWriteInitConfig_SymlinkNeedsForce(t *testing.T) {
 	}
 }
 
+func TestWriteInitConfig_CreatesParentDirs(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "ci", "nested", "config.yml")
+		if err := writeInitConfig(path, []byte("a: b\n"), force); err != nil {
+			t.Fatalf("writeInitConfig (force=%v): %v", force, err)
+		}
+		if got := readFile(t, path); string(got) != "a: b\n" {
+			t.Errorf("unexpected content (force=%v): %q", force, got)
+		}
+	}
+}
+
 func TestWriteInitConfig_Errors(t *testing.T) {
 	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]string{
-		"missing parent dir": filepath.Join(dir, "missing", "config.yml"),
-		"path is a dir":      dir,
+		"parent is a file": filepath.Join(file, "config.yml"),
+		"path is a dir":    dir,
 	}
 	for name, path := range cases {
 		t.Run(name, func(t *testing.T) {
