@@ -192,6 +192,22 @@ in `test/e2e/testdata/output-plugin` and need no templates checkout or hub:
   `./config.yml` names another one. It then runs the suggested
   `install --local` command and checks that `config validate` passes.
 
+## Plugin verification tests
+
+`test/e2e/run_verify_test.go` compiles the fixture plugin in
+`test/e2e/testdata/output-plugin` and needs no templates checkout or hub. The
+fixture writes a marker file only when its loader starts, proving refused
+plugins are never executed. It checks that:
+
+* An intact local plugin validates and runs (writing the marker file).
+* A tampered binary fails `config validate` and is refused by `run` (exit `4`)
+  before execution.
+* An unsigned local plugin is refused under `PVTR_REQUIRE_SIGNED_PLUGINS=true`
+  before execution.
+* An unreadable binary with a recorded digest (Unix, non-root) is refused
+  before execution.
+* A tampered unselected target does not block running a healthy `--target`.
+
 ## Hub tests
 
 The hub tests (`test/e2e/hub_*_test.go` and `test/e2e/search_test.go`) run
