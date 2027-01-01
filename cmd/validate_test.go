@@ -1540,6 +1540,49 @@ func TestValidationTarget(t *testing.T) {
 	})
 }
 
+func TestValidateConfig_InvalidTargetVersionPin(t *testing.T) {
+	t.Run("autoinstall reports invalid version pin as error in validate and doctor", func(t *testing.T) {
+		for _, ver := range []string{"1.0/bad", "1.0.0@extra", "../1.0", "-1.0"} {
+			t.Run(ver, func(t *testing.T) {
+				cfg := "autoinstall: true\ntargets:\n  one:\n    plugin: openssf/github-repo\n    version: " + ver + "\n" + validPolicy
+				loadConfig(t, cfg, t.TempDir())
+
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "targets.one", "autoinstall cannot install it")
+				if report.count(severityWarning) != 0 {
+					t.Errorf("expected no autoinstall warning, got:\n%s", messages(report))
+				}
+
+				check := doctorCheckConfig()
+				if check.Status != doctorFail {
+					t.Errorf("doctorCheckConfig() = %+v, want fail", check)
+				}
+			})
+		}
+	})
+
+	t.Run("missing plugin hint omits pvtr install command when version pin is invalid", func(t *testing.T) {
+		cfg := "targets:\n  one:\n    plugin: openssf/github-repo\n    version: 1.0/bad\n" + validPolicy
+		loadConfig(t, cfg, t.TempDir())
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "openssf/github-repo")
+		for _, f := range report.Findings {
+			if strings.Contains(f.Message, "pvtr install") {
+				t.Errorf("unexpected install hint for invalid version pin: %q", f.Message)
+			}
+		}
+	})
+
+	t.Run("missing plugin hint includes pvtr install command when version pin is valid", func(t *testing.T) {
+		cfg := "targets:\n  one:\n    plugin: openssf/github-repo\n    version: 1.4.0\n" + validPolicy
+		loadConfig(t, cfg, t.TempDir())
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "pvtr install openssf/github-repo@1.4.0")
+	})
+}
+
 func TestPlaceholderPattern(t *testing.T) {
 	placeholders := []string{"<x>", "<github org or user>", "<namespace>/<plugin_id>", "<a>@<b>", "<a><b>"}
 	values := []string{"", "x", "a <b> c", "<a", "a>", "<>", "<a>/b", "x<a>", "<<a>>"}

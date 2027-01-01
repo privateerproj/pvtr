@@ -570,7 +570,7 @@ func checkPluginInstalled(report *validationReport, scope, plugin, version, targ
 		// pvtr run installs missing plugins before it starts, so this only
 		// fails later if the install itself does, except where the preflight
 		// refuses before trying.
-		if err := autoinstallBlocker(plugin); err != nil {
+		if err := autoinstallBlocker(plugin, version); err != nil {
 			report.add(severityError, scope, "%v; autoinstall cannot install it, so pvtr run stops before running any plugin", err)
 			return
 		}
@@ -730,11 +730,8 @@ func verifyInstalledPluginsJSON(plugins ...string) ([]command.VerifyResult, erro
 // The suggested command installs into binariesPath, the directory checked.
 func missingPluginInstallHint(plugin, version, binariesPath string, requireSigned bool) string {
 	option := binariesPathOption(binariesPath)
-	if harness.ValidateCoordinate(plugin) == nil {
-		ref := plugin
-		if version != "" {
-			ref += "@" + version
-		}
+	ref := pluginCoordinateRef(plugin, version)
+	if harness.ValidateCoordinate(ref) == nil {
 		return "; install it with: " + pluginInstallCommand(ref, "", false, harness.HubURL()) + option
 	}
 	if !requireSigned {
@@ -887,15 +884,22 @@ func lookupManifestPlugin(binariesPath, plugin, version, binaryPath string) (man
 	return match, found, nil
 }
 
+func pluginCoordinateRef(plugin, version string) string {
+	if version != "" {
+		return plugin + "@" + version
+	}
+	return plugin
+}
+
 // autoinstallBlocker returns why pvtr run's autoinstall preflight would stop
-// on plugin before it contacts grc.store, or nil when it would try the
-// install: the manifest must load, and the plugin must be a coordinate the
-// installer accepts (harness.ValidateCoordinate).
-func autoinstallBlocker(plugin string) error {
+// on plugin (and its optional version pin) before it contacts grc.store, or
+// nil when it would try the install: the manifest must load, and the
+// coordinate ref must be one the installer accepts (harness.ValidateCoordinate).
+func autoinstallBlocker(plugin, version string) error {
 	if _, err := loadManifestPlugins(config.GetBinariesPath()); err != nil {
 		return fmt.Errorf("cannot read %s in %s: %w", pluginManifestFile, config.GetBinariesPath(), err)
 	}
-	return harness.ValidateCoordinate(plugin)
+	return harness.ValidateCoordinate(pluginCoordinateRef(plugin, version))
 }
 
 // checkPolicy follows the SDK's per-field target fallback. A top-level

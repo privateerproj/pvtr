@@ -64,18 +64,23 @@ func TestSDKMirror_AutoinstallPreflight(t *testing.T) {
 	t.Cleanup(hub.Close)
 
 	cases := []struct {
-		name, plugin string
-		corrupt      bool // plugins.json cannot be parsed
+		name, plugin, version string
+		corrupt               bool // plugins.json cannot be parsed
 	}{
-		{"installable", "acme/absent", false},
-		{"installable with dots", "acme.io/scanner_v2", false},
-		{"bare name", "scanner", false},
-		{"reserved local", "local/foo", false},
-		{"reserved catalogs, any case", "CATALOGS/foo", false},
-		{"invalid namespace", "-acme/foo", false},
-		{"invalid plugin id", "acme/foo/bar", false},
-		{"empty plugin id", "acme/", false},
-		{"unreadable plugins.json", "acme/absent", true},
+		{"installable", "acme/absent", "", false},
+		{"installable with dots", "acme.io/scanner_v2", "", false},
+		{"installable with valid version", "acme/absent", "1.2.3", false},
+		{"invalid version with slash", "acme/absent", "1.0/bad", false},
+		{"invalid version with at", "acme/absent", "1.0.0@extra", false},
+		{"invalid version with traversal", "acme/absent", "../1.0", false},
+		{"invalid version leading dash", "acme/absent", "-1.0", false},
+		{"bare name", "scanner", "", false},
+		{"reserved local", "local/foo", "", false},
+		{"reserved catalogs, any case", "CATALOGS/foo", "", false},
+		{"invalid namespace", "-acme/foo", "", false},
+		{"invalid plugin id", "acme/foo/bar", "", false},
+		{"empty plugin id", "acme/", "", false},
+		{"unreadable plugins.json", "acme/absent", "", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -83,7 +88,11 @@ func TestSDKMirror_AutoinstallPreflight(t *testing.T) {
 			if c.corrupt {
 				writeManifest(t, dir, "{not json")
 			}
-			loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: "+c.plugin+"\n"+validPolicy, dir)
+			versionLine := ""
+			if c.version != "" {
+				versionLine = "    version: " + c.version + "\n"
+			}
+			loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: "+c.plugin+"\n"+versionLine+validPolicy, dir)
 			viper.Set("hub-url", hub.URL)
 
 			validateRefuses := hasError(validateConfig(""), "targets.one")
