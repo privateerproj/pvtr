@@ -667,7 +667,7 @@ func checkBinaryDigestOnDisk(report *validationReport, scope, plugin, binaryPath
 	}
 	report.add(severityError, scope, "%s@%s binary at %s does not match the digest recorded at install (got %s, want %s); it may have been tampered with. pvtr run will refuse it: %s",
 		printableText(entry.Name), printableText(entry.Version), printableText(binaryPath),
-		printableText(got), printableText(entry.BinaryDigest), digestMismatchReinstallHint(entry))
+		printableText(got), printableText(entry.BinaryDigest), digestMismatchReinstallHint(config.GetBinariesPath(), entry))
 }
 
 func reportUnreadableBinaryDigest(report *validationReport, scope, plugin, binaryPath string, err error) {
@@ -675,11 +675,16 @@ func reportUnreadableBinaryDigest(report *validationReport, scope, plugin, binar
 		printableText(plugin), printableText(binaryPath), printableText(err.Error()))
 }
 
-func digestMismatchReinstallHint(entry manifestPlugin) string {
+func digestMismatchReinstallHint(binariesPath string, entry manifestPlugin) string {
 	if entry.Coordinate == "" {
 		return "reinstall it from its original local binary"
 	}
-	return fmt.Sprintf("reinstall it with `pvtr install %s@%s`", printableText(entry.Coordinate), printableText(entry.Version))
+	ref := printableText(entry.Coordinate)
+	if v := printableText(entry.Version); v != "" {
+		ref += "@" + v
+	}
+	return fmt.Sprintf("reinstall it with `pvtr install %s%s%s`",
+		ref, printableText(binariesPathOption(binariesPath)), hubURLFlag(harness.HubURL()))
 }
 
 // digestBinaryFile computes the "sha256:<hex>" digest of path, matching

@@ -728,7 +728,7 @@ func TestValidateConfig_ExternalBinaryWithDigest(t *testing.T) {
 
 		report := validateConfig("")
 		expectFinding(t, report, severityError, "targets.tampered", "does not match the digest recorded at install")
-		expectFinding(t, report, severityError, "targets.tampered", "reinstall it with `pvtr install acme/tampered@1.0.0`")
+		expectFinding(t, report, severityError, "targets.tampered", "reinstall it with `pvtr install acme/tampered@1.0.0 --binaries-path "+shellQuote(plugins)+"`")
 		expectFinding(t, report, severityError, "targets.localtampered", "does not match the digest recorded at install")
 		expectFinding(t, report, severityError, "targets.localtampered", "reinstall it from its original local binary")
 		if len(report.Findings) != 2 {
@@ -744,7 +744,7 @@ func TestValidateConfig_ExternalBinaryWithDigest(t *testing.T) {
 
 		report := validateConfig("")
 		expectFinding(t, report, severityError, "targets.one", "does not match the digest recorded at install")
-		expectFinding(t, report, severityError, "targets.one", "reinstall it with `pvtr install acme/outside@1.0.0`")
+		expectFinding(t, report, severityError, "targets.one", "reinstall it with `pvtr install acme/outside@1.0.0 --binaries-path "+shellQuote(plugins)+"`")
 		if len(report.Findings) != 1 {
 			t.Errorf("expected 1 finding, got:\n%s", messages(report))
 		}
@@ -1006,6 +1006,45 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 		}
 		if want := "--hub-url <your hub URL>"; !strings.Contains(hint, want) {
 			t.Errorf("missingBinaryHint() = %q, want it to contain %q", hint, want)
+		}
+	})
+
+	t.Run("digestMismatchReinstallHint keeps binaries-path, selected hub, and omits trailing @", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		dir := t.TempDir()
+
+		viper.Set("hub-url", "https://mirror.example.invalid")
+		got := digestMismatchReinstallHint(dir, manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"})
+		want := "reinstall it with `pvtr install acme/a@1.0.0 --binaries-path " + shellQuote(dir) + " --hub-url https://mirror.example.invalid`"
+		if got != want {
+			t.Errorf("digestMismatchReinstallHint() = %q, want %q", got, want)
+		}
+
+		// Empty version must not leave a dangling '@' suffix.
+		gotNoVer := digestMismatchReinstallHint(defaultBinariesPath(), manifestPlugin{Coordinate: "acme/a"})
+		wantNoVer := "reinstall it with `pvtr install acme/a --hub-url https://mirror.example.invalid`"
+		if gotNoVer != wantNoVer {
+			t.Errorf("digestMismatchReinstallHint(empty version) = %q, want %q", gotNoVer, wantNoVer)
+		}
+
+		// Credentials in hub-url are redacted.
+		viper.Set("hub-url", "https://user:secret@mirror.example.invalid")
+		gotCreds := digestMismatchReinstallHint(dir, manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"})
+		if strings.Contains(gotCreds, "secret") {
+			t.Errorf("digestMismatchReinstallHint() leaked hub credentials: %q", gotCreds)
+		}
+		if !strings.Contains(gotCreds, "--hub-url <your hub URL>") {
+			t.Errorf("digestMismatchReinstallHint() = %q, want redacted hub flag", gotCreds)
+		}
+
+		// Control characters in binaries-path are stripped.
+		gotCtrl := digestMismatchReinstallHint(dir+"\x1b[2J\n", manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"})
+		if strings.ContainsAny(gotCtrl, "\x1b\r\n\t") {
+			t.Errorf("digestMismatchReinstallHint() kept control runes: %q", gotCtrl)
 		}
 	})
 
