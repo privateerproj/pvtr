@@ -313,6 +313,23 @@ written by the test and checks `--dry-run` and refusal/failure paths with
 * Exits `3` with `failed` status when the hub cannot be reached, `4` when the
   named plugin is not installed, and `4` when the active config is malformed.
 
-For everything else above except `update`, the tests check that pvtr fails,
-not which exit code
+`login` and `logout` (`test/e2e/hub_auth_test.go`) run against local fake hubs
+and an isolated `XDG_DATA_HOME` credential store:
+
+* `login` exits `1` with `Error:` and no usage text when the hub cannot be
+  reached, uses an invalid URL scheme, or omits `oidc_issuer` or
+  `oidc_cli_client_id` from discovery; refuses a malformed config without
+  contacting the hub; follows `--hub-url` > `PVTR_HUB_URL` > config
+  precedence; and exits `4` with usage text on unknown flags or unexpected
+  positional arguments.
+* `logout` exits `1` with no usage text and leaves stored credentials untouched
+  when the hub cannot be reached or advertises no `oidc_issuer` (pointing at
+  `pvtr logout --all`), or when the active config is malformed (without
+  contacting the hub); forgets only the advertised issuer's entry when one is
+  returned; forgets every stored credential (or succeeds when the store is
+  empty) with `--all` without contacting the hub; and exits `4` with usage text
+  on unknown flags or unexpected positional arguments.
+
+For everything else above except `update`, `login`, and `logout`, the tests
+check that pvtr fails, not which exit code
 it uses. All of them match the part of each error that names the cause.
