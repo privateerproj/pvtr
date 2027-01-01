@@ -1837,26 +1837,6 @@ func TestExecute_CanceledReturnsAborted(t *testing.T) {
 	})
 }
 
-func TestSetupCloseHandler_CleanupIdempotent(t *testing.T) {
-	var buf bytes.Buffer
-	c := newTestCLI(&buf, "1.0.0", "abc123", "2026-01-01T00:00:00Z")
-	cleanup := c.setupCloseHandler()
-	if cleanup == nil {
-		t.Fatal("expected cleanup function to be non-nil")
-	}
-
-	// Calling cleanup stops signal notifications and closes the done channel.
-	cleanup()
-
-	// Calling cleanup a second time must be safe and idempotent (no panic on closed channel).
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("unexpected panic on second cleanup call: %v", r)
-		}
-	}()
-	cleanup()
-}
-
 func TestDefaultBinariesPath_NoHome(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", "")

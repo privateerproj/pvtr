@@ -15,8 +15,6 @@ var runFn = func(ctx context.Context, c *CLI) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cleanup := c.setupCloseHandler()
-	defer cleanup()
 	return harness.Run(ctx, c.writer, c.logger, harness.GetPlugins)
 }
 
