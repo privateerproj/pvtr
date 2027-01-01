@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -509,6 +510,102 @@ func TestCheckDanglingOutputSymlink_EdgeCases(t *testing.T) {
 		}
 		if err := checkDanglingOutputSymlink(link); err != nil {
 			t.Errorf("checkDanglingOutputSymlink(writable parent) = %v, want nil", err)
+		}
+	})
+}
+
+func TestValidateDoctorAndPreflight_SanitizesSlashTargetNameWithSafeFileName(t *testing.T) {
+	t.Run("owner/repo passes when safe output dir is writable", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := fmt.Sprintf("write-directory: %q\ntargets:\n  owner/repo:\n    plugin: acme/a\n%s", dir, validPolicy)
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+		expectNoFindings(t, validateConfig(""))
+		if err := preflightRunOutputs(); err != nil {
+			t.Errorf("preflightRunOutputs() = %v, want nil", err)
+		}
+		if check := doctorCheckConfig(); check.Status != doctorOK {
+			t.Errorf("doctorCheckConfig() = %+v, want ok", check)
+		}
+		if check := doctorCheckWriteDirectory(); check.Status != doctorOK {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want ok", check)
+		}
+	})
+
+	t.Run("owner/repo probes owner_repo output paths", func(t *testing.T) {
+		dir := t.TempDir()
+		blockedLog := filepath.Join(dir, "owner_repo", "owner_repo.log")
+		blockedYAML := filepath.Join(dir, "owner_repo", "owner_repo.yaml")
+		mkdirRunOutputTest(t, blockedLog)
+		mkdirRunOutputTest(t, blockedYAML)
+
+		cfg := fmt.Sprintf("write-directory: %q\ntargets:\n  owner/repo:\n    plugin: acme/a\n%s", dir, validPolicy)
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+		report := validateConfig("")
+		if n := report.count(severityError); n != 2 {
+			t.Fatalf("got %d error(s), want 2\n%s", n, messages(report))
+		}
+		expectFinding(t, report, severityError, "targets.owner/repo.write-directory", "pvtr run cannot write output file "+blockedLog)
+		expectFinding(t, report, severityError, "targets.owner/repo.write-directory", "pvtr run cannot write output file "+blockedYAML)
+
+		err := preflightRunOutputs()
+		if err == nil || !strings.Contains(err.Error(), blockedLog) || !strings.Contains(err.Error(), blockedYAML) {
+			t.Errorf("preflightRunOutputs() = %v, want errors for %s and %s", err, blockedLog, blockedYAML)
+		}
+
+		check := doctorCheckWriteDirectory()
+		if check.Status != doctorFail || !strings.Contains(strings.Join(check.Findings, "\n"), blockedLog) {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want fail reporting %s", check, blockedLog)
+		}
+	})
+}
+
+func TestNonLocalTargetNamesRejectedByValidateDoctorAndRunPreflight(t *testing.T) {
+	nonLocal := []string{"..", "../escape", "/abs"}
+	for _, targetName := range nonLocal {
+		t.Run(targetName, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := fmt.Sprintf("write-directory: %q\ntargets:\n  %q:\n    plugin: acme/a\n%s", dir, targetName, validPolicy)
+			loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+			report := validateConfig("")
+			if n := report.count(severityError); n != 1 {
+				t.Fatalf("validateConfig got %d error(s), want 1\n%s", n, messages(report))
+			}
+			expectFinding(t, report, severityError, "targets."+targetName, "not a local path")
+
+			cfgCheck := doctorCheckConfig()
+			if cfgCheck.Status != doctorFail || !strings.Contains(strings.Join(cfgCheck.Findings, "\n"), "not a local path") {
+				t.Errorf("doctorCheckConfig() = %+v, want fail reporting non-local target name", cfgCheck)
+			}
+
+			wdCheck := doctorCheckWriteDirectory()
+			if wdCheck.Status != doctorFail || !strings.Contains(wdCheck.Detail+strings.Join(wdCheck.Findings, "\n"), "not a local path") {
+				t.Errorf("doctorCheckWriteDirectory() = %+v, want fail reporting non-local target name", wdCheck)
+			}
+
+			err := preflightRunOutputs()
+			if err == nil || !strings.Contains(err.Error(), "not a local path") {
+				t.Fatalf("preflightRunOutputs() = %v, want non-local target name error", err)
+			}
+			var exitErr *exitCodeError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.BadUsage) {
+				t.Errorf("preflightRunOutputs() exit code = %v, want BadUsage (%d)", err, command.BadUsage)
+			}
+		})
+	}
+
+	t.Run("non-local target name is still rejected when write is false", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := fmt.Sprintf("write: false\nwrite-directory: %q\ntargets:\n  ../escape:\n    plugin: acme/a\n%s", dir, validPolicy)
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.../escape", "not a local path")
+
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "not a local path") {
+			t.Errorf("preflightRunOutputs() with write=false = %v, want non-local target name error", err)
 		}
 	})
 }
