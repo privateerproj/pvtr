@@ -53,8 +53,9 @@ func (c *CLI) addInitCmd() {
 		Long: `Write a starter config file for pvtr run, with one target per plugin.
 
 The config is written to ./config.yml by default. Use a .yml or .yaml filename
-for a custom path, or pass "-" to print the YAML to stdout. An existing file
-is never overwritten unless --force is set.
+for a custom path, or pass "-" to print the YAML to stdout. Missing parent
+directories are created. An existing file is never overwritten unless --force
+is set.
 
 Targets come from --plugin when it is given, otherwise from the plugins
 installed in --binaries-path, otherwise from the example plugin
@@ -426,8 +427,12 @@ func listOrPlaceholder(values []string, placeholder, hint string) *yaml.Node {
 // race another writer. With force it writes a temp file and renames it over
 // path, so the result is always a new 0600 file: an old file's wider mode is
 // not kept, a symlink at path is replaced rather than followed, and a failed
-// write leaves the old config as it was.
+// write leaves the old config as it was. Missing parent directories are
+// created first.
 func writeInitConfig(path string, data []byte, force bool) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("creating config directory: %w", err)
+	}
 	if force {
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			return fmt.Errorf("creating config: %s is a directory", path)

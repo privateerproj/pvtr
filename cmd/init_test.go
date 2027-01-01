@@ -609,11 +609,27 @@ func TestWriteInitConfig_SymlinkNeedsForce(t *testing.T) {
 	}
 }
 
+func TestWriteInitConfig_CreatesParentDirs(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "ci", "nested", "config.yml")
+		if err := writeInitConfig(path, []byte("a: b\n"), force); err != nil {
+			t.Fatalf("writeInitConfig (force=%v): %v", force, err)
+		}
+		if got := readFile(t, path); string(got) != "a: b\n" {
+			t.Errorf("unexpected content (force=%v): %q", force, got)
+		}
+	}
+}
+
 func TestWriteInitConfig_Errors(t *testing.T) {
 	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]string{
-		"missing parent dir": filepath.Join(dir, "missing", "config.yml"),
-		"path is a dir":      dir,
+		"parent is a file": filepath.Join(file, "config.yml"),
+		"path is a dir":    dir,
 	}
 	for name, path := range cases {
 		t.Run(name, func(t *testing.T) {
