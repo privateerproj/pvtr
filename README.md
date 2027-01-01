@@ -141,7 +141,13 @@ To see a plugin's grc.store releases and signer next to what is installed, run `
 
 ### Step 5: Write a Config
 
-`pvtr run` reads `./config.yml` by default, or the file you pass with `-c`. Each entry under `targets` names one thing to evaluate and the plugin that evaluates it:
+When no config path is set, `pvtr` looks for a supported `config.*` file in the current directory, then in `~/.privateer`. If both `config.json` and `config.yml` are in the current directory, `pvtr` picks `config.json`. Pass `-c` to select the file you want:
+
+```bash
+pvtr run -c config.yml
+```
+
+Each entry under `targets` names one thing to evaluate and the plugin that evaluates it:
 
 ```yaml
 targets:
