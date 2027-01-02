@@ -753,15 +753,19 @@ func TestInitCmd_SanitizesOutputPathAndPluginRef(t *testing.T) {
 		t.Errorf("expected sanitized path in already-exists error, got: %q", err.Error())
 	}
 
-	missingErr := writeInitConfig(filepath.Join(t.TempDir(), "missing", "b\x1b[31mRED.yml"), []byte("a: b\n"), false)
-	if missingErr == nil {
-		t.Fatal("expected writeInitConfig into missing directory to fail")
+	fileParent := filepath.Join(t.TempDir(), "b\x1b[31mRED")
+	if err := os.WriteFile(fileParent, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if strings.ContainsRune(missingErr.Error(), 0x1b) {
-		t.Errorf("creating-config error printed a raw escape byte: %q", missingErr.Error())
+	mkdirErr := writeInitConfig(filepath.Join(fileParent, "config.yml"), []byte("a: b\n"), false)
+	if mkdirErr == nil {
+		t.Fatal("expected writeInitConfig under a file parent to fail")
 	}
-	if !strings.Contains(missingErr.Error(), "b[31mRED.yml") {
-		t.Errorf("expected sanitized path in creating-config error, got: %q", missingErr.Error())
+	if strings.ContainsRune(mkdirErr.Error(), 0x1b) {
+		t.Errorf("creating-config-directory error printed a raw escape byte: %q", mkdirErr.Error())
+	}
+	if !strings.Contains(mkdirErr.Error(), "b[31mRED") {
+		t.Errorf("expected sanitized path in creating-config-directory error, got: %q", mkdirErr.Error())
 	}
 }
 

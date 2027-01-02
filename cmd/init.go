@@ -431,7 +431,7 @@ func listOrPlaceholder(values []string, placeholder, hint string) *yaml.Node {
 // created first.
 func writeInitConfig(path string, data []byte, force bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating config directory: %w", err)
+		return fmt.Errorf("creating config directory: %s", printableText(err.Error()))
 	}
 	if force {
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
