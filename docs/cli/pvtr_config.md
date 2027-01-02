@@ -10,6 +10,7 @@ pvtr config [flags]
 
 ## Commands
 
+- [pvtr config schema](pvtr_config_schema.md): Print a JSON Schema for the config file, for editor completion and checks.
 - [pvtr config validate](pvtr_config_validate.md): Check the config file for problems before running it.
 
 ## Flags inherited from parent commands

@@ -171,6 +171,14 @@ For a custom output path, use a filename ending in `.yml` or `.yaml`. Use `pvtr 
 
 `openssf/github-repo` needs a GitHub token; its [example config](https://github.com/ossf/pvtr-github-repo-scanner/blob/main/example-config.yml) lists the scopes. Don't commit a config that holds a token.
 
+To have your editor complete keys and flag mistakes while you write the config, save the schema `pvtr config schema` prints and point the config at it. With VS Code's YAML extension:
+
+```bash
+pvtr config schema > pvtr.schema.json
+```
+
+Then add `# yaml-language-server: $schema=./pvtr.schema.json` as the first line of `config.yml`.
+
 Before running, `pvtr config validate` checks the config the way `pvtr run` reads it, `PVTR_*` environment variables included, and lists every problem it finds: a missing plugin, a plugin binary with no execute permission on Unix, an empty policy, a value still left as a `<placeholder>`, and more. It exits with status 1 when there are errors, so it also works as a CI step. A top-level policy value is checked when a selected target inherits it; a target policy value overrides that field.
 
 Both `pvtr config validate` and `pvtr run` check the selected targets' log and result paths when writes are enabled. If a directory or an unwritable regular file blocks any selected target, `pvtr run` reports the path and exits 3 before starting any plugin, including those for other selected targets. These checks leave existing output files intact and allow destinations such as symlinks to `/dev/null`.
