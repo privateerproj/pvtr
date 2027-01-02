@@ -1,0 +1,77 @@
+.nh
+.TH "PVTR-CONFIG-SHOW" "1" "" "pvtr" "pvtr manual"
+
+.SH NAME
+pvtr-config-show - Show the settings each target's plugin will run with, and where each comes from.
+
+
+.SH SYNOPSIS
+\fBpvtr config show [flags]\fP
+
+
+.SH DESCRIPTION
+Show, for each target, the settings pvtr run hands its plugin once the config
+file, PVTR_* environment variables, flags and defaults are combined: the
+plugin and the binary it resolves to, output, loglevel, write, write-directory,
+invasive, the policy catalogs and applicability, and every var.
+
+.PP
+Each value is followed by where it comes from: the config key that set it
+(a target's own value wins over the top-level one), the environment variable
+(env PVTR_\&...), the flag, plugins.json, or the default. Vars whose names look
+sensitive (token, auth, password, secret, api key) are shown as (redacted).
+
+.PP
+Nothing is run or installed. Without --target, the target comes from
+PVTR_TARGET or the config's target key, as for pvtr run; when none is set,
+every target is shown. Use --format json for a machine-readable copy.
+
+
+.SH OPTIONS
+\fB--format\fP="text"
+	Output format: text or json
+
+.PP
+\fB--target\fP=""
+	Only show this target
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--autoinstall\fP[=false]
+	Before a run, install any config-requested plugins that are not yet installed
+
+.PP
+\fB-b\fP, \fB--binaries-path\fP="~/.privateer/bin"
+	Path to the directory where plugins are installed
+
+.PP
+\fB-c\fP, \fB--config\fP=""
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml; a ./config.yml found through fallback cannot set ai_base_url, autoinstall, binaries-path or hub-url, or turn off require-signed-plugins)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	Give me a heading! Help for the specified command
+
+.PP
+\fB--hub-url\fP="https://hub.grc.store"
+	grc.store hub base URL; the registry host is discovered from it
+
+.PP
+\fB-l\fP, \fB--loglevel\fP="error"
+	Log level (trace, debug, info, warn, error, off)
+
+.PP
+\fB--require-signed-plugins\fP[=false]
+	Refuse local installs, and have \fBpvtr run\fR and \fBpvtr benchmark\fR refuse plugins that plugins.json does not record as signature-verified. Trusts plugins.json (a hand-edited manifest passes); a first install with no hub-declared identity accepts any valid signer
+
+
+.SH EXAMPLE
+.EX
+  pvtr config show
+  pvtr config show --target my-repo
+  PVTR_VARS_ORG=acme pvtr config show --format json
+.EE
+
+
+.SH SEE ALSO
+\fBpvtr-config(1)\fP

@@ -175,6 +175,8 @@ Before running, `pvtr config validate` checks the config the way `pvtr run` read
 
 Both `pvtr config validate` and `pvtr run` check the selected targets' log and result paths when writes are enabled. If a directory or an unwritable regular file blocks any selected target, `pvtr run` reports the path and exits 3 before starting any plugin, including those for other selected targets. These checks leave existing output files intact and allow destinations such as symlinks to `/dev/null`.
 
+To see what each target will actually run with, `pvtr config show` prints its plugin and binary, output, loglevel, policy and every var after the config file, `PVTR_*` environment variables and flags are combined, and names where each value comes from. Sensitive vars are redacted; `--format json` gives the same report for scripts.
+
 ### Step 6: Run and Read the Results
 
 ```bash

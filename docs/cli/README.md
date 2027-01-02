@@ -14,6 +14,7 @@ Run `pvtr <command> --help` for the same text in a terminal.
 | [pvtr completion powershell](pvtr_completion_powershell.md) | Generate the autocompletion script for powershell |
 | [pvtr completion zsh](pvtr_completion_zsh.md) | Generate the autocompletion script for zsh |
 | [pvtr config](pvtr_config.md) | Work with the pvtr config file. |
+| [pvtr config show](pvtr_config_show.md) | Show the settings each target's plugin will run with, and where each comes from. |
 | [pvtr config validate](pvtr_config_validate.md) | Check the config file for problems before running it. |
 | [pvtr doctor](pvtr_doctor.md) | Check that pvtr is set up to install and run plugins. |
 | [pvtr env](pvtr_env.md) | Display runtime environment details. |

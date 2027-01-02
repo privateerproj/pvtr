@@ -10,6 +10,7 @@ pvtr config [flags]
 
 ## Commands
 
+- [pvtr config show](pvtr_config_show.md): Show the settings each target's plugin will run with, and where each comes from.
 - [pvtr config validate](pvtr_config_validate.md): Check the config file for problems before running it.
 
 ## Flags inherited from parent commands
