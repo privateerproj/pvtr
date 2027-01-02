@@ -96,10 +96,26 @@ detect_platform() {
     PLATFORM="Linux_${arch}"
 }
 
-release_base_url() {
+validate_version() {
     local version="$1"
 
     [[ -n "$version" ]] || fail "Version must not be empty."
+
+    if [[ "$version" == "latest" ]]; then
+        return 0
+    fi
+
+    # Match .github/scripts/update-formula.sh (allowing an optional leading 'v').
+    # Semver build metadata (+...) is deliberately excluded.
+    if [[ ! "$version" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+        fail "Invalid version format (expected 'latest' or [v]X.Y.Z[-prerelease]): $version"
+    fi
+}
+
+release_base_url() {
+    local version="$1"
+
+    validate_version "$version"
 
     if [[ "$version" == "latest" ]]; then
         printf '%s\n' "https://github.com/${REPO}/releases/latest/download"
@@ -142,6 +158,7 @@ ensure_prerequisites() {
 }
 
 check_attestation_version() {
+    validate_version "$1"
     local version="${1#v}"
     local major minor patch
 
@@ -155,6 +172,7 @@ check_attestation_version() {
 
 resolve_release_tag() {
     local version="$1"
+    validate_version "$version"
     if [[ "$version" == "latest" ]]; then
         gh api "repos/${REPO}/releases/latest" --jq '.tag_name' \
             || fail "Failed to resolve latest release tag for ${REPO}."
@@ -165,6 +183,7 @@ resolve_release_tag() {
 
 resolve_tag_commit() {
     local tag="$1"
+    validate_version "$tag"
     gh api "repos/${REPO}/commits/${tag}" --jq '.sha' \
         || fail "Failed to resolve commit SHA for tag ${tag}."
 }
@@ -173,6 +192,15 @@ resolve_tag_commit() {
 # root on most systems) reports something actionable.
 ensure_writable_dir() {
     local dir="$1" ancestor="$1"
+
+    # Root writing into another user's home leaves a directory that user cannot
+    # update or remove without sudo again, so refuse it before the download, the
+    # way tab completion and the PATH line already do. inside_home runs first:
+    # it is the check that tolerates HOME being unset, and root_in_another_home
+    # would expand a bare $HOME under set -u and abort a -p install.
+    if inside_home "$dir" && root_in_another_home; then
+        fail "Refusing to install into $dir: root would own it in $HOME. Re-run without sudo, or pass -p to install into a directory root should own."
+    fi
 
     if [[ -d "$dir" ]]; then
         [[ -w "$dir" ]] || fail "$dir is not writable. Re-run with sudo, or choose another directory with -p."
@@ -315,6 +343,16 @@ completion_paths() {
 # replace them.
 root_in_another_home() {
     [[ "$(id -u)" == 0 && ! -O "$HOME" ]]
+}
+
+# True when a path is HOME itself or inside it, the part of the filesystem root
+# should not write into on another user's behalf. HOME is normalized first, so a
+# trailing slash cannot turn the pattern into one that matches nothing.
+inside_home() {
+    [[ -n "${HOME:-}" ]] || return 1
+    local home
+    home="$(abspath "$HOME")"
+    [[ "$1" == "$home" || "$1" == "$home"/* ]]
 }
 
 # Removes the half-written script, which for zsh would otherwise sit on fpath.
@@ -525,6 +563,13 @@ update_path() {
         return
     fi
 
+    if root_in_another_home; then
+        echo "PATH setup: skipped, because root would own files created in $HOME."
+        echo "As yourself, add $install_dir to PATH in $config_file:"
+        echo "  $path_line"
+        return
+    fi
+
     consent="$assume_yes"
     if [[ "$consent" != true ]] && is_interactive; then
         reply=""
@@ -589,6 +634,7 @@ main() {
         fail "HOME is not set; pass the install directory with -p, or set HOME."
     fi
 
+    validate_version "$version"
     install_dir="$(abspath "$install_dir")"
     ensure_prerequisites "$verify_attestation"
     detect_platform

@@ -27,7 +27,9 @@ but do not stop a run, such as the legacy services key, an unknown loglevel, an
 empty write-directory, or a missing plugin that autoinstall will install. With
 autoinstall on, a missing plugin is still an error when the installer would refuse it before reaching
 grc.store: a coordinate it does not accept (a bare name, or the reserved
-local/ and catalogs/ namespaces), or a plugins.json it cannot read.
+local/ and catalogs/ namespaces), a plugins.json it cannot read, or a plugin
+already in plugins.json that require-signed-plugins refuses, since autoinstall
+never replaces an installed plugin.
 
 .PP
 The config is read the same way as for pvtr run: --config, else ./config.yml,
@@ -53,7 +55,7 @@ set, every target is checked. Exits with status 1 when there are errors.
 
 .PP
 \fB-c\fP, \fB--config\fP=""
-	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml; a ./config.yml found through fallback cannot set ai_base_url, autoinstall, binaries-path or hub-url, or turn off require-signed-plugins)
 
 .PP
 \fB-h\fP, \fB--help\fP[=false]

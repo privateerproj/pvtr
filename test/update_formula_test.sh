@@ -152,4 +152,32 @@ if ! cmp -s "$TEST_TMP/test1.rb" "$TEST_TMP/test9.rb"; then
 fi
 echo "  -> PASSED"
 
+echo "Test 10: Pre-release v-prefixed tag updates successfully"
+PRE_TAG="v0.25.0-rc.1"
+cp "$TEST_TMP/valid_pvtr.rb" "$TEST_TMP/test10.rb"
+bash "$UPDATE_SCRIPT" "$TEST_TMP/test10.rb" "$PRE_TAG" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA"
+grep -qF "sha256 \"${DARWIN_SHA}\"" < <(grep -A1 -F "releases/download/${PRE_TAG}/pvtr_Darwin_all.tar.gz" "$TEST_TMP/test10.rb")
+grep -qF "sha256 \"${AMD64_SHA}\"" < <(grep -A1 -F "releases/download/${PRE_TAG}/pvtr_Linux_x86_64.tar.gz" "$TEST_TMP/test10.rb")
+grep -qF "sha256 \"${ARM64_SHA}\"" < <(grep -A1 -F "releases/download/${PRE_TAG}/pvtr_Linux_arm64.tar.gz" "$TEST_TMP/test10.rb")
+echo "  -> PASSED"
+
+echo "Test 11: Malformed or non-v release tags fail without modifying formula"
+cp "$TEST_TMP/valid_pvtr.rb" "$TEST_TMP/test11.rb"
+cp "$TEST_TMP/valid_pvtr.rb" "$TEST_TMP/test11.orig.rb"
+for bad_tag in "0.24.4" "v0.24" "v0.24.4&test" "v0.24.4/extra" "v0.24.4 rc1" "v0.24.4-"; do
+    if bash "$UPDATE_SCRIPT" "$TEST_TMP/test11.rb" "$bad_tag" "$DARWIN_SHA" "$AMD64_SHA" "$ARM64_SHA" 2>"$TEST_TMP/test11.err"; then
+        echo "  -> FAILED (expected non-zero exit for invalid tag: $bad_tag)" >&2
+        exit 1
+    fi
+    if ! grep -q "Invalid release tag format" "$TEST_TMP/test11.err"; then
+        echo "  -> FAILED (unexpected error for invalid tag '$bad_tag': $(cat "$TEST_TMP/test11.err"))" >&2
+        exit 1
+    fi
+    if ! cmp -s "$TEST_TMP/test11.rb" "$TEST_TMP/test11.orig.rb"; then
+        echo "  -> FAILED (formula was modified on invalid tag: $bad_tag)" >&2
+        exit 1
+    fi
+done
+echo "  -> PASSED"
+
 echo "All formula updater tests passed successfully!"

@@ -1,0 +1,23 @@
+---
+name: "Auto Labeler Apply"
+on:
+  # Runs from the default branch's copy of this file with a write token, after
+  # Auto Labeler Plan finishes. It applies only labels the default branch's
+  # config can produce.
+  workflow_run: # zizmor: ignore[dangerous-triggers] no checkout; the plan is checked as label names only
+    workflows: ["Auto Labeler Plan"]
+    types: [completed]
+permissions: {}
+jobs:
+  apply:
+    permissions:
+      actions: read # Download the plan artifact
+      contents: read # Read the autolabeler config from the default branch
+      pull-requests: write # Apply labels to the pull request
+      issues: write # Auto-create labels missing from the repository
+    uses: github-community-projects/ospo-reusable-workflows/.github/workflows/auto-labeler-fork-apply.yaml@60ed57f0f0abe2be3f64659b0670aebd7c48ae68 # v2.5.0
+    with:
+      config-name: release-drafter.yml
+      deny-labels: "release"
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}

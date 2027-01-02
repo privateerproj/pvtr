@@ -77,7 +77,8 @@ func newFakeHub(t *testing.T) *fakeHub {
 		plugins: map[string]pluginRecord{},
 		index:   []byte(`{"schemaVersion":2,"mediaType":"` + mediaTypeIndex + `","manifests":[]}`),
 	}
-	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
+	h.srv = httptest.NewUnstartedServer(http.HandlerFunc(h.serve))
+	h.srv.Start()
 	t.Cleanup(h.srv.Close)
 	return h
 }

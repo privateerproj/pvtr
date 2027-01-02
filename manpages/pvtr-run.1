@@ -38,16 +38,8 @@ Use -l info to see each check as it runs.
 	Named service to execute from the config (alias for --target)
 
 .PP
-\fB--silent\fP[=false]
-	Only show essential log information
-
-.PP
 \fB--target\fP=""
 	Named target to execute from the config
-
-.PP
-\fB-t\fP, \fB--test-suites\fP="default"
-	Named set of test sets to execute from the plugin
 
 .PP
 \fB--write\fP[=true]
@@ -68,7 +60,7 @@ Use -l info to see each check as it runs.
 
 .PP
 \fB-c\fP, \fB--config\fP=""
-	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml; a ./config.yml found through fallback cannot set ai_base_url, autoinstall, binaries-path or hub-url, or turn off require-signed-plugins)
 
 .PP
 \fB-h\fP, \fB--help\fP[=false]
