@@ -184,6 +184,7 @@ pvtr run -l info
 pvtr logs at `error` level by default, so a run where every check passes prints nothing. `-l info` prints each passing check as well. If the config is missing a var the plugin requires, the run stops before any check with `missing required variables: [...]`.
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
+Use `pvtr run -o junit` for JUnit XML (`<target>.xml`) or `-o markdown` for a Markdown report (`<target>.md`).
 
 To summarize them, run `pvtr results`. It prints each target's result and control counts, then the controls that failed or need review, with their messages and recommendations. Add `--status all` to list every control, or `--json` for scripts. It exits with status 1 when a control failed or needs review, the same as `pvtr run`, so it can gate CI; `--fail-on failed` ignores Needs Review and `--fail-on none` turns the gate off.
 

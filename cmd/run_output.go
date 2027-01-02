@@ -27,8 +27,13 @@ func checkWriteDirectory(report *validationReport, key string, targets []string)
 	if format != "" && !slices.Contains(validOutputTypes, format) {
 		return false, false // the configuration check explains the unsupported format
 	}
-	if format == "" || format == "gemara" {
+	switch format {
+	case "", "gemara":
 		format = "yaml"
+	case "junit":
+		format = "xml"
+	case "markdown":
+		format = "md"
 	}
 	dir := writeDirectory()
 	unsearchable := cannotSearch(dir)
