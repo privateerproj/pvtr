@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TemplatesEnv names the plugin-generator-templates checkout to generate from.
@@ -56,6 +57,7 @@ var pinnedModules = []string{
 const (
 	testPass      = 0
 	testFail      = 1
+	aborted       = 2
 	internalError = 3
 	badUsage      = 4
 )
@@ -401,6 +403,48 @@ func TestLocalPlugin(t *testing.T) {
 		}
 		if got := readResults(t, files[0]).suite(t, catalogID).requirement(t, "E2E.C01.TR01").Result; got != "Failed" {
 			t.Errorf("E2E.C01.TR01 = %q under debug, want Failed", got)
+		}
+	})
+
+	// An interrupt asks the running plugin to stop and waits for it, instead
+	// of exiting and leaving it running.
+	t.Run("an interrupted run waits for the plugin to stop", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("an interrupt cannot be sent to a process on Windows")
+		}
+		busy := filepath.Join(t.TempDir(), "busy")
+		cfg := e.config(t, "json", target{name: "busy", vars: map[string]string{"outcome": "slow", "busy_file": busy}})
+		cmd := exec.Command(e.binary, "--binaries-path", e.bin, "--hub-url", unreachableHub, "run", "-c", cfg)
+		cmd.Dir = e.work
+		cmd.Env = e.environ
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(busy); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatalf("the plugin never started its control:\n%s", stderr.String())
+			}
+		}
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			t.Fatal(err)
+		}
+		err := cmd.Wait()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != aborted {
+			t.Fatalf("pvtr returned %v, want exit %d:\n%s", err, aborted, stderr.String())
+		}
+		if _, err := os.Stat(busy + ".done"); err != nil {
+			t.Errorf("pvtr exited before the plugin finished its control and stopped:\n%s", stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "interrupted") {
+			t.Errorf("stderr does not say the plugin was interrupted:\n%s", stderr.String())
 		}
 	})
 
