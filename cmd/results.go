@@ -53,7 +53,8 @@ func (c *CLI) addResultsCmd() {
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Summarize the results of the last run.",
 		Long: `Summarize the result files pvtr run wrote: the overall result and the count of
-controls by result for each target, then the details of each failed control.
+controls by result for each target, then the details of each control that
+fails the --fail-on gate.
 
 Results are read from the given directory, else from write-directory in the
 config, else from ./evaluation_results. Each target's results are expected at
@@ -68,7 +69,7 @@ a result file that cannot be read, or a target with no results to summarize
 evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 		Example: `  pvtr results
   pvtr results --status all
-  pvtr results --target my-repo --fail-on needs-review
+  pvtr results --target my-repo --fail-on failed
   pvtr results ci-results --json`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -84,13 +85,21 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 			failOn, _ := cmd.Flags().GetString("fail-on")
 			asJSON, _ := cmd.Flags().GetBool("json")
 
-			show, ok := statusFlagValues[status]
-			if !ok {
-				return newBadUsageErrorNoUsage(fmt.Errorf("invalid --status %q: use one of %s", status, flagChoices(statusFlagValues)))
-			}
 			failing, ok := failOnFlagValues[failOn]
 			if !ok {
 				return newBadUsageErrorNoUsage(fmt.Errorf("invalid --fail-on %q: use one of %s", failOn, flagChoices(failOnFlagValues)))
+			}
+			// Without --status, list the controls that fail the gate, so an exit
+			// status of 1 always comes with the controls behind it. --fail-on
+			// none fails on nothing, so it lists the failed controls.
+			show := failing
+			if status != "" {
+				show, ok = statusFlagValues[status]
+				if !ok {
+					return newBadUsageErrorNoUsage(fmt.Errorf("invalid --status %q: use one of %s", status, flagChoices(statusFlagValues)))
+				}
+			} else if show == nil {
+				show = statusFlagValues["failed"]
 			}
 
 			// The SDK reads and summarizes the files; this command only chooses
@@ -142,8 +151,8 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 	}
 
 	resultsCmd.Flags().String("target", "", "Only summarize this target")
-	resultsCmd.Flags().String("status", "failed", "Which controls to list in detail: failed, needs-review, not-run, passed, not-applicable, or all")
-	resultsCmd.Flags().String("fail-on", "failed", "Exit with status 1 when a control has this result or worse: failed, needs-review, or none")
+	resultsCmd.Flags().String("status", "", "Which controls to list in detail: failed, needs-review, not-run, passed, not-applicable, or all (default: the controls --fail-on counts)")
+	resultsCmd.Flags().String("fail-on", "needs-review", "Exit with status 1 when a control has this result or worse: needs-review, failed, or none")
 	resultsCmd.Flags().Bool("json", false, "Print the full summary as JSON")
 
 	c.rootCmd.AddCommand(resultsCmd)
