@@ -33,6 +33,8 @@ func TestValidateConfig_ChecksExactRunOutputPaths(t *testing.T) {
 		{name: "normalized JSON", format: " JSON ", blocked: []string{"a.json", "a.yaml"}, want: []string{"a.json"}},
 		{name: "gemara uses yaml path", format: "gemara", blocked: []string{"a.yaml", "a.gemara"}, want: []string{"a.yaml"}},
 		{name: "sarif", format: "sarif", blocked: []string{"a.sarif", "a.json"}, want: []string{"a.sarif"}},
+		{name: "junit uses XML path", format: "junit", blocked: []string{"a.xml", "a.junit"}, want: []string{"a.xml"}},
+		{name: "markdown uses MD path", format: "markdown", blocked: []string{"a.md", "a.markdown"}, want: []string{"a.md"}},
 		{name: "environment chooses output", format: "json", envFormat: "sarif", blocked: []string{"a.json", "a.sarif"}, want: []string{"a.sarif"}},
 		{name: "other formats are ignored", format: "json", blocked: []string{"a.yaml", "a.sarif"}},
 		{name: "write disabled", configTail: "write: false\n", blocked: []string{"a.log", "a.yaml"}},
@@ -205,6 +207,8 @@ func TestRunPreflight_UsesEffectiveOutputFormat(t *testing.T) {
 		{name: "flag overrides config", format: "yaml", flags: []string{"-o", "sarif"}, blocked: "a.sarif", wantFailure: true},
 		{name: "flag ignores unused format", format: "yaml", flags: []string{"-o", "sarif"}, blocked: "a.yaml"},
 		{name: "gemara follows YAML disk convention", flags: []string{"-o", "gemara"}, blocked: "a.yaml", wantFailure: true},
+		{name: "junit follows XML disk convention", flags: []string{"-o", "junit"}, blocked: "a.xml", wantFailure: true},
+		{name: "markdown follows MD disk convention", flags: []string{"-o", "markdown"}, blocked: "a.md", wantFailure: true},
 		{name: "environment overrides config", format: "yaml", envOutput: "json", blocked: "a.json", wantFailure: true},
 		{name: "flag overrides environment too", format: "yaml", envOutput: "json", flags: []string{"-o", "sarif"}, blocked: "a.json"},
 	} {

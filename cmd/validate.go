@@ -68,7 +68,7 @@ const (
 // A loglevel outside validLogLevels does not stop a run: hclog just falls back
 // to its default level.
 var (
-	validOutputTypes = []string{"yaml", "json", "sarif", "gemara"}
+	validOutputTypes = []string{"yaml", "json", "sarif", "gemara", "junit", "markdown"}
 	validLogLevels   = []string{"trace", "debug", "info", "warn", "error", "off"}
 )
 

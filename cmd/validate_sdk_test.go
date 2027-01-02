@@ -172,7 +172,7 @@ func TestSDKMirror_Concurrency(t *testing.T) {
 
 // validate accepts an output type exactly when config.NewConfig does.
 func TestSDKMirror_OutputTypes(t *testing.T) {
-	for _, output := range append(slices.Clone(validOutputTypes), "xml", "text", "SARIF", " json ") {
+	for _, output := range []string{"yaml", "json", "sarif", "gemara", "junit", "markdown", "xml", "text", "SARIF", " json "} {
 		t.Run(output, func(t *testing.T) {
 			viper.Reset()
 			t.Cleanup(viper.Reset)

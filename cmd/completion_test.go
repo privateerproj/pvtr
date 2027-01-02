@@ -93,7 +93,7 @@ func TestCompletion(t *testing.T) {
 		{"version once @ is typed", []string{"uninstall", "local/tool@"}, []string{"local/tool@1.0.0"}},
 		{"verify", []string{"verify", ""}, all},
 		{"verify skips named", []string{"verify", "local/tool", ""}, all[1:]},
-		{"output", []string{"run", "--output", ""}, []string{"yaml", "json", "sarif", "gemara"}},
+		{"output", []string{"run", "--output", ""}, []string{"yaml", "json", "sarif", "gemara", "junit", "markdown"}},
 		{"output short", []string{"run", "-o", "s"}, []string{"sarif"}},
 		{"loglevel", []string{"-l", ""}, []string{"trace", "debug", "info", "warn", "error", "off"}},
 		{"loglevel on a command", []string{"verify", "--loglevel", "w"}, []string{"warn"}},
