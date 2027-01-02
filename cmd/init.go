@@ -421,14 +421,6 @@ func listOrPlaceholder(values []string, placeholder, hint string) *yaml.Node {
 	return seq
 }
 
-// writeInitConfig writes data to path with owner-only permissions, since the
-// config is where plugin tokens go. Without force it refuses to replace an
-// existing file; the check and the create are one atomic open, so it cannot
-// race another writer. With force it writes a temp file and renames it over
-// path, so the result is always a new 0600 file: an old file's wider mode is
-// not kept, a symlink at path is replaced rather than followed, and a failed
-// write leaves the old config as it was. Missing parent directories are
-// created first.
 // sanitizedError preserves err's unwrap chain while stripping control
 // characters from the text returned by Error(), so callers can still inspect
 // errors.Is/errors.As without emitting raw terminal escapes or flattening
@@ -448,6 +440,14 @@ func wrapSanitized(prefix string, err error) error {
 	}
 }
 
+// writeInitConfig writes data to path with owner-only permissions, since the
+// config is where plugin tokens go. Without force it refuses to replace an
+// existing file; the check and the create are one atomic open, so it cannot
+// race another writer. With force it writes a temp file and renames it over
+// path, so the result is always a new 0600 file: an old file's wider mode is
+// not kept, a symlink at path is replaced rather than followed, and a failed
+// write leaves the old config as it was. Missing parent directories are
+// created first.
 func writeInitConfig(path string, data []byte, force bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return wrapSanitized("creating config directory", err)
