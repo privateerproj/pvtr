@@ -57,7 +57,9 @@ func TestWriteCompletions_ScriptsParse(t *testing.T) {
 			continue
 		}
 		ran++
-		if out, err := exec.Command(path, "-n", filepath.Join(dir, file)).CombinedOutput(); err != nil {
+		cmd := exec.Command(path, "-n", file)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%s -n %s: %v\n%s", shell, file, err, out)
 		}
 	}

@@ -18,7 +18,7 @@ config           the checks of pvtr config validate, on the config pvtr run woul
 binaries-path    the plugins directory exists and is writable
 plugins          the installed plugins pvtr env lists, from plugins.json
 plugin-binaries  every installed version's binary matches the digest recorded at install
-write-directory  the results directory can be created and written to
+write-directory  log and result paths for the selected targets, skipped when writes are disabled
 hub              grc.store answers, for pvtr install and list --installable
 ```
 
@@ -46,7 +46,7 @@ pvtr doctor --json
 ```text
       --autoinstall[=true|false]              Before a run, install any config-requested plugins that are not yet installed
   -b, --binaries-path string                  Path to the directory where plugins are installed (default "~/.privateer/bin")
-  -c, --config string                         Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+  -c, --config string                         Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml; a ./config.yml found through fallback cannot set ai_base_url, autoinstall, binaries-path or hub-url, or turn off require-signed-plugins)
   -h, --help[=true|false]                     Give me a heading! Help for the specified command
       --hub-url string                        grc.store hub base URL; the registry host is discovered from it (default "https://hub.grc.store")
   -l, --loglevel string                       Log level (trace, debug, info, warn, error, off) (default "error")

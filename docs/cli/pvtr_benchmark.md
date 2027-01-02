@@ -12,7 +12,7 @@ pvtr benchmark <plugin-binary> [flags]
 
 Run a plugin once with benchmark instrumentation enabled and print a breakdown of where the time went: payload retrieval (the loader) separately from each individual assessment step, using monotonic sub-millisecond durations.
 
-Takes the path to a compiled plugin binary — the plugin runs as a separate process, so build it first (`make build`, or `go build -o \<name\> .`) and pass the resulting executable. The named --target (or its legacy alias --service) must exist in the config file so the plugin has its vars, catalogs, and applicability.
+Takes the path to a compiled plugin binary — the plugin runs as a separate process, so build it first (`make build`, or `go build -o \<name\> .`) and pass the resulting executable. The named --target (or its legacy alias --service) must exist in the config file so the plugin has its vars, catalogs, and applicability. With --json, the report goes to stdout and plugin console output goes to stderr.
 
 ## Flags
 
@@ -29,7 +29,7 @@ Takes the path to a compiled plugin binary — the plugin runs as a separate pro
 ```text
       --autoinstall[=true|false]              Before a run, install any config-requested plugins that are not yet installed
   -b, --binaries-path string                  Path to the directory where plugins are installed (default "~/.privateer/bin")
-  -c, --config string                         Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+  -c, --config string                         Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml; a ./config.yml found through fallback cannot set ai_base_url, autoinstall, binaries-path or hub-url, or turn off require-signed-plugins)
   -h, --help[=true|false]                     Give me a heading! Help for the specified command
       --hub-url string                        grc.store hub base URL; the registry host is discovered from it (default "https://hub.grc.store")
   -l, --loglevel string                       Log level (trace, debug, info, warn, error, off) (default "error")

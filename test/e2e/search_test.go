@@ -76,8 +76,8 @@ func TestHub_Search(t *testing.T) {
 		h.mu.Unlock()
 
 		r := e.run(t, nil, "--hub-url", h.URL(), "search")
-		if r.code != testFail {
-			t.Fatalf("want exit %d:\n%s", testFail, r)
+		if r.code != internalError {
+			t.Fatalf("want exit %d:\n%s", internalError, r)
 		}
 		if r.stdout != "" {
 			t.Errorf("expected empty stdout on hub failure:\n%s", r)
