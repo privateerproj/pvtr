@@ -1020,6 +1020,15 @@ func checkPolicy(report *validationReport, scope, key, name string, reported map
 	}
 }
 
+// targetPolicyValues returns the target policy value, falling back to the
+// corresponding top-level list as the SDK does.
+func targetPolicyValues(key, name, field string) []string {
+	if values := viper.GetStringSlice(key + "." + name + ".policy." + field); len(values) > 0 {
+		return values
+	}
+	return viper.GetStringSlice("policy." + field)
+}
+
 // checkPolicyCommas reports policy values that hold a comma. A policy field
 // written as one string, such as "a, b", is split on spaces only, so pvtr run asks the plugin for "a," and the plugin
 // stops the run because nothing matches. No catalog id or applicability
