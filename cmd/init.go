@@ -421,6 +421,25 @@ func listOrPlaceholder(values []string, placeholder, hint string) *yaml.Node {
 	return seq
 }
 
+// sanitizedError preserves err's unwrap chain while stripping control
+// characters from the text returned by Error(), so callers can still inspect
+// errors.Is/errors.As without emitting raw terminal escapes or flattening
+// multi-line errors in PrintErrln.
+type sanitizedError struct {
+	msg string
+	err error
+}
+
+func (e *sanitizedError) Error() string { return e.msg }
+func (e *sanitizedError) Unwrap() error { return e.err }
+
+func wrapSanitized(prefix string, err error) error {
+	return &sanitizedError{
+		msg: prefix + ": " + printableText(err.Error()),
+		err: err,
+	}
+}
+
 // writeInitConfig writes data to path with owner-only permissions, since the
 // config is where plugin tokens go. Without force it refuses to replace an
 // existing file; the check and the create are one atomic open, so it cannot
@@ -431,30 +450,33 @@ func listOrPlaceholder(values []string, placeholder, hint string) *yaml.Node {
 // created first.
 func writeInitConfig(path string, data []byte, force bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating config directory: %s", printableText(err.Error()))
+		return wrapSanitized("creating config directory", err)
 	}
 	if force {
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			return fmt.Errorf("creating config: %s is a directory", printableText(path))
 		}
 		if err := utils.WriteFileAtomic(path, data, 0o600); err != nil {
-			return fmt.Errorf("writing config: %s", printableText(err.Error()))
+			return wrapSanitized("writing config", err)
 		}
 		return nil
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s already exists; pass --force to overwrite it", printableText(path))
+		return &sanitizedError{
+			msg: fmt.Sprintf("%s already exists; pass --force to overwrite it", printableText(path)),
+			err: err,
+		}
 	}
 	if err != nil {
-		return fmt.Errorf("creating config: %s", printableText(err.Error()))
+		return wrapSanitized("creating config", err)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("writing config: %s", printableText(err.Error()))
+		return wrapSanitized("writing config", err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("writing config: %s", printableText(err.Error()))
+		return wrapSanitized("writing config", err)
 	}
 	return nil
 }
@@ -469,6 +491,8 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 
 	configFlag := " -c <saved-config-path>"
 	if path != initStdoutPath {
+		// Strip control characters so the hint cannot emit terminal escapes,
+		// even though the printed -c argument will not match a path containing them.
 		configFlag = " -c " + shellQuote(printableText(path))
 		if shadow := shadowingConfig(); filepath.Clean(path) == defaultInitPath && shadow != "" {
 			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", printableText(shadow), defaultInitPath)
