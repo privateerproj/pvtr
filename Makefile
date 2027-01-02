@@ -67,6 +67,7 @@ ifndef PVTR_IN_MAKEFILE_TEST
 endif
 	@bash ./test/install_test.sh
 	@bash ./test/update_formula_test.sh
+	@bash ./test/integration_token_test.sh
 endif
 	@go vet ./...
 	@go test ./...

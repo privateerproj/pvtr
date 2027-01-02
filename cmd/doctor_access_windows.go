@@ -11,3 +11,9 @@ package cmd
 func canCreateIn(string) error {
 	return errWriteAccessNotChecked
 }
+
+// canSearch reports errWriteAccessNotChecked, as canCreateIn does: access is
+// decided by ACLs, which only trying would test.
+func canSearch(string) error {
+	return errWriteAccessNotChecked
+}

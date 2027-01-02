@@ -118,6 +118,30 @@ func TestPortableDefaults(t *testing.T) {
 	}
 }
 
+// A user with no home directory, as in a container run with --user, gets a
+// filesystem root as home, which every absolute default is under.
+func TestPortableDefaults_RootHome(t *testing.T) {
+	home := filepath.VolumeName(os.TempDir()) + string(filepath.Separator)
+	root := &cobra.Command{Use: "pvtr"}
+	root.PersistentFlags().String("binaries-path", filepath.Join(home, ".privateer", "bin"), "")
+	root.PersistentFlags().String("home", home, "")
+	root.PersistentFlags().String("rel", "evaluation_results", "")
+	root.PersistentFlags().String("url", "https://hub.grc.store", "")
+
+	PortableDefaults(root, home)
+
+	for flag, want := range map[string]string{
+		"binaries-path": "~/.privateer/bin",
+		"home":          "~",
+		"rel":           "evaluation_results",
+		"url":           "https://hub.grc.store",
+	} {
+		if got := root.PersistentFlags().Lookup(flag).DefValue; got != want {
+			t.Errorf("--%s default = %q, want %q", flag, got, want)
+		}
+	}
+}
+
 // The real binary always has a version, so its root help lists --version.
 func TestReferenceRoot_HasTheVersionFlag(t *testing.T) {
 	for _, p := range referencePages(t) {

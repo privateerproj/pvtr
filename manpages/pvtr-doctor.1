@@ -18,7 +18,7 @@ pvtr             which pvtr binary is running, and whether another one comes fir
   binaries-path    the plugins directory exists and is writable
   plugins          the installed plugins pvtr env lists, from plugins.json
   plugin-binaries  every installed version's binary matches the digest recorded at install
-  write-directory  the results directory can be created and written to
+  write-directory  log and result paths for the selected targets, skipped when writes are disabled
   hub              grc.store answers, for pvtr install and list --installable
 
 .PP
@@ -50,7 +50,7 @@ check fails, so it also works as a CI step.
 
 .PP
 \fB-c\fP, \fB--config\fP=""
-	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+	Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml; a ./config.yml found through fallback cannot set ai_base_url, autoinstall, binaries-path or hub-url, or turn off require-signed-plugins)
 
 .PP
 \fB-h\fP, \fB--help\fP[=false]

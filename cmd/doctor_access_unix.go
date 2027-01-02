@@ -16,3 +16,9 @@ const (
 func canCreateIn(dir string) error {
 	return syscall.Access(dir, accessWrite|accessExecute)
 }
+
+// canSearch reports whether the current user may reach entries in dir, which
+// needs search permission on it.
+func canSearch(dir string) error {
+	return syscall.Access(dir, accessExecute)
+}

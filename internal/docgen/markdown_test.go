@@ -318,3 +318,37 @@ func TestIsPageName(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteMarkdown_RefusesSymlinkOutputDir(t *testing.T) {
+	for _, trailing := range []bool{false, true} {
+		name := "no trailing separator"
+		if trailing {
+			name = "with trailing separator"
+		}
+		t.Run(name, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "outside")
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(t.TempDir(), "docs")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("cannot create a symlink here: %v", err)
+			}
+			dir := link
+			if trailing {
+				dir += string(filepath.Separator)
+			}
+			err := WriteMarkdown(testTree(), dir)
+			if err == nil || !strings.Contains(err.Error(), "is a link") {
+				t.Fatalf("WriteMarkdown(%q) = %v, want link refusal error", dir, err)
+			}
+			entries, readErr := os.ReadDir(target)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Errorf("wrote %d files through symlink into %s", len(entries), target)
+			}
+		})
+	}
+}
