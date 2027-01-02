@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	yaml "go.yaml.in/yaml/v3"
+	"golang.org/x/mod/semver"
 
 	"github.com/privateerproj/privateer-sdk/command"
 	"github.com/privateerproj/privateer-sdk/command/harness"
@@ -48,11 +49,11 @@ const (
 //   - autoinstallBlocker: mirrors the manifest load check of the autoinstall
 //     preflight (install.FromConfig); coordinate validation calls
 //     harness.ValidateCoordinate directly.
-//   - lookupManifestPlugin, missingBinaryHint, missingPluginInstallHint: manifest
-//     entry resolution (command.PluginPkg.getBinary via manifest.FindVersion /
-//     manifest.Latest), Coordinate classification from command.reinstallHint
-//     (non-empty Coordinate uses coord@version; empty Coordinate is
-//     non-grc.store), and suppressing --local guidance when
+//   - lookupManifestPlugin, missingBinaryHint, missingPluginInstallHint,
+//     refusedPluginHint: manifest entry resolution (command.PluginPkg.getBinary
+//     via manifest.FindVersion / manifest.Latest), Coordinate classification
+//     from command.reinstallHint (non-empty Coordinate uses coord@version; empty
+//     Coordinate is non-grc.store), and suppressing --local guidance when
 //     config.RequireSignedPlugins is true (matching install.Local); pvtr adds
 //     --local, filename, and plugin: update guidance on top of that.
 //   - checkPluginInstalled (!pkg.Installed error check), localBinaryName,
@@ -148,7 +149,9 @@ but do not stop a run, such as the legacy services key, an unknown loglevel, an
 empty write-directory, or a missing plugin that autoinstall will install. With
 autoinstall on, a missing plugin is still an error when the installer would refuse it before reaching
 grc.store: a coordinate it does not accept (a bare name, or the reserved
-local/ and catalogs/ namespaces), or a plugins.json it cannot read.
+local/ and catalogs/ namespaces), a plugins.json it cannot read, or a plugin
+already in plugins.json that require-signed-plugins refuses, since autoinstall
+never replaces an installed plugin.
 
 The config is read the same way as for pvtr run: --config, else ./config.yml,
 else ~/.privateer/config.yml, with PVTR_* environment variables applied on
@@ -581,6 +584,13 @@ func envVarKey(s string) string {
 func checkPluginInstalled(report *validationReport, scope, plugin, version, target string) {
 	pkg := harness.NewPluginPkg(plugin, version, target)
 	if !pkg.Installed && config.AutoInstall() {
+		// A plugin listed in plugins.json that signing refused is not
+		// missing: the preflight only installs plugins absent from the
+		// manifest, so autoinstall will never replace it.
+		if errors.Is(pkg.Error, command.ErrPluginVerification) {
+			report.add(severityError, scope, "%v%s", pkg.Error, refusedPluginHint(config.GetBinariesPath(), plugin, version))
+			return
+		}
 		// pvtr run installs missing plugins before it starts, so this only
 		// fails later if the install itself does, except where the preflight
 		// refuses before trying.
@@ -756,6 +766,23 @@ func missingPluginInstallHint(plugin, version, binariesPath string, requireSigne
 	return ""
 }
 
+// refusedPluginHint returns the guidance for a plugin that
+// require-signed-plugins refused while autoinstall is on. autoinstall only
+// installs plugins missing from plugins.json, so it never replaces a refused
+// entry: the plugin must be reinstalled, or the policy turned off. The reinstall
+// command comes from the manifest entry, like missingBinaryHint, so it includes
+// --binaries-path and --hub-url and handles an entry with no coordinate.
+func refusedPluginHint(binariesPath, plugin, version string) string {
+	option := binariesPathOption(binariesPath)
+	hub := hubURLFlag(harness.HubURL())
+	reinstall := "reinstall it from its grc.store coordinate"
+	entry, ok, err := lookupManifestPlugin(binariesPath, plugin, version, "")
+	if err == nil && ok {
+		reinstall = manifestReinstallHint(entry, option, hub, true)
+	}
+	return "; autoinstall will not replace an installed plugin; " + reinstall + ", or turn off require-signed-plugins"
+}
+
 // binariesPathOption returns the --binaries-path option a suggested pvtr
 // install needs to install into binariesPath, the directory pvtr looked in.
 // A plain pvtr install takes its directory from the config it finds on its
@@ -848,6 +875,14 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 		}
 		return "reinstall it from its original local binary or grc.store coordinate"
 	}
+	return manifestReinstallHint(entry, option, hub, requireSigned)
+}
+
+// manifestReinstallHint builds the reinstall instruction for a manifest entry,
+// mirroring the SDK's Coordinate classification (grc.store vs non-grc.store in
+// command.reinstallHint) and omitting --local options when requireSigned is
+// true.
+func manifestReinstallHint(entry manifestPlugin, option, hub string, requireSigned bool) string {
 	if entry.Coordinate == "" {
 		if !requireSigned {
 			if binName, isLocal := localBinaryName(entry.Name); isLocal {
@@ -872,7 +907,9 @@ func missingBinaryHint(binariesPath, plugin, version, binaryPath string, require
 
 // lookupManifestPlugin mirrors command.PluginPkg.getBinary's manifest lookup
 // (manifest.FindVersion when version is set, or matching the resolved
-// binaryPath selected by manifest.Latest when version is empty).
+// binaryPath selected by manifest.Latest when version is empty). With no
+// version and no binaryPath it selects the entry manifest.Latest picks, which
+// lets a caller that only knows the refused plugin's name find its entry.
 func lookupManifestPlugin(binariesPath, plugin, version, binaryPath string) (manifestPlugin, bool, error) {
 	entries, err := loadManifestPlugins(binariesPath)
 	if err != nil {
@@ -891,6 +928,13 @@ func lookupManifestPlugin(binariesPath, plugin, version, binaryPath string) (man
 			}
 			continue
 		}
+		if binaryPath == "" {
+			if !found || compareManifestVersions(entry.Version, match.Version) > 0 {
+				match = entry
+				found = true
+			}
+			continue
+		}
 		if filepath.Clean(filepath.Join(binariesPath, entry.BinaryPath)) == wantPath {
 			if !found || (match.Coordinate == "" && entry.Coordinate != "") {
 				match = entry
@@ -899,6 +943,37 @@ func lookupManifestPlugin(binariesPath, plugin, version, binaryPath string) (man
 		}
 	}
 	return match, found, nil
+}
+
+// compareManifestVersions mirrors privateer-sdk's manifest sortVersions (not
+// exported), so lookupManifestPlugin selects the same entry as manifest.Latest.
+func compareManifestVersions(a, b string) int {
+	av, bv := semverize(a), semverize(b)
+	aValid, bValid := semver.IsValid(av), semver.IsValid(bv)
+	var c int
+	switch {
+	case aValid && bValid:
+		c = semver.Compare(av, bv)
+	case aValid:
+		c = 1
+	case bValid:
+		c = -1
+	default:
+		c = strings.Compare(a, b)
+	}
+	if c != 0 {
+		return c
+	}
+	return strings.Compare(a, b)
+}
+
+// semverize prefixes a bare version with "v", matching the SDK package, which
+// requires the leading "v".
+func semverize(v string) string {
+	if strings.HasPrefix(v, "v") {
+		return v
+	}
+	return "v" + v
 }
 
 func pluginCoordinateRef(plugin, version string) string {
