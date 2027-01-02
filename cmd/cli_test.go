@@ -42,6 +42,7 @@ func TestNewCLI_RegistersAllSubcommands(t *testing.T) {
 		"outdated",
 		"info",
 		"publish",
+		"results",
 		"login",
 		"logout",
 		"benchmark",

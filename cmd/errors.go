@@ -49,6 +49,15 @@ func newBadUsageErrorNoUsage(err error) error {
 	}
 }
 
+// newNoTestsError is an error that exits with command.NoTests: nothing was
+// evaluated, so there is nothing to pass.
+func newNoTestsError(format string, args ...any) error {
+	return &exitCodeError{
+		code: int(command.NoTests),
+		err:  fmt.Errorf(format, args...),
+	}
+}
+
 func newSilentExitError(code int) error {
 	return &exitCodeError{
 		code:   code,
