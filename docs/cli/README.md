@@ -8,6 +8,7 @@ Run `pvtr <command> --help` for the same text in a terminal.
 | --- | --- |
 | [pvtr](pvtr.md) | Run security and compliance checks with plugins |
 | [pvtr benchmark](pvtr_benchmark.md) | Time a plugin's payload retrieval and every step, and print a cost breakdown. |
+| [pvtr compare](pvtr_compare.md) | Compare two runs' results and list the requirements whose result changed. |
 | [pvtr completion](pvtr_completion.md) | Generate the autocompletion script for the specified shell |
 | [pvtr completion bash](pvtr_completion_bash.md) | Generate the autocompletion script for bash |
 | [pvtr completion fish](pvtr_completion_fish.md) | Generate the autocompletion script for fish |
