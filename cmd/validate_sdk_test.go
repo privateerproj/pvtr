@@ -64,18 +64,23 @@ func TestSDKMirror_AutoinstallPreflight(t *testing.T) {
 	t.Cleanup(hub.Close)
 
 	cases := []struct {
-		name, plugin string
-		corrupt      bool // plugins.json cannot be parsed
+		name, plugin, version string
+		corrupt               bool // plugins.json cannot be parsed
 	}{
-		{"installable", "acme/absent", false},
-		{"installable with dots", "acme.io/scanner_v2", false},
-		{"bare name", "scanner", false},
-		{"reserved local", "local/foo", false},
-		{"reserved catalogs, any case", "CATALOGS/foo", false},
-		{"invalid namespace", "-acme/foo", false},
-		{"invalid plugin id", "acme/foo/bar", false},
-		{"empty plugin id", "acme/", false},
-		{"unreadable plugins.json", "acme/absent", true},
+		{"installable", "acme/absent", "", false},
+		{"installable with dots", "acme.io/scanner_v2", "", false},
+		{"installable with valid version", "acme/absent", "1.2.3", false},
+		{"invalid version with slash", "acme/absent", "1.0/bad", false},
+		{"invalid version with at", "acme/absent", "1.0.0@extra", false},
+		{"invalid version with traversal", "acme/absent", "../1.0", false},
+		{"invalid version leading dash", "acme/absent", "-1.0", false},
+		{"bare name", "scanner", "", false},
+		{"reserved local", "local/foo", "", false},
+		{"reserved catalogs, any case", "CATALOGS/foo", "", false},
+		{"invalid namespace", "-acme/foo", "", false},
+		{"invalid plugin id", "acme/foo/bar", "", false},
+		{"empty plugin id", "acme/", "", false},
+		{"unreadable plugins.json", "acme/absent", "", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -83,7 +88,11 @@ func TestSDKMirror_AutoinstallPreflight(t *testing.T) {
 			if c.corrupt {
 				writeManifest(t, dir, "{not json")
 			}
-			loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: "+c.plugin+"\n"+validPolicy, dir)
+			versionLine := ""
+			if c.version != "" {
+				versionLine = "    version: " + c.version + "\n"
+			}
+			loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: "+c.plugin+"\n"+versionLine+validPolicy, dir)
 			viper.Set("hub-url", hub.URL)
 
 			validateRefuses := hasError(validateConfig(""), "targets.one")
@@ -101,6 +110,34 @@ func TestSDKMirror_AutoinstallPreflight(t *testing.T) {
 			}
 		})
 	}
+
+	// A plugin that is installed but refused by require-signed-plugins is not
+	// missing, so the preflight does not install it: validate must agree with
+	// the run that refuses it offline instead of promising an autoinstall.
+	t.Run("refused by require-signed-plugins", func(t *testing.T) {
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/unsigned", Version: "1.0.0", BinaryPath: "unsigned", Coordinate: "acme/unsigned"},
+		})
+		loadConfig(t, "autoinstall: true\nrequire-signed-plugins: true\ntargets:\n  one:\n    plugin: acme/unsigned\n"+validPolicy, dir)
+		viper.Set("hub-url", hub.URL)
+
+		validateRefuses := hasError(validateConfig(""), "targets.one")
+
+		before := requests.Load()
+		pkg := harness.NewPluginPkg("acme/unsigned", config.GetServiceVersion("one"), "one")
+		pkg.Requested = true
+		if code := sdkRun(t, pkg); code != command.BadUsage {
+			t.Fatalf("expected the run to refuse the plugin, got exit code %d", code)
+		}
+		sdkRefusesOffline := requests.Load() == before
+
+		if !sdkRefusesOffline {
+			t.Fatal("expected the run to refuse the plugin without contacting the hub")
+		}
+		if !validateRefuses {
+			t.Errorf("validate reports no error, but the SDK run refuses the plugin:\n%s", messages(validateConfig("")))
+		}
+	})
 }
 
 // validate accepts a concurrency value exactly when run does. A run with a
@@ -571,6 +608,43 @@ func TestSDKMirror_UnreadableBinaryDigest(t *testing.T) {
 		sdkRejectsBadUsage := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
 		if validateRejects || sdkRejectsBadUsage {
 			t.Errorf("validateRejects=%v, sdkRejectsBadUsage=%v; want both false", validateRejects, sdkRejectsBadUsage)
+		}
+	})
+
+	t.Run("tampered symlink outside binaries-path fails both validate and verifyBeforeExec", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		outsideBin := filepath.Join(outsideDir, "outside")
+		if err := os.WriteFile(outsideBin, []byte("#!/bin/sh\necho tampered\n"), 0o755); err != nil {
+			t.Fatalf("write outside bin: %v", err)
+		}
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/linked", Version: "1.0.0", BinaryPath: "linked", Coordinate: "acme/linked", BinaryDigest: doctorBinaryDigest()},
+		}, "linked")
+		link := filepath.Join(plugins, "linked")
+		if err := os.Symlink(outsideBin, link); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/linked\n"+validPolicy, plugins)
+
+		validateRejects := hasError(validateConfig(""), "targets.one")
+		sdkRejects := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
+		if !validateRejects || !sdkRejects {
+			t.Errorf("validateRejects=%v, sdkRejects=%v; want both true", validateRejects, sdkRejects)
+		}
+	})
+
+	t.Run("tampered non-local binaryPath outside binaries-path fails both validate and verifyBeforeExec", func(t *testing.T) {
+		plugins := pluginsDirWithExternalBinary(t, manifestPlugin{
+			Name: "acme/outside", Version: "1.0.0", Coordinate: "acme/outside", BinaryDigest: doctorBinaryDigest(),
+		}, "#!/bin/sh\necho tampered\n")
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/outside\n"+validPolicy, plugins)
+
+		validateRejects := hasError(validateConfig(""), "targets.one")
+		sdkRejects := sdkRun(t, harness.GetPlugins()...) == command.BadUsage
+		if !validateRejects || !sdkRejects {
+			t.Errorf("validateRejects=%v, sdkRejects=%v; want both true", validateRejects, sdkRejects)
 		}
 	})
 }

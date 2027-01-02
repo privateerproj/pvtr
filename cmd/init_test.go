@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -204,6 +206,44 @@ func TestInitPluginRefs_InstalledNonCoordinateVersionPin(t *testing.T) {
 	}
 }
 
+func TestInitPluginRefs_VPrefixedManifestVersionPin(t *testing.T) {
+	dir := t.TempDir()
+	writeManifest(t, dir, `{"plugins":{`+
+		`"local/legacy@v1":{"name":"local/legacy","version":"v1","binaryPath":"legacy"},`+
+		`"local/multi@v2":{"name":"local/multi","version":"v2","binaryPath":"multi-v2"},`+
+		`"local/multi@1.0.0":{"name":"local/multi","version":"1.0.0","binaryPath":"multi-1"}}}`)
+
+	t.Run("v-prefixed pin explains pvtr run lookup", func(t *testing.T) {
+		_, _, err := initPluginRefs([]string{"local/legacy@v1"}, dir)
+		if err == nil {
+			t.Fatal("expected local/legacy@v1 to be refused")
+		}
+		got := err.Error()
+		want := `invalid --plugin value "local/legacy@v1": local/legacy is installed at version v1, which pvtr run cannot look up by pin (it looks up 1); drop @v1`
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("unpinned v-prefixed plugin is accepted", func(t *testing.T) {
+		refs, _, err := initPluginRefs([]string{"local/legacy"}, dir)
+		if err != nil || len(refs) != 1 || refs[0] != "local/legacy" {
+			t.Fatalf("expected local/legacy to be accepted, got %v, %v", refs, err)
+		}
+	})
+
+	t.Run("multiple installed versions are sorted deterministically", func(t *testing.T) {
+		_, _, err := initPluginRefs([]string{"local/multi@3.0.0"}, dir)
+		if err == nil {
+			t.Fatal("expected local/multi@3.0.0 to be refused")
+		}
+		want := `invalid --plugin value "local/multi@3.0.0": local/multi is installed at version 1.0.0, v2, not 3.0.0; drop @3.0.0`
+		if err.Error() != want {
+			t.Fatalf("got %q, want %q", err.Error(), want)
+		}
+	})
+}
+
 func TestInitPluginRefs_FromManifest(t *testing.T) {
 	dir := t.TempDir()
 	writeManifest(t, dir, `{"plugins":{
@@ -303,6 +343,69 @@ func TestRenderInitConfig_Placeholders(t *testing.T) {
 	}
 	if got := strings.Count(string(data), "# TODO:"); got != 2 {
 		t.Errorf("expected 2 TODO comments, got %d:\n%s", got, data)
+	}
+}
+
+func TestInitCmd_BlankPolicyFlagsUsePlaceholders(t *testing.T) {
+	tests := []struct {
+		name          string
+		catalog       string
+		applicability string
+		wantCatalog   string
+		wantApplies   string
+	}{
+		{"blank catalog", "   ", "maturity-1", placeholderCatalog, "maturity-1"},
+		{"blank applicability", "osps-baseline", "\t ", "osps-baseline", placeholderApplicability},
+	}
+	for _, tc := range tests {
+		for _, toFile := range []bool{false, true} {
+			t.Run(tc.name+"/file="+strconv.FormatBool(toFile), func(t *testing.T) {
+				path := "-"
+				if toFile {
+					path = filepath.Join(t.TempDir(), "config.yml")
+				}
+				stdout, stderr, err := runInit(t, t.TempDir(),
+					"--plugin", "openssf/github-repo", "--catalog", tc.catalog,
+					"--applicability", tc.applicability, path)
+				if err != nil {
+					t.Fatalf("init: %v", err)
+				}
+				data, notes := []byte(stdout), stderr
+				if toFile {
+					data, notes = readFile(t, path), stdout
+				}
+				policy := parseGenerated(t, data).Targets["github-repo"].Policy
+				if got := policy.Catalogs; len(got) != 1 || got[0] != tc.wantCatalog {
+					t.Errorf("catalogs = %q, want [%q]", got, tc.wantCatalog)
+				}
+				if got := policy.Applicability; len(got) != 1 || got[0] != tc.wantApplies {
+					t.Errorf("applicability = %q, want [%q]", got, tc.wantApplies)
+				}
+				if !strings.Contains(notes, "Replace the policy placeholders") {
+					t.Errorf("missing placeholder guidance:\n%s", notes)
+				}
+			})
+		}
+	}
+}
+
+func TestInitCmd_MixedBlankPolicyFlagsPreserveValues(t *testing.T) {
+	stdout, stderr, err := runInit(t, t.TempDir(),
+		"--plugin", "openssf/github-repo",
+		"--catalog", "   ", "--catalog", "osps-baseline",
+		"--applicability", "maturity-1", "--applicability", "  ", "-")
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	policy := parseGenerated(t, []byte(stdout)).Targets["github-repo"].Policy
+	if want := []string{"   ", "osps-baseline"}; !slices.Equal(policy.Catalogs, want) {
+		t.Errorf("catalogs = %q, want %q", policy.Catalogs, want)
+	}
+	if want := []string{"maturity-1", "  "}; !slices.Equal(policy.Applicability, want) {
+		t.Errorf("applicability = %q, want %q", policy.Applicability, want)
+	}
+	if strings.Contains(stdout, "# TODO:") || strings.Contains(stderr, "Replace the policy placeholders") {
+		t.Errorf("mixed policy values should not produce placeholder guidance:\nstdout: %s\nstderr: %s", stdout, stderr)
 	}
 }
 
@@ -506,11 +609,27 @@ func TestWriteInitConfig_SymlinkNeedsForce(t *testing.T) {
 	}
 }
 
+func TestWriteInitConfig_CreatesParentDirs(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "ci", "nested", "config.yml")
+		if err := writeInitConfig(path, []byte("a: b\n"), force); err != nil {
+			t.Fatalf("writeInitConfig (force=%v): %v", force, err)
+		}
+		if got := readFile(t, path); string(got) != "a: b\n" {
+			t.Errorf("unexpected content (force=%v): %q", force, got)
+		}
+	}
+}
+
 func TestWriteInitConfig_Errors(t *testing.T) {
 	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]string{
-		"missing parent dir": filepath.Join(dir, "missing", "config.yml"),
-		"path is a dir":      dir,
+		"parent is a file": filepath.Join(file, "config.yml"),
+		"path is a dir":    dir,
 	}
 	for name, path := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -543,8 +662,8 @@ func TestInitCmd_DefaultPathUsesExample(t *testing.T) {
 		"Wrote config.yml with 1 target: github-repo",
 		"pvtr install " + initExamplePlugin,
 		"Replace the policy placeholders",
-		"Check it: pvtr config validate\n",
-		"Run: pvtr run\n",
+		"Check it: pvtr config validate -c config.yml\n",
+		"Run: pvtr run -c config.yml\n",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("expected output to contain %q, got:\n%s", want, stdout)
@@ -596,6 +715,57 @@ func TestInitCmd_SanitizesControlCharacters(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "plug[31mRED[0m") {
 		t.Errorf("expected the sanitized binaries path in the notes, got:\n%s", stdout)
+	}
+}
+
+func TestInitCmd_SanitizesOutputPathAndPluginRef(t *testing.T) {
+	pluginsDir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "cfg\x1b[31mRED\x1b[0m.yml")
+	writeManifest(t, pluginsDir, `{"plugins":{
+		"local/my\u001b[32mplugin@local":{"name":"local/my\u001b[32mplugin","version":"local","binaryPath":"local/my"}
+	}}`)
+
+	stdout, _, err := runInit(t, pluginsDir, path, "--plugin", "local/my\x1b[32mplugin@local")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	if strings.ContainsRune(stdout, 0x1b) {
+		t.Errorf("init printed a raw escape byte:\n%q", stdout)
+	}
+	if !strings.Contains(stdout, "cfg[31mRED[0m.yml") {
+		t.Errorf("expected the sanitized output path in the notes, got:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "Wrote ") || !strings.Contains(stdout, "-c ") {
+		t.Errorf("expected Wrote and next-step -c lines in output, got:\n%s", stdout)
+	}
+	if _, statErr := os.Stat(path); statErr != nil {
+		t.Errorf("expected config file to be written at the raw path %q: %v", path, statErr)
+	}
+
+	_, _, err = runInit(t, pluginsDir, path, "--plugin", "local/my\x1b[32mplugin@local")
+	if err == nil {
+		t.Fatal("expected second init without --force to fail")
+	}
+	if strings.ContainsRune(err.Error(), 0x1b) {
+		t.Errorf("already-exists error printed a raw escape byte: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "cfg[31mRED[0m.yml already exists") {
+		t.Errorf("expected sanitized path in already-exists error, got: %q", err.Error())
+	}
+
+	fileParent := filepath.Join(t.TempDir(), "b\x1b[31mRED")
+	if err := os.WriteFile(fileParent, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mkdirErr := writeInitConfig(filepath.Join(fileParent, "config.yml"), []byte("a: b\n"), false)
+	if mkdirErr == nil {
+		t.Fatal("expected writeInitConfig under a file parent to fail")
+	}
+	if strings.ContainsRune(mkdirErr.Error(), 0x1b) {
+		t.Errorf("creating-config-directory error printed a raw escape byte: %q", mkdirErr.Error())
+	}
+	if !strings.Contains(mkdirErr.Error(), "b[31mRED") {
+		t.Errorf("expected sanitized path in creating-config-directory error, got: %q", mkdirErr.Error())
 	}
 }
 
@@ -719,7 +889,16 @@ func TestPluginInstallCommand(t *testing.T) {
 		{"hub with credentials is not printed", "acme/a", "", false, "https://user:token@mirror.example.invalid", "pvtr install --hub-url <your hub URL> acme/a"},
 		{"hub with a token query is not printed", "acme/a", "", false, "https://mirror.example.invalid?token=s3cret", "pvtr install --hub-url <your hub URL> acme/a"},
 		{"hub with a control character is not printed", "acme/a", "", false, "https://mirror.example.invalid\x1b[31m", "pvtr install --hub-url <your hub URL> acme/a"},
-		{"custom hub with a path and a space", "acme/a", "/tmp/plugins", true, "https://mirror.example.invalid/a b", "pvtr install --binaries-path /tmp/plugins --hub-url 'https://mirror.example.invalid/a b' acme/a"},
+		{"hub with a bell control character is not printed", "acme/a", "", false, "https://mirror.example.invalid\x07", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a non-http scheme is not printed", "acme/a", "", false, "ftp://mirror.example.invalid", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with an empty host is not printed", "acme/a", "", false, "https://", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a trailing question mark is not printed", "acme/a", "", false, "https://mirror.example.invalid?", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a path is not printed", "acme/a", "", false, "https://mirror.example.invalid/team-a", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with a nested path is not printed", "acme/a", "", false, "https://mirror.example.invalid/team-a/hub/", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"hub with an escaped slash path is not printed", "acme/a", "", false, "https://mirror.example.invalid/%2F", "pvtr install --hub-url <your hub URL> acme/a"},
+		{"custom hub with a path and a space is not printed", "acme/a", "/tmp/plugins", true, "https://mirror.example.invalid/a b", "pvtr install --binaries-path /tmp/plugins --hub-url <your hub URL> acme/a"},
+		{"hub with a root path is passed on", "acme/a", "", false, "https://mirror.example.invalid/", "pvtr install --hub-url https://mirror.example.invalid/ acme/a"},
+		{"hub with a port is passed on", "acme/a", "", false, "http://127.0.0.1:8080", "pvtr install --hub-url http://127.0.0.1:8080 acme/a"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1021,5 +1200,186 @@ func TestInitCmd_ConfigBinariesPathPreserved(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("expected %q, got:\n%s", want, stdout)
 		}
+	}
+}
+
+func TestInitCmd_NextStepsExplicitConfigSelection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	tests := []struct {
+		name      string
+		pvtrCfg   string
+		competing string
+		argPath   string
+		wantFlag  string
+	}{
+		{
+			name:     "default config.yml without env or sibling",
+			argPath:  "",
+			wantFlag: "-c config.yml",
+		},
+		{
+			name:     "default config.yml with PVTR_CONFIG set",
+			pvtrCfg:  "old.yml",
+			argPath:  "",
+			wantFlag: "-c config.yml",
+		},
+		{
+			name:      "default config.yml with competing config.json",
+			competing: "config.json",
+			argPath:   "",
+			wantFlag:  "-c config.yml",
+		},
+		{
+			name:     "custom output filename",
+			argPath:  "custom.yml",
+			wantFlag: "-c custom.yml",
+		},
+		{
+			name:     "nested output directory",
+			argPath:  filepath.Join("configs", "assessment.yml"),
+			wantFlag: "-c " + shellQuote(filepath.Join("configs", "assessment.yml")),
+		},
+		{
+			name:     "filename with spaces",
+			argPath:  filepath.Join("configs", "my assessment.yml"),
+			wantFlag: "-c " + shellQuote(filepath.Join("configs", "my assessment.yml")),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			work := t.TempDir()
+			t.Chdir(work)
+
+			if tt.competing != "" {
+				if err := os.WriteFile(tt.competing, []byte(`{"targets":{"competing":{"plugin":"a/competing"}}}`), 0o600); err != nil {
+					t.Fatalf("writing competing config: %v", err)
+				}
+			}
+			if tt.pvtrCfg != "" {
+				oldPath := filepath.Join(work, tt.pvtrCfg)
+				if err := os.WriteFile(oldPath, []byte("targets:\n  old:\n    plugin: a/old\n"), 0o600); err != nil {
+					t.Fatalf("writing PVTR_CONFIG target: %v", err)
+				}
+				t.Setenv("PVTR_CONFIG", oldPath)
+			} else {
+				t.Setenv("PVTR_CONFIG", "")
+			}
+
+			var args []string
+			if tt.argPath != "" {
+				if dir := filepath.Dir(tt.argPath); dir != "." {
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatalf("creating output dir: %v", err)
+					}
+				}
+				args = append(args, tt.argPath)
+			}
+			args = append(args, "-p", "a/intended", "--catalog", "osps-baseline", "--applicability", "default")
+
+			stdout, _, err := runInit(t, "", args...)
+			if err != nil {
+				t.Fatalf("init failed: %v", err)
+			}
+
+			for _, want := range []string{
+				"Check it: pvtr config validate " + tt.wantFlag + "\n",
+				"Run: pvtr run " + tt.wantFlag + "\n",
+			} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("expected %q, got:\n%s", want, stdout)
+				}
+			}
+		})
+	}
+}
+
+func TestInitCmd_NextStepsWindowsPathPreserved(t *testing.T) {
+	var buf bytes.Buffer
+	winPath := `D:\Privateer Projects\config.yml`
+	printInitNextSteps(&buf, winPath, false, "", nil)
+	got := buf.String()
+
+	wantFlag := `-c 'D:\Privateer Projects\config.yml'`
+	for _, want := range []string{
+		"Check it: pvtr config validate " + wantFlag + "\n",
+		"Run: pvtr run " + wantFlag + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q, got:\n%s", want, got)
+		}
+	}
+}
+
+func TestInitCmd_NextStepsSelectsGeneratedConfigOverPVTRConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	work := t.TempDir()
+	t.Chdir(work)
+
+	pluginsDir := t.TempDir()
+	oldPath := filepath.Join(work, "old.yml")
+	if err := os.WriteFile(oldPath, []byte("targets:\n  wrong:\n    plugin: a/wrong\n"), 0o600); err != nil {
+		t.Fatalf("writing old.yml: %v", err)
+	}
+	t.Setenv("PVTR_CONFIG", oldPath)
+
+	stdout, _, err := runInit(t, pluginsDir, "--plugin", "openssf/github-repo", "--catalog", "osps-baseline", "--applicability", "default")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	wantValidate := "Check it: pvtr config validate --binaries-path " + shellQuote(pluginsDir) + " -c config.yml"
+	if !strings.Contains(stdout, wantValidate) {
+		t.Fatalf("expected %q, got:\n%s", wantValidate, stdout)
+	}
+	wantRun := "Run: pvtr run --binaries-path " + shellQuote(pluginsDir) + " -c config.yml"
+	if !strings.Contains(stdout, wantRun) {
+		t.Fatalf("expected %q, got:\n%s", wantRun, stdout)
+	}
+}
+
+func TestInitCmd_StdoutNextStepsRequireSavedPath(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+
+	if err := os.WriteFile("config.json", []byte(`{"targets":{"competing":{"plugin":"a/competing"}}}`), 0o600); err != nil {
+		t.Fatalf("writing competing config.json: %v", err)
+	}
+
+	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatalf("creating plugins dir: %v", err)
+	}
+
+	stdout, stderr, err := runInit(t, "", initStdoutPath, "--binaries-path", pluginsDir, "-p", "a/x", "--catalog", "osps-baseline", "--applicability", "default")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	if cfg := parseGenerated(t, []byte(stdout)); cfg.Targets["x"].Plugin != "a/x" {
+		t.Errorf("unexpected YAML on stdout:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "Next steps") || strings.Contains(stdout, "<saved-config-path>") {
+		t.Errorf("guidance leaked onto stdout:\n%s", stdout)
+	}
+
+	quotedBinaries := shellQuote(pluginsDir)
+	for _, want := range []string{
+		"Replace <saved-config-path> with the file where you saved the generated config.",
+		"Check it: pvtr config validate --binaries-path " + quotedBinaries + " -c <saved-config-path>\n",
+		"Run: pvtr run --binaries-path " + quotedBinaries + " -c <saved-config-path>\n",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("expected %q on stderr, got:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "config.yml") || strings.Contains(stderr, " -c -") {
+		t.Errorf("stdout guidance must not hardcode config.yml or -: %s", stderr)
 	}
 }

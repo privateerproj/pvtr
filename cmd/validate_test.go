@@ -689,6 +689,116 @@ func TestValidateConfig_UnreadableBinaryWithDigest(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_ExternalBinaryWithDigest(t *testing.T) {
+	t.Run("tampered and matching symlinks outside binaries-path", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		tamperedBin := filepath.Join(outsideDir, "tampered")
+		if err := os.WriteFile(tamperedBin, []byte("#!/bin/sh\necho tampered\n"), 0o755); err != nil {
+			t.Fatalf("write tampered bin: %v", err)
+		}
+		matchingBin := filepath.Join(outsideDir, "matching")
+		if err := os.WriteFile(matchingBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("write matching bin: %v", err)
+		}
+
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/tampered", Version: "1.0.0", BinaryPath: "tampered", Coordinate: "acme/tampered", BinaryDigest: doctorBinaryDigest()},
+			{Name: "local/tampered", Version: "local", BinaryPath: filepath.Join("local", "tampered"), BinaryDigest: doctorBinaryDigest()},
+			{Name: "acme/matching", Version: "1.0.0", BinaryPath: "matching", Coordinate: "acme/matching", BinaryDigest: doctorBinaryDigest()},
+		}, "tampered", filepath.Join("local", "tampered"), "matching")
+
+		for linkRel, target := range map[string]string{
+			"tampered":                         tamperedBin,
+			filepath.Join("local", "tampered"): tamperedBin,
+			"matching":                         matchingBin,
+		} {
+			link := filepath.Join(plugins, linkRel)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatalf("mkdir parent: %v", err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("cannot create symlink: %v", err)
+			}
+		}
+
+		loadConfig(t, "targets:\n"+
+			"  tampered:\n    plugin: acme/tampered\n"+validPolicy+
+			"  localtampered:\n    plugin: local/tampered\n"+validPolicy+
+			"  matching:\n    plugin: acme/matching\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.tampered", "does not match the digest recorded at install")
+		expectFinding(t, report, severityError, "targets.tampered", "reinstall it with `pvtr install acme/tampered@1.0.0 --binaries-path "+shellQuote(plugins)+"`")
+		expectFinding(t, report, severityError, "targets.localtampered", "does not match the digest recorded at install")
+		expectFinding(t, report, severityError, "targets.localtampered", "reinstall it from its original local binary")
+		if len(report.Findings) != 2 {
+			t.Errorf("expected matching symlink to pass and only 2 findings, got:\n%s", messages(report))
+		}
+	})
+
+	t.Run("tampered non-local binaryPath outside binaries-path reports mismatch", func(t *testing.T) {
+		plugins := pluginsDirWithExternalBinary(t, manifestPlugin{
+			Name: "acme/outside", Version: "1.0.0", Coordinate: "acme/outside", BinaryDigest: doctorBinaryDigest(),
+		}, "#!/bin/sh\necho tampered\n")
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/outside\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "does not match the digest recorded at install")
+		expectFinding(t, report, severityError, "targets.one", "reinstall it with `pvtr install acme/outside@1.0.0 --binaries-path "+shellQuote(plugins)+"`")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected 1 finding, got:\n%s", messages(report))
+		}
+	})
+
+	t.Run("execute-only binaries-path still detects tampered binary digest", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("requires Unix directory permissions")
+		}
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/changed", Version: "1.0.0", BinaryPath: "changed", Coordinate: "acme/changed", BinaryDigest: "sha256:0000"},
+		})
+		if err := os.Chmod(plugins, 0o111); err != nil {
+			t.Fatalf("chmod binaries-path: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(plugins, 0o755) })
+
+		loadConfig(t, "targets:\n  one:\n    plugin: acme/changed\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "does not match the digest recorded at install")
+		if len(report.Findings) != 1 {
+			t.Errorf("expected 1 finding, got:\n%s", messages(report))
+		}
+	})
+}
+
+// pluginsDirWithExternalBinary creates a plugins directory whose manifest entry
+// points outside it via a relative path to a binary containing content.
+func pluginsDirWithExternalBinary(t *testing.T, entry manifestPlugin, content string) string {
+	t.Helper()
+	outsideDir := t.TempDir()
+	outsideBin := filepath.Join(outsideDir, "outside")
+	if err := os.WriteFile(outsideBin, []byte(content), 0o755); err != nil {
+		t.Fatalf("write outside bin: %v", err)
+	}
+	plugins := t.TempDir()
+	rel, err := filepath.Rel(plugins, outsideBin)
+	if err != nil {
+		t.Fatalf("rel path: %v", err)
+	}
+	entry.BinaryPath = rel
+	data, err := json.Marshal(map[string]any{
+		"plugins": map[string]manifestPlugin{
+			entry.Name + "@" + entry.Version: entry,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	writeManifest(t, plugins, string(data))
+	return plugins
+}
+
 func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 	t.Run("local plugin with missing binary", func(t *testing.T) {
 		plugins := pluginsDirFrom(t, []manifestPlugin{
@@ -896,6 +1006,132 @@ func TestValidateConfig_ReinstallSuggestions(t *testing.T) {
 		}
 		if want := "--hub-url <your hub URL>"; !strings.Contains(hint, want) {
 			t.Errorf("missingBinaryHint() = %q, want it to contain %q", hint, want)
+		}
+	})
+
+	t.Run("reinstall hints never print a hub path", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Set("hub-url", "https://mirror.example.invalid/team-a")
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/a", Version: "1.0.0", BinaryPath: "a", Coordinate: "acme/a"},
+		}, "a")
+
+		for name, hint := range map[string]string{
+			"missingBinaryHint":           missingBinaryHint(dir, "acme/a", "1.0.0", filepath.Join(dir, "a"), false),
+			"digestMismatchReinstallHint": digestMismatchReinstallHint(dir, manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"}),
+			"missingPluginInstallHint":    missingPluginInstallHint("acme/a", "1.0.0", dir, false),
+		} {
+			if strings.Contains(hint, "team-a") {
+				t.Errorf("%s() printed the hub path: %q", name, hint)
+			}
+			if want := "--hub-url <your hub URL>"; !strings.Contains(hint, want) {
+				t.Errorf("%s() = %q, want it to contain %q", name, hint, want)
+			}
+		}
+	})
+
+	t.Run("reinstall hints keep a hub with a root or empty path", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		for _, hub := range []string{"https://mirror.example.invalid", "https://mirror.example.invalid/"} {
+			viper.Set("hub-url", hub)
+			dir := pluginsDirFrom(t, []manifestPlugin{
+				{Name: "acme/a", Version: "1.0.0", BinaryPath: "a", Coordinate: "acme/a"},
+			}, "a")
+			// harness.HubURL trims a trailing slash, so both print the same.
+			want := "--hub-url https://mirror.example.invalid"
+			if hint := missingBinaryHint(dir, "acme/a", "1.0.0", filepath.Join(dir, "a"), false); !strings.Contains(hint, want) {
+				t.Errorf("missingBinaryHint() = %q, want it to contain %q", hint, want)
+			}
+			if hint := digestMismatchReinstallHint(dir, manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"}); !strings.Contains(hint, want) {
+				t.Errorf("digestMismatchReinstallHint() = %q, want it to contain %q", hint, want)
+			}
+		}
+	})
+
+	t.Run("reinstall hints quote a plugin reference from plugins.json", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		coord := "acme/a;touch $(pwned) `x`"
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: coord, Version: "1.0.0", BinaryPath: "a", Coordinate: coord},
+		}, "a")
+		quoted := "'acme/a;touch $(pwned) `x`@1.0.0'"
+
+		if hint, want := missingBinaryHint(dir, coord, "1.0.0", filepath.Join(dir, "a"), false), "pvtr install "+quoted; !strings.Contains(hint, want) {
+			t.Errorf("missingBinaryHint() = %q, want it to contain %q", hint, want)
+		}
+		if hint, want := digestMismatchReinstallHint(defaultBinariesPath(), manifestPlugin{Coordinate: coord, Version: "1.0.0"}), "reinstall it with `pvtr install "+quoted+"`"; hint != want {
+			t.Errorf("digestMismatchReinstallHint() = %q, want %q", hint, want)
+		}
+		// A single quote in the version must not end the quoting early.
+		if hint, want := digestMismatchReinstallHint(defaultBinariesPath(), manifestPlugin{Coordinate: "acme/a", Version: "1.0.0'; id; '"}), `pvtr install 'acme/a@1.0.0'\''; id; '\'''`; !strings.Contains(hint, want) {
+			t.Errorf("digestMismatchReinstallHint() = %q, want it to contain %q", hint, want)
+		}
+	})
+
+	t.Run("digestMismatchReinstallHint keeps binaries-path, selected hub, and omits trailing @", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Reset()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		dir := t.TempDir()
+
+		viper.Set("hub-url", "https://mirror.example.invalid")
+		got := digestMismatchReinstallHint(dir, manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"})
+		want := "reinstall it with `pvtr install acme/a@1.0.0 --binaries-path " + shellQuote(dir) + " --hub-url https://mirror.example.invalid`"
+		if got != want {
+			t.Errorf("digestMismatchReinstallHint() = %q, want %q", got, want)
+		}
+
+		// Empty version must not leave a dangling '@' suffix.
+		gotNoVer := digestMismatchReinstallHint(defaultBinariesPath(), manifestPlugin{Coordinate: "acme/a"})
+		wantNoVer := "reinstall it with `pvtr install acme/a --hub-url https://mirror.example.invalid`"
+		if gotNoVer != wantNoVer {
+			t.Errorf("digestMismatchReinstallHint(empty version) = %q, want %q", gotNoVer, wantNoVer)
+		}
+
+		// Credentials in hub-url are redacted.
+		viper.Set("hub-url", "https://user:secret@mirror.example.invalid")
+		gotCreds := digestMismatchReinstallHint(dir, manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"})
+		if strings.Contains(gotCreds, "secret") {
+			t.Errorf("digestMismatchReinstallHint() leaked hub credentials: %q", gotCreds)
+		}
+		if !strings.Contains(gotCreds, "--hub-url <your hub URL>") {
+			t.Errorf("digestMismatchReinstallHint() = %q, want redacted hub flag", gotCreds)
+		}
+
+		// Control characters in binaries-path are stripped.
+		gotCtrl := digestMismatchReinstallHint(dir+"\x1b[2J\n", manifestPlugin{Coordinate: "acme/a", Version: "1.0.0"})
+		if strings.ContainsAny(gotCtrl, "\x1b\r\n\t") {
+			t.Errorf("digestMismatchReinstallHint() kept control runes: %q", gotCtrl)
+		}
+	})
+
+	t.Run("missingBinaryHint keeps --hub-url for local installs", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		viper.Set("hub-url", "https://mirror.example.invalid")
+		dir := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "local/myplugin", Version: "local", BinaryPath: filepath.Join("local", "myplugin")},
+			{Name: "legacy/plugin", Version: "1.0.0", BinaryPath: filepath.Join("legacy", "plugin")},
+		}, filepath.Join("local", "myplugin"), filepath.Join("legacy", "plugin"))
+
+		wantLocal := "pvtr install --local <path-to-binary> --binaries-path " + shellQuote(dir) + " --hub-url https://mirror.example.invalid"
+		localHint := missingBinaryHint(dir, "local/myplugin", "local", filepath.Join(dir, "local", "myplugin"), false)
+		if !strings.Contains(localHint, wantLocal) {
+			t.Errorf("local reinstall hint should keep --hub-url, want %q in %q", wantLocal, localHint)
+		}
+
+		legacyHint := missingBinaryHint(dir, "legacy/plugin", "1.0.0", filepath.Join(dir, "legacy", "plugin"), false)
+		wantRegistry := "pvtr install <namespace>/<plugin_id> --binaries-path " + shellQuote(dir) + " --hub-url https://mirror.example.invalid"
+		if !strings.Contains(legacyHint, wantRegistry) {
+			t.Errorf("legacy grc.store hint should keep --hub-url, want %q in %q", wantRegistry, legacyHint)
+		}
+		if !strings.Contains(legacyHint, wantLocal+")") {
+			t.Errorf("legacy --local hint should keep --hub-url, want %q in %q", wantLocal+")", legacyHint)
 		}
 	})
 
@@ -1177,6 +1413,57 @@ func TestValidateConfig_AutoInstall(t *testing.T) {
 		loadConfig(t, "autoinstall: true\ntargets:\n  one:\n    plugin: acme/absent\n"+validPolicy, dir)
 		expectFinding(t, validateConfig(""), severityError, "targets.one", "cannot read plugins.json")
 	})
+
+	// A plugin that plugins.json lists but require-signed-plugins refuses is
+	// not missing, so the preflight never reinstalls it: validate must report
+	// the refusal as an error, not promise an autoinstall.
+	t.Run("require-signed-plugins refusal is not an autoinstall", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{
+			{Name: "acme/unsigned", Version: "1.0.0", BinaryPath: "unsigned", Coordinate: "acme/unsigned"},
+			{Name: "local/mine", Version: "local", BinaryPath: filepath.Join("local", "mine")},
+		})
+		loadConfig(t, "autoinstall: true\nrequire-signed-plugins: true\ntargets:\n"+
+			"  hub:\n    plugin: acme/unsigned\n"+validPolicy+
+			"  loc:\n    plugin: local/mine\n"+validPolicy, plugins)
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.hub", "is not signed")
+		expectFinding(t, report, severityError, "targets.hub", "reinstall it with: pvtr install acme/unsigned@1.0.0 --binaries-path "+shellQuote(plugins))
+		expectFinding(t, report, severityError, "targets.hub", "turn off require-signed-plugins")
+		expectFinding(t, report, severityError, "targets.loc", "is not signed")
+		expectFinding(t, report, severityError, "targets.loc", "reinstall a replacement from grc.store")
+		expectFinding(t, report, severityError, "targets.loc", "update plugin: in your config to match the newly installed name")
+		if strings.Contains(messages(report), "pvtr install local/mine") {
+			t.Errorf("must not suggest pvtr install for a reserved local name:\n%s", messages(report))
+		}
+		if strings.Contains(messages(report), "will install it first") {
+			t.Errorf("must not promise autoinstall for a plugin signing refused:\n%s", messages(report))
+		}
+	})
+
+	// A refused entry with no recorded digest triggers an SDK error that
+	// already names `pvtr install`, but without --binaries-path or --hub-url.
+	// validate must still suggest its own command so a reinstall lands where
+	// it was checked and uses the selected hub.
+	t.Run("require-signed-plugins refusal with no digest includes reinstall flags", func(t *testing.T) {
+		plugins := pluginsDirFrom(t, []manifestPlugin{{
+			Name:           "acme/old",
+			Version:        "1.0.0",
+			BinaryPath:     "old",
+			Coordinate:     "acme/old",
+			IndexDigest:    "sha256:index",
+			SignerIdentity: "keyless:test",
+		}})
+		loadConfig(t, "autoinstall: true\nrequire-signed-plugins: true\ntargets:\n"+
+			"  old:\n    plugin: acme/old\n"+validPolicy, plugins)
+		viper.Set("hub-url", "https://mirror.example.invalid")
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.old", "has no recorded binary digest")
+		expectFinding(t, report, severityError, "targets.old",
+			"reinstall it with: pvtr install acme/old@1.0.0 --binaries-path "+shellQuote(plugins)+" --hub-url https://mirror.example.invalid")
+		expectFinding(t, report, severityError, "targets.old", "turn off require-signed-plugins")
+	})
 }
 
 func TestValidateConfig_Policy(t *testing.T) {
@@ -1364,6 +1651,49 @@ func TestValidationTarget(t *testing.T) {
 		if got := validationTarget(""); got != "" {
 			t.Errorf("got %q, want empty", got)
 		}
+	})
+}
+
+func TestValidateConfig_InvalidTargetVersionPin(t *testing.T) {
+	t.Run("autoinstall reports invalid version pin as error in validate and doctor", func(t *testing.T) {
+		for _, ver := range []string{"1.0/bad", "1.0.0@extra", "../1.0", "-1.0"} {
+			t.Run(ver, func(t *testing.T) {
+				cfg := "autoinstall: true\ntargets:\n  one:\n    plugin: openssf/github-repo\n    version: " + ver + "\n" + validPolicy
+				loadConfig(t, cfg, t.TempDir())
+
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "targets.one", "autoinstall cannot install it")
+				if report.count(severityWarning) != 0 {
+					t.Errorf("expected no autoinstall warning, got:\n%s", messages(report))
+				}
+
+				check := doctorCheckConfig()
+				if check.Status != doctorFail {
+					t.Errorf("doctorCheckConfig() = %+v, want fail", check)
+				}
+			})
+		}
+	})
+
+	t.Run("missing plugin hint omits pvtr install command when version pin is invalid", func(t *testing.T) {
+		cfg := "targets:\n  one:\n    plugin: openssf/github-repo\n    version: 1.0/bad\n" + validPolicy
+		loadConfig(t, cfg, t.TempDir())
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "openssf/github-repo")
+		for _, f := range report.Findings {
+			if strings.Contains(f.Message, "pvtr install") {
+				t.Errorf("unexpected install hint for invalid version pin: %q", f.Message)
+			}
+		}
+	})
+
+	t.Run("missing plugin hint includes pvtr install command when version pin is valid", func(t *testing.T) {
+		cfg := "targets:\n  one:\n    plugin: openssf/github-repo\n    version: 1.4.0\n" + validPolicy
+		loadConfig(t, cfg, t.TempDir())
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.one", "pvtr install openssf/github-repo@1.4.0")
 	})
 }
 
@@ -1649,6 +1979,12 @@ func TestValidateConfig_BoolSettings(t *testing.T) {
 		t.Run(key+" yes", func(t *testing.T) {
 			loadConfig(t, key+": yes\n"+target, plugins)
 			report := validateConfig("")
+			if failClosedBoolSettings[key] {
+				// Read as true, so the unsigned plugin also fails verification.
+				expectFinding(t, report, severityError, key, `"yes" is not true or false, so pvtr run reads it as true`)
+				expectFinding(t, report, severityError, "targets.a", "require-signed-plugins is enabled")
+				return
+			}
 			expectFinding(t, report, severityError, key, `"yes" is not true or false, so pvtr run reads it as false`)
 			if len(report.Findings) != 1 {
 				t.Errorf("expected only the %s finding, got:\n%s", key, messages(report))
@@ -1771,6 +2107,28 @@ func TestValidateConfig_HubURL(t *testing.T) {
 		})
 	}
 
+	t.Run("query or fragment rejected without leaking value", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			hubURL string
+			secret string
+		}{
+			{"query", "https://hub.example?token=s3cret", "s3cret"},
+			{"trailing query", "https://hub.example?", ""},
+			{"fragment", "https://hub.example#fragsecret", "fragsecret"},
+			{"trailing fragment", "https://hub.example/api#", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				loadConfig(t, fmt.Sprintf("hub-url: %q\n", tc.hubURL)+target, plugins)
+				report := validateConfig("")
+				expectFinding(t, report, severityError, "hub-url", "the hub URL must not have a query or fragment")
+				if tc.secret != "" && strings.Contains(messages(report), tc.secret) {
+					t.Errorf("hub-url finding leaked secret %q:\n%s", tc.secret, messages(report))
+				}
+			})
+		}
+	})
+
 	t.Run("placeholder", func(t *testing.T) {
 		loadConfig(t, "hub-url: <hub-url>\n"+target, plugins)
 		report := validateConfig("")
@@ -1819,5 +2177,81 @@ func TestValidateConfig_HubURL(t *testing.T) {
 		if report.count(severityError) != 1 {
 			t.Errorf("expected 1 error, got:\n%s", messages(report))
 		}
+	})
+}
+
+func TestVerifyDecodeError(t *testing.T) {
+	cause := errors.New("unexpected EOF")
+	err := &verifyDecodeError{err: cause}
+	if err.Error() != cause.Error() {
+		t.Errorf("Error() = %q, want %q", err.Error(), cause.Error())
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("errors.Is(err, cause) = false, want true")
+	}
+}
+
+func TestCheckBinaryDigestOnDisk_EdgeCases(t *testing.T) {
+	t.Run("skips non-regular file", func(t *testing.T) {
+		var report validationReport
+		dir := t.TempDir()
+		entry := manifestPlugin{Name: "acme/a", Version: "1.0.0", BinaryDigest: "sha256:deadbeef"}
+		checkBinaryDigestOnDisk(&report, "targets.a", "acme/a", dir, entry)
+		expectNoFindings(t, report)
+	})
+
+	t.Run("matching digest produces no finding", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(path, []byte("ok"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		digest, err := digestBinaryFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report validationReport
+		entry := manifestPlugin{Name: "acme/a", Version: "1.0.0", BinaryDigest: digest}
+		checkBinaryDigestOnDisk(&report, "targets.a", "acme/a", path, entry)
+		expectNoFindings(t, report)
+	})
+
+	t.Run("mismatched digest hints local reinstall when coordinate is empty", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(path, []byte("tampered"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var report validationReport
+		entry := manifestPlugin{Name: "local/plugin", Version: "local", BinaryDigest: "sha256:expected"}
+		checkBinaryDigestOnDisk(&report, "targets.a", "local/plugin", path, entry)
+		expectFinding(t, report, severityError, "targets.a", "reinstall it from its original local binary")
+	})
+
+	t.Run("mismatched digest hints coordinate reinstall when coordinate is set", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(path, []byte("tampered"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var report validationReport
+		entry := manifestPlugin{Name: "acme/a", Version: "1.0.0", Coordinate: "acme/a", BinaryDigest: "sha256:expected"}
+		checkBinaryDigestOnDisk(&report, "targets.a", "acme/a", path, entry)
+		expectFinding(t, report, severityError, "targets.a", "reinstall it with `pvtr install acme/a@1.0.0`")
+	})
+
+	t.Run("unreadable regular file reports digest read error", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 000 does not block reads on Windows or as root")
+		}
+		path := filepath.Join(t.TempDir(), "plugin")
+		if err := os.WriteFile(path, []byte("secret"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		var report validationReport
+		entry := manifestPlugin{Name: "acme/a", Version: "1.0.0", BinaryDigest: "sha256:expected"}
+		checkBinaryDigestOnDisk(&report, "targets.a", "acme/a", path, entry)
+		expectFinding(t, report, severityError, "targets.a", "cannot read the binary for plugin acme/a")
 	})
 }

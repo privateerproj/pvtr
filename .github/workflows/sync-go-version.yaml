@@ -20,18 +20,18 @@ jobs:
     permissions:
       contents: write # Push the go.mod sync commit back to dependabot branches when they diverge
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
       # Check out the PR head branch (not the merge ref) so any sync commit lands on it.
       # Fork branches exist only in the fork, so fetch from the head repository.
-      # persist-credentials is required so the subsequent git push uses GITHUB_TOKEN.
+      # The sync commit goes through the GraphQL API, so no git credentials are needed.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           ref: ${{ github.head_ref }}
-          persist-credentials: true
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -39,6 +39,9 @@ jobs:
 
       - name: Verify or sync go directive against Dockerfile
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_BRANCH: ${{ github.head_ref }}
           IS_DEPENDABOT: ${{ github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/docker/golang') }}
         run: |
           set -euo pipefail
@@ -64,8 +67,21 @@ jobs:
           echo "Bumping go.mod from $GOMOD_GO to $DOCKERFILE_GO"
           go mod edit -go="$DOCKERFILE_GO"
 
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add go.mod
-          git commit -m "chore(deps): sync go.mod to Go $DOCKERFILE_GO"
-          git push
+          # Commit through the GraphQL API so GitHub signs the commit (Verified).
+          # expectedHeadOid makes the commit fail if the branch moved since checkout.
+          # shellcheck disable=SC2016 # $input is a GraphQL variable, not a shell one
+          QUERY='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }'
+          jq -n \
+            --arg query "$QUERY" \
+            --arg repo "$HEAD_REPO" \
+            --arg branch "$HEAD_BRANCH" \
+            --arg head "$(git rev-parse HEAD)" \
+            --arg headline "chore(deps): sync go.mod to Go $DOCKERFILE_GO" \
+            --arg contents "$(base64 -w0 go.mod)" \
+            '{query: $query, variables: {input: {
+              branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+              expectedHeadOid: $head,
+              message: {headline: $headline},
+              fileChanges: {additions: [{path: "go.mod", contents: $contents}]}
+            }}}' \
+            | gh api graphql --input - --jq '"Committed \(.data.createCommitOnBranch.commit.oid)"'
