@@ -10,6 +10,8 @@ pvtr_output
 pvtr
 pvtr.exe
 pvtr-*
+# The man pages are named pvtr-<command>.1 and are committed
+!/manpages/*.1
 # legacy binary names
 privateer_output
 privateer

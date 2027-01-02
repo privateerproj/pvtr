@@ -207,11 +207,6 @@ func (s sources) of(key string) string {
 	return sourceDefault
 }
 
-// inFile reports whether the config file sets key.
-func (s sources) inFile(key string) bool {
-	return s.file.IsSet(key)
-}
-
 // resolveTarget works out the settings a target's plugin runs with, the way
 // config.NewConfig does inside the plugin process.
 func resolveTarget(src sources, key, name string) shownTarget {
@@ -253,21 +248,26 @@ func resolveTarget(src sources, key, name string) shownTarget {
 		t.WriteDir = setting{Value: "~/.privateer/logs/<time of the run>", Source: sourceDefault}
 	}
 
-	switch {
-	case viper.GetBool(scope + ".invasive"):
-		t.Invasive = setting{Value: true, Source: scope + ".invasive"}
-	case viper.GetBool("invasive"):
-		t.Invasive = setting{Value: true, Source: src.of("invasive")}
-	case src.inFile(scope + ".invasive"):
-		t.Invasive = setting{Value: false, Source: scope + ".invasive"}
-	default:
-		t.Invasive = setting{Value: false, Source: src.of("invasive")}
-	}
+	t.Invasive = resolveInvasive(src, scope)
 
 	t.Catalogs = resolvePolicy(src, scope, "catalogs")
 	t.Applicability = resolvePolicy(src, scope, "applicability")
 	t.Vars = redactVars(effectiveVars(src, key, name))
 	return t
+}
+
+// resolveInvasive follows config.resolveInvasive: PVTR_INVASIVE, then the
+// target's value, then the top level. A PVTR_INVASIVE that is not a boolean
+// turns invasive off.
+func resolveInvasive(src sources, scope string) setting {
+	if raw := strings.TrimSpace(os.Getenv("PVTR_INVASIVE")); raw != "" {
+		on, err := strconv.ParseBool(raw)
+		return setting{Value: err == nil && on, Source: "env PVTR_INVASIVE"}
+	}
+	if viper.IsSet(scope + ".invasive") {
+		return setting{Value: viper.GetBool(scope + ".invasive"), Source: scope + ".invasive"}
+	}
+	return setting{Value: viper.GetBool("invasive"), Source: src.of("invasive")}
 }
 
 // resolveBinary finds the binary pvtr run would start for the plugin, using

@@ -179,3 +179,23 @@ func TestWriteJSON_ReturnsFlushError(t *testing.T) {
 		t.Fatalf("expected the flush error to be returned, got: %v", err)
 	}
 }
+
+func TestPrintableText(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "plain text unchanged", in: "acme/plugin@1.0.0", want: "acme/plugin@1.0.0"},
+		{name: "strips ANSI CSI and OSC escapes", in: "\x1b]0;pwned\x07\x1b[2Jsafe\x1b[0m", want: "]0;pwned[2Jsafe[0m"},
+		{name: "strips newlines carriage returns and tabs", in: "line1\r\n\tline2", want: "line1line2"},
+		{name: "strips C1 control rune", in: "a\u009bb", want: "ab"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := printableText(tc.in); got != tc.want {
+				t.Errorf("printableText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

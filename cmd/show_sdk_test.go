@@ -33,7 +33,7 @@ func showMirrorCases() []showMirrorCase {
 			content: "output: JSON\nloglevel: info\ninvasive: true\nwrite: false\n" + base + validPolicy},
 		{name: "target settings win", target: "my-repo",
 			content: "loglevel: info\n" + base + "    loglevel: debug\n    invasive: true\n" + validPolicy},
-		{name: "target invasive false does not turn off top level", target: "my-repo",
+		{name: "target invasive false turns off top level", target: "my-repo",
 			content: "invasive: true\n" + base + "    invasive: false\n" + validPolicy},
 		{name: "policy fallback per field", target: "my-repo",
 			content: "policy:\n  catalogs: [top]\n  applicability: [top-app]\n" + base + "    policy:\n      applicability: [own]\n"},

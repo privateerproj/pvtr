@@ -1,0 +1,17 @@
+title: Output preflight test catalog
+metadata:
+  id: output-catalog
+  type: ControlCatalog
+  gemara-version: v1.0.0
+  author:
+    id: privateerproj
+    name: Privateer Project
+    type: Human
+controls:
+  - id: OUTPUT
+    title: Output fixture control
+    objective: Exercise the plugin output flow.
+    assessment-requirements:
+      - id: OUTPUT.1
+        text: Complete the fixture evaluation.
+        applicability: [default]

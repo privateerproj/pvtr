@@ -82,6 +82,7 @@ func TestRunCmd_RunSuccess(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	useRunConfig(t)
 	t.Cleanup(viper.Reset)
 	origLogWriter := log.Writer()
 	t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -111,6 +112,7 @@ func TestRunCmd_PropagatesContext(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	useRunConfig(t)
 	t.Cleanup(viper.Reset)
 	origLogWriter := log.Writer()
 	t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -209,6 +211,7 @@ func TestRunCmd_ExitCodes(t *testing.T) {
 			t.Setenv("HOME", tmpHome)
 			t.Setenv("USERPROFILE", tmpHome)
 			t.Setenv("PVTR_LOGLEVEL", "")
+			useRunConfig(t)
 			t.Cleanup(viper.Reset)
 			origLogWriter := log.Writer()
 			t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -407,5 +410,61 @@ func TestRunCmd_MalformedDefaultConfigReturnsBadUsage(t *testing.T) {
 	}
 	if strings.Contains(outBuf.String(), "Usage:") {
 		t.Errorf("expected no usage dump on config error, got: %q", outBuf.String())
+	}
+}
+
+// useRunConfig gives pvtr run a config file to read, one with no targets in a
+// temporary working directory, for tests that replace runFn and so never get
+// as far as the targets.
+func useRunConfig(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	if err := os.WriteFile(path, []byte("targets: {}\n"), 0o600); err != nil {
+		t.Fatalf("failed to write config.yml: %v", err)
+	}
+	t.Chdir(dir)
+	// For tests that call RunE directly, without persistentPreRun to find it.
+	viper.SetConfigFile(path)
+	t.Cleanup(viper.Reset)
+}
+
+func TestRunCmd_NoConfigFileReturnsBadUsage(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("PVTR_LOGLEVEL", "")
+	t.Setenv("PVTR_CONFIG", "")
+	t.Cleanup(viper.Reset)
+	origLogWriter := log.Writer()
+	t.Cleanup(func() { log.SetOutput(origLogWriter) })
+
+	origRunFn := runFn
+	defer func() { runFn = origRunFn }()
+	runFn = func(context.Context, *CLI) int {
+		t.Error("runFn should not be called when there is no config file")
+		return int(command.NoTests)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	c := NewCLI("1.0.0", "hash", "date")
+	c.rootCmd.SetOut(&outBuf)
+	c.rootCmd.SetErr(&errBuf)
+	c.rootCmd.SetArgs([]string{"run"})
+
+	if got, want := c.execute(), int(command.BadUsage); got != want {
+		t.Errorf("execute() = %d, want %d (BadUsage)", got, want)
+	}
+	for _, want := range []string{noConfigFileMessage, "pvtr init"} {
+		if !strings.Contains(errBuf.String(), want) {
+			t.Errorf("expected stderr to contain %q, got: %q", want, errBuf.String())
+		}
+	}
+	if strings.Contains(errBuf.String(), `config ""`) {
+		t.Errorf("expected no empty config path on stderr, got: %q", errBuf.String())
+	}
+	if strings.Contains(outBuf.String(), "Usage:") {
+		t.Errorf("expected no usage dump, got: %q", outBuf.String())
 	}
 }

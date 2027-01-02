@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
+
+	"github.com/privateerproj/privateer-sdk/config"
 )
 
 // showTarget loads content and returns what config show reports for target.
@@ -195,7 +198,13 @@ func TestShow_WriteAndWriteDirectory(t *testing.T) {
 }
 
 func TestShow_WriteDirectoryDefault(t *testing.T) {
-	got := showTarget(t, "targets:\n  a:\n    plugin: acme/a\n"+validPolicy, "a")
+	loadConfig(t, "targets:\n  a:\n    plugin: acme/a\n"+validPolicy, t.TempDir())
+	viper.SetDefault("write-directory", "") // loadConfig sets one for the other tests
+	shown, err := showConfig("a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := shown.Targets[0]
 	if got.WriteDir.Source != sourceDefault || !strings.Contains(formatValue(got.WriteDir.Value), ".privateer") {
 		t.Errorf("write-directory = %v from %q, want the SDK's default log directory", got.WriteDir.Value, got.WriteDir.Source)
 	}
@@ -210,9 +219,7 @@ func TestShow_Invasive(t *testing.T) {
 	}{
 		{"target on", "targets:\n  a:\n    plugin: acme/a\n    invasive: true\n" + validPolicy, true, "targets.a.invasive"},
 		{"top level on", "invasive: true\ntargets:\n  a:\n    plugin: acme/a\n" + validPolicy, true, "invasive"},
-		// The SDK turns invasive on when either is true, so a target cannot
-		// turn off a top-level true.
-		{"target off cannot override top level on", "invasive: true\ntargets:\n  a:\n    plugin: acme/a\n    invasive: false\n" + validPolicy, true, "invasive"},
+		{"target off overrides top level on", "invasive: true\ntargets:\n  a:\n    plugin: acme/a\n    invasive: false\n" + validPolicy, false, "targets.a.invasive"},
 		{"target off", "targets:\n  a:\n    plugin: acme/a\n    invasive: false\n" + validPolicy, false, "targets.a.invasive"},
 		{"default", "targets:\n  a:\n    plugin: acme/a\n" + validPolicy, false, sourceDefault},
 	}
@@ -220,6 +227,21 @@ func TestShow_Invasive(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			got := showTarget(t, c.content, "a")
 			expectSetting(t, "invasive", got.Invasive, c.value, c.source)
+		})
+	}
+}
+
+// PVTR_INVASIVE wins over the config, and one that is not a boolean turns
+// invasive off, as in the SDK.
+func TestShow_InvasiveEnv(t *testing.T) {
+	for raw, want := range map[string]bool{"true": true, "false": false, "sure": false} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("PVTR_INVASIVE", raw)
+			got := showTarget(t, "invasive: true\ntargets:\n  a:\n    plugin: acme/a\n    invasive: "+strconv.FormatBool(!want)+"\n"+validPolicy, "a")
+			expectSetting(t, "invasive", got.Invasive, want, "env PVTR_INVASIVE")
+			if sdk := config.NewConfig(nil).Invasive; sdk != want {
+				t.Errorf("the SDK uses %v, want %v", sdk, want)
+			}
 		})
 	}
 }
