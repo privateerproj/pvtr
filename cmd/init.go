@@ -105,7 +105,7 @@ by hand; see the plugin's README.`,
 					return err
 				}
 				// The config is already written; informational notes are best-effort.
-				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", path, plural(len(targets), "target"), targetNames(targets))
+				_, _ = fmt.Fprintf(notes, "Wrote %s with %s: %s\n", printableText(path), plural(len(targets), "target"), printableText(targetNames(targets)))
 			}
 			binariesPath := config.GetBinariesPath()
 			flag := cmd.InheritedFlags().Lookup("binaries-path")
@@ -431,30 +431,30 @@ func listOrPlaceholder(values []string, placeholder, hint string) *yaml.Node {
 // created first.
 func writeInitConfig(path string, data []byte, force bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating config directory: %w", err)
+		return fmt.Errorf("creating config directory: %s", printableText(err.Error()))
 	}
 	if force {
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
-			return fmt.Errorf("creating config: %s is a directory", path)
+			return fmt.Errorf("creating config: %s is a directory", printableText(path))
 		}
 		if err := utils.WriteFileAtomic(path, data, 0o600); err != nil {
-			return fmt.Errorf("writing config: %w", err)
+			return fmt.Errorf("writing config: %s", printableText(err.Error()))
 		}
 		return nil
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%s already exists; pass --force to overwrite it", path)
+		return fmt.Errorf("%s already exists; pass --force to overwrite it", printableText(path))
 	}
 	if err != nil {
-		return fmt.Errorf("creating config: %w", err)
+		return fmt.Errorf("creating config: %s", printableText(err.Error()))
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("writing config: %w", err)
+		return fmt.Errorf("writing config: %s", printableText(err.Error()))
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("writing config: %w", err)
+		return fmt.Errorf("writing config: %s", printableText(err.Error()))
 	}
 	return nil
 }
@@ -469,14 +469,14 @@ func printInitNextSteps(w io.Writer, path string, placeholders bool, binariesPat
 
 	configFlag := " -c <saved-config-path>"
 	if path != initStdoutPath {
-		configFlag = " -c " + shellQuote(path)
+		configFlag = " -c " + shellQuote(printableText(path))
 		if shadow := shadowingConfig(); filepath.Clean(path) == defaultInitPath && shadow != "" {
 			_, _ = fmt.Fprintf(w, "Note: pvtr run reads %s before %s, so pass -c to use the new config.\n", printableText(shadow), defaultInitPath)
 		}
 	}
 	_, _ = fmt.Fprintln(w, "Next steps:")
 	for _, ref := range missing {
-		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: %s\n", pluginInstallCommand(ref, binariesPath, true, harness.HubURL()))
+		_, _ = fmt.Fprintf(w, "  - Install the requested plugin: %s\n", pluginInstallCommand(printableText(ref), binariesPath, true, harness.HubURL()))
 	}
 	if placeholders {
 		_, _ = fmt.Fprintln(w, "  - Replace the policy placeholders (or pass --catalog and --applicability).")

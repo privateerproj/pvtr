@@ -718,6 +718,57 @@ func TestInitCmd_SanitizesControlCharacters(t *testing.T) {
 	}
 }
 
+func TestInitCmd_SanitizesOutputPathAndPluginRef(t *testing.T) {
+	pluginsDir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "cfg\x1b[31mRED\x1b[0m.yml")
+	writeManifest(t, pluginsDir, `{"plugins":{
+		"local/my\u001b[32mplugin@local":{"name":"local/my\u001b[32mplugin","version":"local","binaryPath":"local/my"}
+	}}`)
+
+	stdout, _, err := runInit(t, pluginsDir, path, "--plugin", "local/my\x1b[32mplugin@local")
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	if strings.ContainsRune(stdout, 0x1b) {
+		t.Errorf("init printed a raw escape byte:\n%q", stdout)
+	}
+	if !strings.Contains(stdout, "cfg[31mRED[0m.yml") {
+		t.Errorf("expected the sanitized output path in the notes, got:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "Wrote ") || !strings.Contains(stdout, "-c ") {
+		t.Errorf("expected Wrote and next-step -c lines in output, got:\n%s", stdout)
+	}
+	if _, statErr := os.Stat(path); statErr != nil {
+		t.Errorf("expected config file to be written at the raw path %q: %v", path, statErr)
+	}
+
+	_, _, err = runInit(t, pluginsDir, path, "--plugin", "local/my\x1b[32mplugin@local")
+	if err == nil {
+		t.Fatal("expected second init without --force to fail")
+	}
+	if strings.ContainsRune(err.Error(), 0x1b) {
+		t.Errorf("already-exists error printed a raw escape byte: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "cfg[31mRED[0m.yml already exists") {
+		t.Errorf("expected sanitized path in already-exists error, got: %q", err.Error())
+	}
+
+	fileParent := filepath.Join(t.TempDir(), "b\x1b[31mRED")
+	if err := os.WriteFile(fileParent, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mkdirErr := writeInitConfig(filepath.Join(fileParent, "config.yml"), []byte("a: b\n"), false)
+	if mkdirErr == nil {
+		t.Fatal("expected writeInitConfig under a file parent to fail")
+	}
+	if strings.ContainsRune(mkdirErr.Error(), 0x1b) {
+		t.Errorf("creating-config-directory error printed a raw escape byte: %q", mkdirErr.Error())
+	}
+	if !strings.Contains(mkdirErr.Error(), "b[31mRED") {
+		t.Errorf("expected sanitized path in creating-config-directory error, got: %q", mkdirErr.Error())
+	}
+}
+
 func TestInitCmd_InstallHintKeepsCustomHub(t *testing.T) {
 	viper.Set("hub-url", "https://mirror.example.invalid")
 	pluginsDir := filepath.Join(t.TempDir(), "my plugins")
