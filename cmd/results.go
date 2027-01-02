@@ -121,7 +121,7 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 			}
 
 			// The exit status follows pvtr run's order of severity: BadUsage,
-			// then TestFail, then NoTests.
+			// InternalError, then TestFail, then NoTests.
 			//
 			// A target whose files could not be read is in the report, as
 			// Unknown, and the other targets were still summarized. The error
@@ -137,6 +137,13 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 			if unsummarized := unsummarizedTargets(report); len(unsummarized) > 0 {
 				return newBadUsageErrorNoUsage(fmt.Errorf("%s with no results to summarize: %s",
 					countNoun(len(unsummarized), "target"), strings.Join(unsummarized, "; ")))
+			}
+			// A suite whose plugin could not revert its changes left the target
+			// in a corrupted state, which pvtr run exits InternalError (3) for
+			// even when every control passed.
+			if corrupted := corruptedTargets(report); len(corrupted) > 0 {
+				return newInternalError("%s left in a corrupted state: %s",
+					countNoun(len(corrupted), "target"), strings.Join(corrupted, ", "))
 			}
 			if n := report.Count(failing...); n > 0 {
 				return fmt.Errorf("%s with a failing result (--fail-on %s)", countNoun(n, "control"), failOn)
@@ -166,6 +173,21 @@ func unsummarizedTargets(report results.Report) []string {
 	for _, t := range report.Targets {
 		if t.Note != "" && len(t.Suites) == 0 {
 			out = append(out, fmt.Sprintf("%s: %s", printableText(t.Target), printableText(t.Note)))
+		}
+	}
+	return out
+}
+
+// corruptedTargets returns the target names (cleaned for the terminal) that
+// have at least one suite which left the target in a corrupted state.
+func corruptedTargets(report results.Report) []string {
+	var out []string
+	for _, t := range report.Targets {
+		for _, s := range t.Suites {
+			if s.Corrupted {
+				out = append(out, printableText(t.Target))
+				break
+			}
 		}
 	}
 	return out
