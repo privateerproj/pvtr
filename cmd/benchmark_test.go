@@ -19,6 +19,12 @@ func TestMain(m *testing.M) {
 		runMockBenchmarkPlugin()
 		return
 	}
+	// A PVTR_HUB_URL exported in the developer's shell leaks into the install
+	// hints these tests assert on, so clear it once for the whole package.
+	// Tests that want a hub URL still set their own with t.Setenv.
+	if err := os.Unsetenv("PVTR_HUB_URL"); err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 
