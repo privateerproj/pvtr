@@ -62,11 +62,12 @@ config, else from ./evaluation_results. Each target's results are expected at
 SARIF files are listed but not summarized.
 
 The exit status is the one pvtr run uses, so a CI gate can tell the outcomes
-apart: 1 when a control has a result --fail-on counts as a failure; 4 for an
-invalid --status or --fail-on, a results directory or target that is missing,
-a result file that cannot be read, or a target with no results to summarize
-(a SARIF file, or a run that wrote none); 5 when the results show nothing was
-evaluated (every control or suite Not Run), which --fail-on none turns off.`,
+apart: 1 when a control has a result --fail-on counts as a failure; 3 when the
+report cannot be written; 4 for an invalid --status or --fail-on, a results
+directory or target that is missing, a result file that cannot be read, or a
+target with no results to summarize (a SARIF file, or a run that wrote none);
+5 when the results show nothing was evaluated (every control or suite Not Run),
+which --fail-on none turns off.`,
 		Example: `  pvtr results
   pvtr results --status all
   pvtr results --target my-repo --fail-on failed
@@ -114,10 +115,12 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 				enc := json.NewEncoder(out)
 				enc.SetIndent("", "  ")
 				if err := enc.Encode(report); err != nil {
-					return fmt.Errorf("writing JSON: %w", err)
+					return newInternalError("writing results: %w", err)
 				}
 			} else {
-				writeResultsReport(out, report, show)
+				if err := writeResultsReport(out, report, show); err != nil {
+					return newInternalError("writing results: %w", err)
+				}
 			}
 
 			// The exit status follows pvtr run's order of severity: BadUsage,
@@ -217,10 +220,16 @@ func formatCounts(counts map[string]int) string {
 
 // writeResultsReport prints each target's summary, the details of the
 // controls whose result is in show, and a final summary line.
-func writeResultsReport(w io.Writer, report results.Report, show []string) {
+func writeResultsReport(w io.Writer, report results.Report, show []string) error {
+	var writeErr error
+	write := func(format string, args ...any) {
+		if writeErr == nil {
+			_, writeErr = fmt.Fprintf(w, format, args...)
+		}
+	}
 	for i, t := range report.Targets {
 		if i > 0 {
-			_, _ = fmt.Fprintln(w)
+			write("\n")
 		}
 		header := fmt.Sprintf("%s: %s", printableText(t.Target), t.Result)
 		if t.Plugin != "" {
@@ -230,10 +239,10 @@ func writeResultsReport(w io.Writer, report results.Report, show []string) {
 			}
 			header += " (" + plugin + ")"
 		}
-		_, _ = fmt.Fprintln(w, header)
-		_, _ = fmt.Fprintf(w, "  file: %s\n", printableText(t.File))
+		write("%s\n", header)
+		write("  file: %s\n", printableText(t.File))
 		if t.Note != "" {
-			_, _ = fmt.Fprintf(w, "  note: %s\n", printableText(t.Note))
+			write("  note: %s\n", printableText(t.Note))
 			continue
 		}
 
@@ -242,9 +251,9 @@ func writeResultsReport(w io.Writer, report results.Report, show []string) {
 			if s.Catalog != "" {
 				name += " [" + printableText(s.Catalog) + "]"
 			}
-			_, _ = fmt.Fprintf(w, "  suite %s: %s\n", name, formatCounts(s.Counts))
+			write("  suite %s: %s\n", name, formatCounts(s.Counts))
 			if s.Corrupted {
-				_, _ = fmt.Fprintln(w, "    warning: the plugin could not undo its changes; the target may be left modified")
+				write("    warning: the plugin could not undo its changes; the target may be left modified\n")
 			}
 			for _, c := range sortedControls(s.Controls) {
 				if !slices.Contains(show, c.Result) {
@@ -254,21 +263,22 @@ func writeResultsReport(w io.Writer, report results.Report, show []string) {
 				if c.Name != "" && c.Name != c.ID {
 					line += " - " + printableText(c.Name)
 				}
-				_, _ = fmt.Fprintln(w, line)
+				write("%s\n", line)
 				if c.Message != "" {
-					_, _ = fmt.Fprintf(w, "      %s\n", printableText(c.Message))
+					write("      %s\n", printableText(c.Message))
 				}
 				for _, a := range c.Assessments {
-					_, _ = fmt.Fprintf(w, "      %s %s: %s\n", a.Result, printableText(a.Requirement), printableText(a.Message))
+					write("      %s %s: %s\n", a.Result, printableText(a.Requirement), printableText(a.Message))
 					if a.Recommendation != "" {
-						_, _ = fmt.Fprintf(w, "        recommendation: %s\n", printableText(a.Recommendation))
+						write("        recommendation: %s\n", printableText(a.Recommendation))
 					}
 				}
 			}
 		}
 	}
 
-	_, _ = fmt.Fprintf(w, "\n%s in %s: %s\n", countNoun(len(report.Targets), "target"), report.Directory, formatCounts(report.Counts))
+	write("\n%s in %s: %s\n", countNoun(len(report.Targets), "target"), report.Directory, formatCounts(report.Counts))
+	return writeErr
 }
 
 // sortedControls orders controls worst result first, then by ID.
