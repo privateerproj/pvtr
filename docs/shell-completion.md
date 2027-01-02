@@ -3,6 +3,16 @@
 pvtr can complete its commands, flags and arguments in bash, zsh, fish and
 PowerShell, and every release ships a man page for each command.
 
+Besides command and flag names, completion suggests:
+
+- installed plugins for `pvtr uninstall` and `pvtr verify`
+- target names from your config for `--target`
+- the accepted values of `--output` and `--loglevel`
+
+Suggestions come only from the plugin manifest and the config file, with no
+network requests. `--config` and `--binaries-path` on the line you are typing
+are followed. Names holding spaces or shell punctuation are not suggested.
+
 ## With the install script
 
 Pass `-c` to install completion for the shell in `$SHELL`:
