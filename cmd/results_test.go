@@ -317,6 +317,39 @@ func TestResultsCmd_JSON(t *testing.T) {
 	}
 }
 
+func TestResultsCmd_OutputWriteFailure(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	writeResultsAs(t, dir, sampleOrchestrator("t"), "yaml")
+
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		limit int
+	}{
+		{name: "text", args: []string{dir, "--fail-on", "none"}},
+		{name: "text partial", args: []string{dir, "--fail-on", "none"}, limit: 40},
+		{name: "json", args: []string{dir, "--json", "--fail-on", "none"}},
+		{name: "json partial", args: []string{dir, "--json", "--fail-on", "none"}, limit: 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &failingWriter{limit: tc.limit}
+			c := newTestCLIWithWriter(w, "1.0.0", "hash", "date")
+			c.addResultsCmd()
+			c.rootCmd.SetOut(w)
+			c.rootCmd.SetErr(&bytes.Buffer{})
+			c.rootCmd.SetArgs(append([]string{"results"}, tc.args...))
+			err := c.rootCmd.Execute()
+			if !errors.Is(err, errWriteFailed) {
+				t.Fatalf("expected output write error, got %v", err)
+			}
+			if got := exitCodeOf(err); got != int(command.InternalError) {
+				t.Errorf("exit code = %d, want %d", got, command.InternalError)
+			}
+		})
+	}
+}
+
 func TestResultsCmd_InvalidFlags(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	dir := t.TempDir()
