@@ -103,6 +103,7 @@ Get started:
 	c.addDoctorCmd()
 	c.rootCmd.InitDefaultHelpCmd()
 	c.rootCmd.InitDefaultCompletionCmd()
+	c.addValueCompletions()
 	checkHelpAndCompletionArgs(c.rootCmd)
 	wrapCommandArgs(c.rootCmd)
 
