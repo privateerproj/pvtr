@@ -185,7 +185,7 @@ pvtr logs at `error` level by default, so a run where every check passes prints 
 
 Results are written to `evaluation_results/<target>/<target>.yaml`, with the run's log next to it.
 
-To summarize them, run `pvtr results`. It prints each target's result and control counts, then the failed controls with their messages and recommendations. Add `--status all` to list every control, or `--json` for scripts. It exits with status 1 when a control failed, so it can gate CI; `--fail-on needs-review` makes it stricter and `--fail-on none` turns that off.
+To summarize them, run `pvtr results`. It prints each target's result and control counts, then the controls that failed or need review, with their messages and recommendations. Add `--status all` to list every control, or `--json` for scripts. It exits with status 1 when a control failed or needs review, the same as `pvtr run`, so it can gate CI; `--fail-on failed` ignores Needs Review and `--fail-on none` turns the gate off.
 
 Every command and flag is described in the [command reference](docs/cli/README.md).
 

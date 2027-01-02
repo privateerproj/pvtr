@@ -10,7 +10,7 @@ pvtr results [directory] [flags]
 
 ## Description
 
-Summarize the result files pvtr run wrote: the overall result and the count of controls by result for each target, then the details of each failed control.
+Summarize the result files pvtr run wrote: the overall result and the count of controls by result for each target, then the details of each control that fails the --fail-on gate.
 
 Results are read from the given directory, else from write-directory in the config, else from ./evaluation_results. Each target's results are expected at \<directory\>/\<target\>/\<target\>.yaml or .json (output yaml, json or gemara); SARIF files are listed but not summarized.
 
@@ -21,16 +21,16 @@ The exit status is the one pvtr run uses, so a CI gate can tell the outcomes apa
 ```text
 pvtr results
 pvtr results --status all
-pvtr results --target my-repo --fail-on needs-review
+pvtr results --target my-repo --fail-on failed
 pvtr results ci-results --json
 ```
 
 ## Flags
 
 ```text
-      --fail-on string      Exit with status 1 when a control has this result or worse: failed, needs-review, or none (default "failed")
+      --fail-on string      Exit with status 1 when a control has this result or worse: needs-review, failed, or none (default "needs-review")
       --json[=true|false]   Print the full summary as JSON
-      --status string       Which controls to list in detail: failed, needs-review, not-run, passed, not-applicable, or all (default "failed")
+      --status string       Which controls to list in detail: failed, needs-review, not-run, passed, not-applicable, or all (default: the controls --fail-on counts)
       --target string       Only summarize this target
 ```
 

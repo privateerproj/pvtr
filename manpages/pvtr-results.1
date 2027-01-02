@@ -11,7 +11,8 @@ pvtr-results - Summarize the results of the last run.
 
 .SH DESCRIPTION
 Summarize the result files pvtr run wrote: the overall result and the count of
-controls by result for each target, then the details of each failed control.
+controls by result for each target, then the details of each control that
+fails the --fail-on gate.
 
 .PP
 Results are read from the given directory, else from write-directory in the
@@ -29,16 +30,16 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.
 
 
 .SH OPTIONS
-\fB--fail-on\fP="failed"
-	Exit with status 1 when a control has this result or worse: failed, needs-review, or none
+\fB--fail-on\fP="needs-review"
+	Exit with status 1 when a control has this result or worse: needs-review, failed, or none
 
 .PP
 \fB--json\fP[=false]
 	Print the full summary as JSON
 
 .PP
-\fB--status\fP="failed"
-	Which controls to list in detail: failed, needs-review, not-run, passed, not-applicable, or all
+\fB--status\fP=""
+	Which controls to list in detail: failed, needs-review, not-run, passed, not-applicable, or all (default: the controls --fail-on counts)
 
 .PP
 \fB--target\fP=""
@@ -78,7 +79,7 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.
 .EX
   pvtr results
   pvtr results --status all
-  pvtr results --target my-repo --fail-on needs-review
+  pvtr results --target my-repo --fail-on failed
   pvtr results ci-results --json
 .EE
 

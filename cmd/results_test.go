@@ -170,9 +170,10 @@ func TestResultsCmd_ExitStatus(t *testing.T) {
 	dir := t.TempDir()
 	writeResultsAs(t, dir, sampleOrchestrator("t"), "yaml")
 
+	// The default gate matches pvtr run: Failed and Needs Review both fail.
 	out, err := runResults(t, dir)
-	if err == nil || !strings.Contains(err.Error(), "1 control with a failing result (--fail-on failed)") {
-		t.Errorf("expected the failed control to fail the command, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "2 controls with a failing result (--fail-on needs-review)") {
+		t.Errorf("expected the failed and needs-review controls to fail the command, got %v", err)
 	}
 	if strings.Contains(out, "Usage:") {
 		t.Errorf("expected no usage text on a failing result, got:\n%s", out)
@@ -181,8 +182,74 @@ func TestResultsCmd_ExitStatus(t *testing.T) {
 	if _, err := runResults(t, dir, "--fail-on", "none"); err != nil {
 		t.Errorf("expected --fail-on none to succeed, got %v", err)
 	}
-	if _, err := runResults(t, dir, "--fail-on", "needs-review"); err == nil || !strings.Contains(err.Error(), "2 controls") {
-		t.Errorf("expected --fail-on needs-review to count 2 controls, got %v", err)
+	if _, err := runResults(t, dir, "--fail-on", "failed"); err == nil || !strings.Contains(err.Error(), "1 control with a failing result (--fail-on failed)") {
+		t.Errorf("expected --fail-on failed to count 1 control, got %v", err)
+	}
+}
+
+// needsReviewOnly is a run whose only non-passing control needs review: pvtr
+// run exits 1 for it, so pvtr results must too by default.
+func needsReviewOnly(target string) *pluginkit.EvaluationOrchestrator {
+	orch := sampleOrchestrator(target)
+	orch.Evaluation_Suites[0].Result = gemara.NeedsReview
+	orch.Evaluation_Suites[0].EvaluationLog.Result = gemara.NeedsReview
+	orch.Evaluation_Suites[0].EvaluationLog.Evaluations = []*gemara.ControlEvaluation{
+		control("OSPS-AC-01", "Require MFA", gemara.Passed),
+		control("OSPS-DO-01", "Document usage", gemara.NeedsReview,
+			assessment("OSPS-DO-01.01", gemara.NeedsReview, "docs found but not verified", "")),
+	}
+	return orch
+}
+
+func TestResultsCmd_NeedsReviewFailsByDefault(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	writeResultsAs(t, dir, needsReviewOnly("t"), "yaml")
+
+	out, err := runResults(t, dir)
+	if got := exitCodeOf(err); got != int(command.TestFail) {
+		t.Fatalf("expected exit %d for a needs-review control, got %d (%v)", command.TestFail, got, err)
+	}
+	if !strings.Contains(out, "Needs Review OSPS-DO-01") {
+		t.Errorf("expected the needs-review control behind the failure to be listed, got:\n%s", out)
+	}
+	if strings.Contains(out, "OSPS-AC-01 - Require MFA") {
+		t.Errorf("expected passed controls to stay out of the default list, got:\n%s", out)
+	}
+
+	if _, err := runResults(t, dir, "--fail-on", "failed"); err != nil {
+		t.Errorf("expected --fail-on failed to pass a needs-review-only run, got %v", err)
+	}
+}
+
+func TestResultsCmd_DefaultStatusFollowsFailOn(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	writeResultsAs(t, dir, sampleOrchestrator("t"), "yaml")
+
+	for name, tc := range map[string]struct {
+		args             []string
+		listed, unlisted []string
+	}{
+		"default lists failed and needs-review": {nil, []string{"Failed OSPS-AC-03", "Needs Review OSPS-DO-01"}, []string{"Passed OSPS-AC-01"}},
+		"--fail-on failed lists failed":         {[]string{"--fail-on", "failed"}, []string{"Failed OSPS-AC-03"}, []string{"Needs Review OSPS-DO-01"}},
+		"--fail-on none lists failed":           {[]string{"--fail-on", "none"}, []string{"Failed OSPS-AC-03"}, []string{"Needs Review OSPS-DO-01"}},
+		"an explicit --status wins":             {[]string{"--status", "passed"}, []string{"Passed OSPS-AC-01"}, []string{"Failed OSPS-AC-03", "Needs Review OSPS-DO-01"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(viper.Reset)
+			out, _ := runResults(t, append([]string{dir}, tc.args...)...)
+			for _, s := range tc.listed {
+				if !strings.Contains(out, s) {
+					t.Errorf("expected %q in the output, got:\n%s", s, out)
+				}
+			}
+			for _, s := range tc.unlisted {
+				if strings.Contains(out, s) {
+					t.Errorf("expected %q not in the output, got:\n%s", s, out)
+				}
+			}
+		})
 	}
 }
 
@@ -427,6 +494,7 @@ func TestResultsCmd_ExitCodes(t *testing.T) {
 		want int
 	}{
 		"a failed control":                        {[]string{dir}, int(command.TestFail)},
+		"a failed control with fail-on failed":    {[]string{dir, "--fail-on", "failed"}, int(command.TestFail)},
 		"a control worse than needs-review":       {[]string{dir, "--fail-on", "needs-review"}, int(command.TestFail)},
 		"nothing fails with none":                 {[]string{dir, "--fail-on", "none"}, int(command.TestPass)},
 		"invalid --status":                        {[]string{dir, "--status", "bogus"}, int(command.BadUsage)},
@@ -550,5 +618,30 @@ func TestResultsCmd_EmptyWriteDirectoryInConfigIsNotGuessed(t *testing.T) {
 	// Naming the directory works.
 	if _, err := runResults(t, "evaluation_results", "--fail-on", "none"); err != nil {
 		t.Errorf("an explicit directory was refused: %v", err)
+	}
+}
+
+// TestResultsCmd_DefaultGateMatchesRun keeps the default gate of pvtr results
+// in step with pvtr run. Both read the same results, and a CI job may gate on
+// either, so for each result a suite can have, pvtr results with no flags must
+// exit with the code the SDK gives pvtr run for it. A result the two disagree
+// on fails here, not in someone's CI.
+func TestResultsCmd_DefaultGateMatchesRun(t *testing.T) {
+	for _, result := range []gemara.Result{gemara.Passed, gemara.Failed, gemara.NeedsReview, gemara.Unknown, gemara.NotApplicable} {
+		t.Run(result.String(), func(t *testing.T) {
+			t.Cleanup(viper.Reset)
+			orch := sampleOrchestrator("t")
+			orch.Evaluation_Suites[0].Result = result
+			orch.Evaluation_Suites[0].EvaluationLog.Result = result
+			orch.Evaluation_Suites[0].EvaluationLog.Evaluations = []*gemara.ControlEvaluation{control("C-01", "control", result)}
+			dir := t.TempDir()
+			writeResultsAs(t, dir, orch, "yaml")
+
+			want := pluginkit.ExitCodeFor(orch, nil)
+			_, err := runResults(t, dir)
+			if got := exitCodeOf(err); got != want {
+				t.Errorf("a %s suite: pvtr run exits %d but pvtr results exits %d (%v)", result, want, got, err)
+			}
+		})
 	}
 }
