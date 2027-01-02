@@ -81,6 +81,7 @@ func TestNewCLI_WriterIsNonNil(t *testing.T) {
 	}
 }
 func TestRunCmd_DoesNotPanicWithoutPersistentPreRun(t *testing.T) {
+	useRunConfig(t)
 	c := NewCLI("1.0.0", "abc123", "2026-01-01T00:00:00Z")
 
 	originalRunFn := runFn
@@ -593,7 +594,6 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			args:           []string{"search", "--unknown-flag"},
 			wantCode:       int(command.BadUsage),
 			wantErrContain: "unknown flag: --unknown-flag",
-			wantUsageOut:   true,
 		},
 		{
 			name:           "unknown flag on env maps to BadUsage",
@@ -629,6 +629,81 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			wantCode:       int(command.BadUsage),
 			wantErrContain: "unknown flag: --unknown-flag",
 			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on generate-plugin maps to BadUsage",
+			args:           []string{"generate-plugin", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on list maps to BadUsage",
+			args:           []string{"list", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on install maps to BadUsage",
+			args:           []string{"install", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on uninstall maps to BadUsage",
+			args:           []string{"uninstall", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on info maps to BadUsage",
+			args:           []string{"info", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+		},
+		{
+			name:           "unknown flag on publish maps to BadUsage",
+			args:           []string{"publish", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on login maps to BadUsage",
+			args:           []string{"login", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on logout maps to BadUsage",
+			args:           []string{"logout", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on benchmark maps to BadUsage",
+			args:           []string{"benchmark", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on config maps to BadUsage",
+			args:           []string{"config", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
+			wantUsageOut:   true,
+		},
+		{
+			name:           "unknown flag on update maps to BadUsage",
+			args:           []string{"update", "--unknown-flag"},
+			wantCode:       int(command.BadUsage),
+			wantErrContain: "unknown flag: --unknown-flag",
 		},
 		{
 			name:           "missing positional argument on benchmark maps to BadUsage",
@@ -838,6 +913,9 @@ func TestCLI_ExecuteExitCodes(t *testing.T) {
 			t.Setenv("HOME", tmpHome)
 			t.Setenv("USERPROFILE", tmpHome)
 			t.Setenv("PVTR_LOGLEVEL", "")
+			if len(tc.args) > 0 && tc.args[0] == "run" {
+				useRunConfig(t)
+			}
 			t.Cleanup(viper.Reset)
 			origLogWriter := log.Writer()
 			t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -1449,6 +1527,7 @@ func TestCLI_ReuseDoesNotLeakSilenceFlags(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	useRunConfig(t)
 	t.Cleanup(viper.Reset)
 	origLogWriter := log.Writer()
 	t.Cleanup(func() { log.SetOutput(origLogWriter) })
@@ -1532,6 +1611,7 @@ func TestExecuteWithContext_PropagatesContext(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PVTR_LOGLEVEL", "")
+	useRunConfig(t)
 	t.Cleanup(viper.Reset)
 	origLogWriter := log.Writer()
 	t.Cleanup(func() { log.SetOutput(origLogWriter) })

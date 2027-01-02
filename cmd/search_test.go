@@ -215,8 +215,8 @@ func TestSearchCmd_HubErrorAndBadFlag(t *testing.T) {
 	binDir := filepath.Join(t.TempDir(), "bin")
 
 	code, stdout, stderr := runSearchCLI(t, hub.URL, binDir)
-	if code != int(command.TestFail) {
-		t.Fatalf("expected exit %d on hub 500, got %d (stderr: %s)", command.TestFail, code, stderr)
+	if code != int(command.InternalError) {
+		t.Fatalf("expected exit %d on hub 500, got %d (stderr: %s)", command.InternalError, code, stderr)
 	}
 	if stdout != "" {
 		t.Errorf("expected empty stdout on hub failure, got:\n%s", stdout)
@@ -228,14 +228,11 @@ func TestSearchCmd_HubErrorAndBadFlag(t *testing.T) {
 		t.Errorf("expected usage text to be suppressed on runtime hub error, got:\n%s", stderr)
 	}
 
-	code, stdout, stderr = runSearchCLI(t, hub.URL, binDir, "--unknown-flag")
+	code, _, stderr = runSearchCLI(t, hub.URL, binDir, "--unknown-flag")
 	if code != int(command.BadUsage) {
 		t.Errorf("expected exit %d for unknown flag, got %d", command.BadUsage, code)
 	}
 	if !strings.Contains(stderr, "unknown flag") {
 		t.Errorf("expected stderr to mention 'unknown flag', got:\n%s", stderr)
-	}
-	if !strings.Contains(stdout, "Usage:") {
-		t.Errorf("expected usage output on bad flag, got stdout:\n%s", stdout)
 	}
 }

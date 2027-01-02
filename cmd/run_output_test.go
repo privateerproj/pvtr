@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -284,4 +285,327 @@ func chmodRunOutputTest(t *testing.T, path string, mode os.FileMode) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
+}
+
+func TestValidateConfig_BrokenSymlinkWriteDirectory(t *testing.T) {
+	t.Run("broken symlink at write-directory fails validate and preflight", func(t *testing.T) {
+		base := t.TempDir()
+		broken := filepath.Join(base, "bad-out")
+		if err := os.Symlink(filepath.Join(base, "missing"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		cfg := fmt.Sprintf("write-directory: %q\n", broken) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "write-directory", broken+" is a broken symlink")
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "is a broken symlink") {
+			t.Errorf("preflightRunOutputs() = %v, want broken symlink error", err)
+		}
+	})
+
+	t.Run("broken symlink at target directory fails validate and preflight", func(t *testing.T) {
+		dir := t.TempDir()
+		brokenTarget := filepath.Join(dir, "a")
+		if err := os.Symlink(filepath.Join(dir, "missing"), brokenTarget); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		cfg := fmt.Sprintf("write-directory: %q\n", dir) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.write-directory", brokenTarget+" is a broken symlink")
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "is a broken symlink") {
+			t.Errorf("preflightRunOutputs() = %v, want broken symlink error", err)
+		}
+	})
+
+	t.Run("valid symlink write-directory passes validate and preflight", func(t *testing.T) {
+		base := t.TempDir()
+		realDir := filepath.Join(base, "real-out")
+		mkdirRunOutputTest(t, realDir)
+		link := filepath.Join(base, "good-out")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		cfg := fmt.Sprintf("write-directory: %q\n", link) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		expectNoFindings(t, validateConfig(""))
+		if err := preflightRunOutputs(); err != nil {
+			t.Errorf("preflightRunOutputs() = %v, want nil", err)
+		}
+	})
+}
+
+func TestValidateConfig_BrokenSymlinkOutputFile(t *testing.T) {
+	t.Run("broken symlink at log or result output fails validate, preflight, and doctor", func(t *testing.T) {
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "a")
+		mkdirRunOutputTest(t, targetDir)
+
+		brokenLog := filepath.Join(targetDir, "a.log")
+		if err := os.Symlink(filepath.Join(dir, "missing-dir", "a.log"), brokenLog); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		brokenResult := filepath.Join(targetDir, "a.yaml")
+		if err := os.Symlink(filepath.Join(dir, "missing-dir", "a.yaml"), brokenResult); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+
+		// Confirm the SDK's os.OpenFile mode actually fails on the broken symlink.
+		if f, err := os.OpenFile(brokenLog, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o640); err == nil {
+			_ = f.Close()
+			t.Fatal("expected os.OpenFile to fail on broken symlink with missing parent")
+		}
+
+		cfg := fmt.Sprintf("write-directory: %q\n", dir) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.write-directory", "pvtr run cannot write output file "+brokenLog+": is a broken symlink")
+		expectFinding(t, report, severityError, "targets.a.write-directory", "pvtr run cannot write output file "+brokenResult+": is a broken symlink")
+
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "is a broken symlink") {
+			t.Errorf("preflightRunOutputs() = %v, want broken symlink error", err)
+		}
+
+		check := doctorCheckWriteDirectory()
+		if check.Status != doctorFail || !strings.Contains(strings.Join(check.Findings, "\n")+check.Detail, "is a broken symlink") {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want fail reporting broken symlink", check)
+		}
+	})
+
+	t.Run("dangling symlink to not-yet-created file in existing writable dir passes", func(t *testing.T) {
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "a")
+		mkdirRunOutputTest(t, targetDir)
+
+		otherWritable := filepath.Join(dir, "logs")
+		mkdirRunOutputTest(t, otherWritable)
+		danglingLog := filepath.Join(targetDir, "a.log")
+		if err := os.Symlink(filepath.Join(otherWritable, "new.log"), danglingLog); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		danglingResult := filepath.Join(targetDir, "a.yaml")
+		if err := os.Symlink("new-result.yaml", danglingResult); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+
+		cfg := fmt.Sprintf("write-directory: %q\n", dir) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		expectNoFindings(t, validateConfig(""))
+		if err := preflightRunOutputs(); err != nil {
+			t.Errorf("preflightRunOutputs() = %v, want nil", err)
+		}
+		check := doctorCheckWriteDirectory()
+		if check.Status != doctorOK {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want ok", check)
+		}
+
+		// Confirm O_CREATE actually writes through both dangling symlinks.
+		for _, p := range []string{danglingLog, danglingResult} {
+			f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o640)
+			if err != nil {
+				t.Fatalf("os.OpenFile(%s): %v", p, err)
+			}
+			_ = f.Close()
+		}
+	})
+
+	t.Run("dangling symlink under read-only parent fails validate, preflight, and doctor", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not prevent creating files here")
+		}
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "a")
+		mkdirRunOutputTest(t, targetDir)
+
+		roDir := filepath.Join(dir, "readonly")
+		mkdirRunOutputTest(t, roDir)
+		danglingLog := filepath.Join(targetDir, "a.log")
+		if err := os.Symlink(filepath.Join(roDir, "new.log"), danglingLog); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		chmodRunOutputTest(t, roDir, 0o555)
+
+		cfg := fmt.Sprintf("write-directory: %q\n", dir) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.a.write-directory", "is not writable")
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "is not writable") {
+			t.Errorf("preflightRunOutputs() = %v, want not writable error", err)
+		}
+		check := doctorCheckWriteDirectory()
+		if check.Status != doctorFail || !strings.Contains(strings.Join(check.Findings, "\n")+check.Detail, "is not writable") {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want fail reporting not writable", check)
+		}
+	})
+
+	t.Run("valid symlink to existing writable output file passes validate and preflight", func(t *testing.T) {
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "a")
+		mkdirRunOutputTest(t, targetDir)
+
+		realLog := filepath.Join(dir, "real.log")
+		writeRunOutputTest(t, realLog, "previous log")
+		goodLog := filepath.Join(targetDir, "a.log")
+		if err := os.Symlink(realLog, goodLog); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+
+		cfg := fmt.Sprintf("write-directory: %q\n", dir) + runOutputTarget
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+		expectNoFindings(t, validateConfig(""))
+		if err := preflightRunOutputs(); err != nil {
+			t.Errorf("preflightRunOutputs() = %v, want nil", err)
+		}
+	})
+}
+
+func TestCheckDanglingOutputSymlink_EdgeCases(t *testing.T) {
+	t.Run("symlink loop reports too many levels", func(t *testing.T) {
+		dir := t.TempDir()
+		a := filepath.Join(dir, "a.log")
+		b := filepath.Join(dir, "b.log")
+		if err := os.Symlink(b, a); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := os.Symlink(a, b); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := checkDanglingOutputSymlink(a); err == nil || !strings.Contains(err.Error(), "too many levels of symbolic links") {
+			t.Errorf("checkDanglingOutputSymlink(loop) = %v, want too many levels error", err)
+		}
+	})
+
+	t.Run("dangling symlink with file parent reports not a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		fileParent := filepath.Join(dir, "notadir")
+		writeRunOutputTest(t, fileParent, "content")
+		link := filepath.Join(dir, "a.log")
+		if err := os.Symlink(filepath.Join(fileParent, "child.log"), link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := checkDanglingOutputSymlink(link); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Errorf("checkDanglingOutputSymlink(file parent) = %v, want not a directory error", err)
+		}
+	})
+
+	t.Run("dangling symlink with missing parent reports broken symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		link := filepath.Join(dir, "a.log")
+		if err := os.Symlink(filepath.Join(dir, "no-such-dir", "child.log"), link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := checkDanglingOutputSymlink(link); err == nil || !strings.Contains(err.Error(), "is a broken symlink") {
+			t.Errorf("checkDanglingOutputSymlink(missing parent) = %v, want broken symlink error", err)
+		}
+	})
+
+	t.Run("dangling symlink into writable existing parent succeeds", func(t *testing.T) {
+		dir := t.TempDir()
+		targetDir := filepath.Join(dir, "target")
+		mkdirRunOutputTest(t, targetDir)
+		link := filepath.Join(dir, "a.log")
+		if err := os.Symlink(filepath.Join(targetDir, "new.log"), link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := checkDanglingOutputSymlink(link); err != nil {
+			t.Errorf("checkDanglingOutputSymlink(writable parent) = %v, want nil", err)
+		}
+	})
+}
+
+func TestValidateDoctorAndPreflight_SanitizesSlashTargetNameWithSafeFileName(t *testing.T) {
+	t.Run("owner/repo passes when safe output dir is writable", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := fmt.Sprintf("write-directory: %q\ntargets:\n  owner/repo:\n    plugin: acme/a\n%s", dir, validPolicy)
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+		expectNoFindings(t, validateConfig(""))
+		if err := preflightRunOutputs(); err != nil {
+			t.Errorf("preflightRunOutputs() = %v, want nil", err)
+		}
+		if check := doctorCheckConfig(); check.Status != doctorOK {
+			t.Errorf("doctorCheckConfig() = %+v, want ok", check)
+		}
+		if check := doctorCheckWriteDirectory(); check.Status != doctorOK {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want ok", check)
+		}
+	})
+
+	t.Run("owner/repo probes owner_repo output paths", func(t *testing.T) {
+		dir := t.TempDir()
+		blockedLog := filepath.Join(dir, "owner_repo", "owner_repo.log")
+		blockedYAML := filepath.Join(dir, "owner_repo", "owner_repo.yaml")
+		mkdirRunOutputTest(t, blockedLog)
+		mkdirRunOutputTest(t, blockedYAML)
+
+		cfg := fmt.Sprintf("write-directory: %q\ntargets:\n  owner/repo:\n    plugin: acme/a\n%s", dir, validPolicy)
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+		report := validateConfig("")
+		if n := report.count(severityError); n != 2 {
+			t.Fatalf("got %d error(s), want 2\n%s", n, messages(report))
+		}
+		expectFinding(t, report, severityError, "targets.owner/repo.write-directory", "pvtr run cannot write output file "+blockedLog)
+		expectFinding(t, report, severityError, "targets.owner/repo.write-directory", "pvtr run cannot write output file "+blockedYAML)
+
+		err := preflightRunOutputs()
+		if err == nil || !strings.Contains(err.Error(), blockedLog) || !strings.Contains(err.Error(), blockedYAML) {
+			t.Errorf("preflightRunOutputs() = %v, want errors for %s and %s", err, blockedLog, blockedYAML)
+		}
+
+		check := doctorCheckWriteDirectory()
+		if check.Status != doctorFail || !strings.Contains(strings.Join(check.Findings, "\n"), blockedLog) {
+			t.Errorf("doctorCheckWriteDirectory() = %+v, want fail reporting %s", check, blockedLog)
+		}
+	})
+}
+
+func TestNonLocalTargetNamesRejectedByValidateDoctorAndRunPreflight(t *testing.T) {
+	nonLocal := []string{"..", "../escape", "/abs"}
+	for _, targetName := range nonLocal {
+		t.Run(targetName, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := fmt.Sprintf("write-directory: %q\ntargets:\n  %q:\n    plugin: acme/a\n%s", dir, targetName, validPolicy)
+			loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+			report := validateConfig("")
+			if n := report.count(severityError); n != 1 {
+				t.Fatalf("validateConfig got %d error(s), want 1\n%s", n, messages(report))
+			}
+			expectFinding(t, report, severityError, "targets."+targetName, "not a local path")
+
+			cfgCheck := doctorCheckConfig()
+			if cfgCheck.Status != doctorFail || !strings.Contains(strings.Join(cfgCheck.Findings, "\n"), "not a local path") {
+				t.Errorf("doctorCheckConfig() = %+v, want fail reporting non-local target name", cfgCheck)
+			}
+
+			wdCheck := doctorCheckWriteDirectory()
+			if wdCheck.Status != doctorFail || !strings.Contains(wdCheck.Detail+strings.Join(wdCheck.Findings, "\n"), "not a local path") {
+				t.Errorf("doctorCheckWriteDirectory() = %+v, want fail reporting non-local target name", wdCheck)
+			}
+
+			err := preflightRunOutputs()
+			if err == nil || !strings.Contains(err.Error(), "not a local path") {
+				t.Fatalf("preflightRunOutputs() = %v, want non-local target name error", err)
+			}
+			var exitErr *exitCodeError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != int(command.BadUsage) {
+				t.Errorf("preflightRunOutputs() exit code = %v, want BadUsage (%d)", err, command.BadUsage)
+			}
+		})
+	}
+
+	t.Run("non-local target name is still rejected when write is false", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := fmt.Sprintf("write: false\nwrite-directory: %q\ntargets:\n  ../escape:\n    plugin: acme/a\n%s", dir, validPolicy)
+		loadConfig(t, cfg, pluginsDirWith(t, map[string]string{"acme/a@1.0.0": "a"}))
+
+		report := validateConfig("")
+		expectFinding(t, report, severityError, "targets.../escape", "not a local path")
+
+		if err := preflightRunOutputs(); err == nil || !strings.Contains(err.Error(), "not a local path") {
+			t.Errorf("preflightRunOutputs() with write=false = %v, want non-local target name error", err)
+		}
+	})
 }

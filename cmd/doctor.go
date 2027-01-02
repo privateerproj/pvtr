@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -144,7 +144,7 @@ func (c *CLI) runDoctor(ctx context.Context, offline bool) doctorReport {
 		doctorCheckWriteDirectory(),
 	}
 	if offline {
-		checks = append(checks, doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"})
+		checks = append(checks, doctorCheckHubOffline(ctx, harness.HubURL()))
 	} else {
 		checks = append(checks, doctorCheckHub(ctx, harness.HubURL()))
 	}
@@ -182,7 +182,7 @@ func doctorCheckPvtrBinary() doctorCheck {
 	if err != nil {
 		check.Status = doctorWarn
 		check.Detail = fmt.Sprintf("cannot tell which binary is running: %v", err)
-		return check
+		return sanitizeDoctorCheck(check)
 	}
 	check.Detail = self
 	onPath, err := exec.LookPath("pvtr")
@@ -252,10 +252,29 @@ func doctorCheckBinariesPath(binDir string) doctorCheck {
 	check := doctorCheck{Name: "binaries-path"}
 	info, err := os.Stat(binDir)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
-		check.Status = doctorWarn
-		check.Detail = fmt.Sprintf("%s does not exist yet", binDir)
-		check.Fix = "it is created on the first pvtr install"
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		if link, ok := brokenSymlinkAt(binDir); ok {
+			check.Status = doctorFail
+			check.Detail = fmt.Sprintf("%s is a broken symlink", link)
+			check.Fix = "remove or repair the broken symlink, or point --binaries-path at a directory"
+			return sanitizeDoctorCheck(check)
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			if ancestor, aerr := nearestExistingDir(binDir); aerr == nil && ancestor != "" {
+				if werr := canCreateIn(ancestor); werr != nil && !errors.Is(werr, errWriteAccessNotChecked) {
+					check.Status = doctorFail
+					check.Detail = fmt.Sprintf("%s does not exist and %s is not writable: %v", binDir, ancestor, werr)
+					check.Fix = "pvtr install creates binaries-path here; fix its permissions or choose another --binaries-path"
+					return sanitizeDoctorCheck(check)
+				}
+			}
+			check.Status = doctorWarn
+			check.Detail = fmt.Sprintf("%s does not exist yet", binDir)
+			check.Fix = "it is created on the first pvtr install"
+			return sanitizeDoctorCheck(check)
+		}
+		check.Status = doctorFail
+		check.Detail = fmt.Sprintf("cannot read %s: %v", binDir, err)
 		return sanitizeDoctorCheck(check)
 	case err != nil:
 		check.Status = doctorFail
@@ -302,8 +321,8 @@ func doctorCheckPlugins(binDir string, manifest []manifestPlugin, loadErr error)
 	if len(plugins) == 0 {
 		check.Status = doctorWarn
 		check.Detail = "no plugins installed"
-		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>" + binariesPathOption(binDir)
-		return check
+		check.Fix = "install one with: pvtr install <namespace>/<plugin_id>" + binariesPathOption(binDir) + hubURLFlag(harness.HubURL())
+		return sanitizeDoctorCheck(check)
 	}
 	list := fmt.Sprintf("%s: %s", plural(len(plugins), "plugin"), formatPluginList(plugins))
 	for _, p := range plugins {
@@ -453,6 +472,9 @@ func doctorCheckWriteDirectory() doctorCheck {
 func doctorWriteDirectoryOK(check doctorCheck, dir string, createdOnRun, notChecked bool) doctorCheck {
 	check.Status = doctorOK
 	check.Detail = dir
+	if writeDirectoryEmptyInConfig() {
+		check.Detail = sdkEmptyWriteDirectoryName()
+	}
 	if createdOnRun {
 		check.Detail += " (created on the first run)"
 	}
@@ -468,7 +490,68 @@ func writeDirectory() string {
 	if dir := viper.GetString("write-directory"); dir != "" {
 		return dir
 	}
+	// pvtr run hands an empty value to each plugin as PVTR_WRITE_DIRECTORY="",
+	// which the plugin ignores, so it reads write-directory from the config
+	// file itself.
+	if dir, set := configFileWriteDirectory(); set {
+		if dir == "" {
+			return sdkEmptyWriteDirectory()
+		}
+		return dir
+	}
 	return "evaluation_results"
+}
+
+// writeDirectoryEmptyInConfig reports whether the plugins read an empty
+// write-directory from the config file, which privateer-sdk replaces with
+// sdkEmptyWriteDirectory.
+func writeDirectoryEmptyInConfig() bool {
+	if viper.GetString("write-directory") != "" {
+		return false
+	}
+	dir, set := configFileWriteDirectory()
+	return set && dir == ""
+}
+
+// configFileWriteDirectory reads write-directory from the config file alone,
+// as a plugin does when PVTR_WRITE_DIRECTORY is empty. A null value is unset.
+func configFileWriteDirectory() (dir string, set bool) {
+	path := viper.ConfigFileUsed()
+	if path == "" {
+		return "", false
+	}
+	v := viper.New()
+	v.SetConfigFile(path)
+	if v.ReadInConfig() != nil {
+		return "", false
+	}
+	value := v.Get("write-directory")
+	if value == nil {
+		return "", false
+	}
+	return cast.ToString(value), true
+}
+
+// sdkEmptyWriteDirectory is where privateer-sdk writes when write-directory is
+// empty (config.defaultWritePath): ~/.privateer/logs/<time>, with the time
+// taken once by each plugin process.
+func sdkEmptyWriteDirectory() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "." // the SDK then writes relative to the working directory
+	}
+	stamp := strings.ReplaceAll(time.Now().Local().Format(time.RFC3339), ":", "")
+	return filepath.Join(home, ".privateer", "logs", stamp)
+}
+
+// sdkEmptyWriteDirectoryName describes sdkEmptyWriteDirectory for messages.
+// Its time is the plugin's own, so it is shown as a placeholder.
+func sdkEmptyWriteDirectoryName() string {
+	dir := sdkEmptyWriteDirectory()
+	if dir == "." {
+		return "the working directory"
+	}
+	return filepath.Join(filepath.Dir(dir), "<time of the run>")
 }
 
 // writeDirectoryProblem is why pvtr run cannot write its results under a
@@ -509,6 +592,16 @@ func inspectWriteDirectory(dir string) (existing string, notChecked bool, proble
 			reason := fmt.Sprintf("cannot read %s: %v", existing, err)
 			return existing, false, &writeDirectoryProblem{reason: reason, detail: reason, unreadable: true}
 		}
+		// os.Stat follows symlinks and returns ErrNotExist/ENOTDIR for a broken
+		// symlink, whereas os.MkdirAll fails with EEXIST because the entry exists.
+		if linfo, lerr := os.Lstat(existing); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			reason := fmt.Sprintf("%s is a broken symlink", existing)
+			return existing, false, &writeDirectoryProblem{
+				reason: reason,
+				detail: reason,
+				fix:    "remove or repair the broken symlink, or set write-directory to a directory",
+			}
+		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
 			break
@@ -530,6 +623,53 @@ func inspectWriteDirectory(dir string) (existing string, notChecked bool, proble
 	return existing, false, nil
 }
 
+// nearestExistingDir walks up from path's parent and returns the closest
+// existing ancestor directory, or "" if none exists.
+func nearestExistingDir(path string) (string, error) {
+	cur := filepath.Dir(filepath.Clean(path))
+	for {
+		info, err := os.Stat(cur)
+		if err == nil {
+			if info.IsDir() {
+				return cur, nil
+			}
+			return "", nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", nil
+		}
+		cur = parent
+	}
+}
+
+// brokenSymlinkAt reports whether path or one of its ancestors is a broken
+// symlink (an existing symlink whose target does not exist).
+func brokenSymlinkAt(path string) (string, bool) {
+	for cur := filepath.Clean(path); ; {
+		info, err := os.Lstat(cur)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				if _, statErr := os.Stat(cur); errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
+					return cur, true
+				}
+			}
+			return "", false
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
+}
+
 // doctorCheckHub checks the hub answers its anonymous plugin listing, which pvtr
 // install and list --installable need. Unreachable is a warning: running
 // installed plugins does not need the hub.
@@ -537,19 +677,9 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	check := doctorCheck{Name: "hub"}
 	ctx, cancel := context.WithTimeout(ctx, doctorHubTimeout)
 	defer cancel()
-	shown, ok := displayHubURL(hubURL)
-	var req *http.Request
-	var err error
-	if ok {
-		req, err = http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
-	}
-	if !ok || err != nil {
-		// The URL is not echoed: it can carry a password or token, and
-		// whatever fails to parse cannot be reliably redacted.
-		check.Status = doctorFail
-		check.Detail = "the hub URL is not a valid http or https URL"
-		check.Fix = "check --hub-url, hub-url in your config file, or PVTR_HUB_URL"
-		return check
+	req, shown, ok := hubPluginsRequest(ctx, hubURL)
+	if !ok {
+		return doctorInvalidHubCheck(hubURL)
 	}
 	resp, err := doctorHTTPClient.Do(req)
 	if err != nil {
@@ -594,7 +724,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 			Signed        bool   `json:"signed"`
 		} `json:"items"`
 	}
-	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&listing); err != nil {
+	if err := json.Unmarshal(body, &listing); err != nil {
 		check.Status = doctorWarn
 		check.Detail = shown + " returned an invalid plugin list"
 		check.Fix = "check the hub URL and whether the hub serves a JSON plugin list at /v1/plugins"
@@ -605,6 +735,59 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 	return check
 }
 
+// doctorCheckHubOffline validates hubURL without making any network call,
+// skipping the hub reachability probe only when the URL is syntactically valid.
+func doctorCheckHubOffline(ctx context.Context, hubURL string) doctorCheck {
+	if _, _, ok := hubPluginsRequest(ctx, hubURL); !ok {
+		return doctorInvalidHubCheck(hubURL)
+	}
+	return doctorCheck{Name: "hub", Status: doctorSkip, Detail: "skipped (--offline)"}
+}
+
+func doctorInvalidHubCheck(hubURL string) doctorCheck {
+	// The URL is not echoed: it can carry a password or token, and
+	// whatever fails to parse cannot be reliably redacted.
+	detail := "the hub URL is not a valid http or https URL"
+	if hubURLHasQueryOrFragment(hubURL) {
+		detail = "the hub URL must not have a query or fragment"
+	}
+	return doctorCheck{
+		Name:   "hub",
+		Status: doctorFail,
+		Detail: detail,
+		Fix:    "check --hub-url, hub-url in your config file, or PVTR_HUB_URL",
+	}
+}
+
+// hubURLHasQueryOrFragment reports whether hubURL parses as an http/https URL
+// with a host and also carries a query string, trailing '?', or fragment
+// (including a bare trailing '#', which url.Parse drops). privateer-sdk's
+// oci.CheckHubURL rejects queries and fragments because it appends request
+// paths to the hub base URL.
+func hubURLHasQueryOrFragment(hubURL string) bool {
+	u, err := url.Parse(hubURL)
+	return err == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") &&
+		u.Hostname() != "" &&
+		(u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(hubURL, "#"))
+}
+
+// hubPluginsRequest validates hubURL as an http or https URL with a host and
+// no query or fragment, and builds the /v1/plugins request for it, returning
+// the redacted scheme://host display form. ok is false when hubURL fails
+// validation or request construction.
+func hubPluginsRequest(ctx context.Context, hubURL string) (*http.Request, string, bool) {
+	shown, ok := displayHubURL(hubURL)
+	if !ok || hubURLHasQueryOrFragment(hubURL) {
+		return nil, "", false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hubURL+"/v1/plugins", nil)
+	if err != nil {
+		return nil, "", false
+	}
+	return req, shown, true
+}
+
 // displayHubURL is the hub URL as doctor prints it: only its scheme and host.
 // The rest can hold a credential (a user name, password, or query token), and
 // the URL can come from a config.yml in the current directory, so nothing
@@ -612,7 +795,7 @@ func doctorCheckHub(ctx context.Context, hubURL string) doctorCheck {
 // parse as an http or https URL with a host; doctor then prints none of it.
 func displayHubURL(hubURL string) (shown string, ok bool) {
 	u, err := url.Parse(hubURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return "", false
 	}
 	return printableText(u.Scheme + "://" + u.Host), true

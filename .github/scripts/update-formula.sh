@@ -26,6 +26,13 @@ if [[ ! -f "$FORMULA_FILE" ]]; then
     exit 1
 fi
 
+# Validate release tag format: leading v prevents breaking future URL matches,
+# and restricting characters avoids awk gsub '&' expansion or URL corruption.
+if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+    echo "Error: Invalid release tag format (expected vX.Y.Z): $TAG" >&2
+    exit 1
+fi
+
 # Validate SHA256 format (64 hex characters)
 for sha in "$DARWIN_SHA" "$LINUX_AMD64_SHA" "$LINUX_ARM64_SHA"; do
     if [[ ! "$sha" =~ ^[0-9a-fA-F]{64}$ ]]; then

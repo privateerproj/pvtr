@@ -65,6 +65,10 @@ EOF
 #!/usr/bin/env bash
 exit 0
 EOF
+    cat <<'EOF' > "$work_dir/repo/test/integration_token_test.sh"
+#!/usr/bin/env bash
+exit 0
+EOF
     cat <<'EOF' > "$work_dir/repo/test/makefile_test.sh"
 #!/usr/bin/env bash
 exit 0

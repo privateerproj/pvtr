@@ -12,7 +12,7 @@ pvtr init [path] [flags]
 
 Write a starter config file for pvtr run, with one target per plugin.
 
-The config is written to ./config.yml by default. Use a .yml or .yaml filename for a custom path, or pass "-" to print the YAML to stdout. An existing file is never overwritten unless --force is set.
+The config is written to ./config.yml by default. Use a .yml or .yaml filename for a custom path, or pass "-" to print the YAML to stdout. Missing parent directories are created. An existing file is never overwritten unless --force is set.
 
 Targets come from --plugin when it is given, otherwise from the plugins installed in --binaries-path, otherwise from the example plugin openssf/github-repo. Set the policy with --catalog and --applicability; any left out are written as placeholders to fill in. Add the vars each plugin needs by hand; see the plugin's README.
 
@@ -39,7 +39,7 @@ pvtr init - > config.yml
 ```text
       --autoinstall[=true|false]              Before a run, install any config-requested plugins that are not yet installed
   -b, --binaries-path string                  Path to the directory where plugins are installed (default "~/.privateer/bin")
-  -c, --config string                         Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml)
+  -c, --config string                         Configuration file, JSON or YAML (if omitted, falls back to ./config.yml then ~/.privateer/config.yml; a ./config.yml found through fallback cannot set ai_base_url, autoinstall, binaries-path or hub-url, or turn off require-signed-plugins)
   -h, --help[=true|false]                     Give me a heading! Help for the specified command
       --hub-url string                        grc.store hub base URL; the registry host is discovered from it (default "https://hub.grc.store")
   -l, --loglevel string                       Log level (trace, debug, info, warn, error, off) (default "error")

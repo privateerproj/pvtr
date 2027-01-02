@@ -26,6 +26,7 @@ import (
 func doctorEnv(t *testing.T) string {
 	t.Helper()
 	t.Cleanup(viper.Reset)
+	t.Setenv("PVTR_HUB_URL", "")
 	binDir := filepath.Join(t.TempDir(), "bin")
 	viper.Set("binaries-path", binDir)
 	viper.Set("write-directory", filepath.Join(t.TempDir(), "results"))
@@ -258,9 +259,30 @@ func TestDoctorCheckBinariesPath(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(binDir, 0o755) })
 		expectDoctorCheck(t, doctorCheckBinariesPath(binDir), doctorFail, "is not writable")
 	})
+	t.Run("missing under read-only parent", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission bits do not stop this user from writing")
+		}
+		parent := filepath.Join(t.TempDir(), "readonly")
+		if err := os.MkdirAll(parent, 0o555); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+		for _, binDir := range []string{
+			filepath.Join(parent, "plugins"),
+			filepath.Join(parent, "nested", "plugins"),
+		} {
+			if err := os.MkdirAll(binDir, 0o755); err == nil {
+				t.Fatalf("expected os.MkdirAll(%q) to fail under read-only parent", binDir)
+			}
+			check := doctorCheckBinariesPath(binDir)
+			expectDoctorCheck(t, check, doctorFail, parent+" is not writable")
+		}
+	})
 }
 
 func TestDoctorCheckPlugins(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
 	t.Run("nothing installed", func(t *testing.T) {
 		binDir := doctorEnv(t)
 		manifest, err := loadManifestPlugins(binDir)
@@ -281,6 +303,26 @@ func TestDoctorCheckPlugins(t *testing.T) {
 		check := doctorCheckPlugins(binDir, nil, nil)
 		if want := "install one with: pvtr install <namespace>/<plugin_id>"; check.Fix != want {
 			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
+	})
+	t.Run("nothing installed keeps the selected hub", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		viper.Set("hub-url", "https://mirror.example.invalid")
+		check := doctorCheckPlugins(binDir, nil, nil)
+		want := "install one with: pvtr install <namespace>/<plugin_id> --binaries-path " + shellQuote(binDir) + " --hub-url https://mirror.example.invalid"
+		if check.Fix != want {
+			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
+	})
+	t.Run("nothing installed redacts hub credentials", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		viper.Set("hub-url", "https://user:secret@mirror.example.invalid")
+		check := doctorCheckPlugins(binDir, nil, nil)
+		if strings.Contains(check.Fix, "secret") {
+			t.Errorf("Fix leaked hub credentials: %q", check.Fix)
+		}
+		if want := " --hub-url <your hub URL>"; !strings.Contains(check.Fix, want) {
+			t.Errorf("Fix = %q, want it to contain %q", check.Fix, want)
 		}
 	})
 	t.Run("does not parse", func(t *testing.T) {
@@ -460,7 +502,7 @@ func dirNames(t *testing.T, dir string) []string {
 func TestDoctorCheckHub(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ok/v1/plugins" {
-			_, _ = w.Write([]byte(`{"items":[]}`))
+			_, _ = w.Write([]byte("{\"items\":[]}\n \t"))
 			return
 		}
 		w.WriteHeader(http.StatusBadGateway)
@@ -480,10 +522,11 @@ func TestDoctorCheckHub(t *testing.T) {
 		t.Errorf("unexpected fix %q", unreachable.Fix)
 	}
 	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://bad host"), doctorFail, "the hub URL is not a valid http or https URL")
+	expectDoctorCheck(t, doctorCheckHub(context.Background(), "http://:8080"), doctorFail, "the hub URL is not a valid http or https URL")
 }
 
 func TestDoctorCheckHub_InvalidPluginList(t *testing.T) {
-	for _, body := range []string{"<html>not a plugin list</html>", `{"items":{}}`} {
+	for _, body := range []string{"<html>not a plugin list</html>", `{"items":{}}`, `{"items":[]}garbage`, `{"items":[]}{"items":[]}`} {
 		t.Run(body, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/plugins" {
@@ -584,7 +627,10 @@ func TestDoctorCheckHub_NeverPrintsCredentials(t *testing.T) {
 	}{
 		{"password", "https://ci-user:s3cret@hub.example", "s3cret", "cannot reach https://hub.example: "},
 		{"user name token", "https://ghp_tokenvalue@hub.example", "ghp_tokenvalue", "cannot reach https://hub.example: "},
-		{"query token", "https://hub.example/api?token=s3cret", "s3cret", "cannot reach https://hub.example: "},
+		{"query token", "https://hub.example/api?token=s3cret", "s3cret", "the hub URL must not have a query or fragment"},
+		{"fragment token", "https://hub.example/api#s3cret", "s3cret", "the hub URL must not have a query or fragment"},
+		{"trailing question mark", "https://hub.example?", "unused", "the hub URL must not have a query or fragment"},
+		{"trailing hash", "https://hub.example/api#", "unused", "the hub URL must not have a query or fragment"},
 		{"path", "https://hub.example/t/s3cret", "s3cret", "cannot reach https://hub.example: "},
 		{"unparseable with password", "http://ci-user:s3cret@bad host", "s3cret", "the hub URL is not a valid http or https URL"},
 		{"control character", "https://ci-user:s3cret@hub.example\x7f", "s3cret", "the hub URL is not a valid http or https URL"},
@@ -601,6 +647,23 @@ func TestDoctorCheckHub_NeverPrintsCredentials(t *testing.T) {
 			}
 			if !strings.HasPrefix(check.Detail, tc.wantDetail) {
 				t.Errorf("detail = %q, want prefix %q", check.Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
+func TestDoctorCheckHubOffline_RejectsQueryAndFragment(t *testing.T) {
+	for _, hubURL := range []string{
+		"https://hub.example/api?token=s3cret",
+		"https://hub.example?",
+		"https://hub.example/api#s3cret",
+		"https://hub.example/api#",
+	} {
+		t.Run(hubURL, func(t *testing.T) {
+			check := doctorCheckHubOffline(context.Background(), hubURL)
+			expectDoctorCheck(t, check, doctorFail, "the hub URL must not have a query or fragment")
+			if strings.Contains(check.Detail, "s3cret") || strings.Contains(check.Fix, "s3cret") {
+				t.Errorf("secret leaked in offline hub check: detail=%q fix=%q", check.Detail, check.Fix)
 			}
 		})
 	}
@@ -818,6 +881,117 @@ func TestDoctorCmd_OutputFailureReturnsError(t *testing.T) {
 	}
 }
 
+func TestDoctorCheckBinariesPath_BrokenSymlink(t *testing.T) {
+	t.Run("broken symlink at binaries-path fails", func(t *testing.T) {
+		base := t.TempDir()
+		broken := filepath.Join(base, "bad-bin")
+		if err := os.Symlink(filepath.Join(base, "missing"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(broken)
+		expectDoctorCheck(t, check, doctorFail, broken+" is a broken symlink")
+	})
+
+	t.Run("symlink through regular file fails as broken symlink", func(t *testing.T) {
+		base := t.TempDir()
+		regular := filepath.Join(base, "file")
+		if err := os.WriteFile(regular, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(base, "bad-enotdir")
+		if err := os.Symlink(filepath.Join(regular, "sub"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(broken)
+		expectDoctorCheck(t, check, doctorFail, broken+" is a broken symlink")
+	})
+
+	t.Run("broken symlink at parent of binaries-path fails", func(t *testing.T) {
+		base := t.TempDir()
+		brokenParent := filepath.Join(base, "bad-parent")
+		if err := os.Symlink(filepath.Join(base, "missing"), brokenParent); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(filepath.Join(brokenParent, "bin"))
+		expectDoctorCheck(t, check, doctorFail, brokenParent+" is a broken symlink")
+	})
+
+	t.Run("valid symlink to existing directory passes", func(t *testing.T) {
+		base := t.TempDir()
+		realDir := filepath.Join(base, "real-bin")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(base, "good-bin")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		check := doctorCheckBinariesPath(link)
+		expectDoctorCheck(t, check, doctorOK, link)
+	})
+}
+
+func TestInspectWriteDirectory_BrokenSymlink(t *testing.T) {
+	t.Run("broken symlink at write-directory reports problem", func(t *testing.T) {
+		base := t.TempDir()
+		broken := filepath.Join(base, "bad-out")
+		if err := os.Symlink(filepath.Join(base, "missing"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(broken, "target"), 0o750); err == nil {
+			t.Fatal("expected os.MkdirAll to fail on broken symlink")
+		}
+		atFault, _, problem := inspectWriteDirectory(filepath.Join(broken, "target"))
+		if problem == nil {
+			t.Fatal("expected problem for broken symlink write-directory, got nil")
+		}
+		if atFault != broken {
+			t.Errorf("atFault = %q, want %q", atFault, broken)
+		}
+		if !strings.Contains(problem.reason, "is a broken symlink") {
+			t.Errorf("reason = %q, want broken symlink message", problem.reason)
+		}
+	})
+
+	t.Run("symlink through regular file reports broken symlink", func(t *testing.T) {
+		base := t.TempDir()
+		regular := filepath.Join(base, "file")
+		if err := os.WriteFile(regular, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(base, "bad-enotdir")
+		if err := os.Symlink(filepath.Join(regular, "sub"), broken); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		atFault, _, problem := inspectWriteDirectory(filepath.Join(broken, "target"))
+		if problem == nil {
+			t.Fatal("expected problem for ENOTDIR symlink write-directory, got nil")
+		}
+		if atFault != broken {
+			t.Errorf("atFault = %q, want %q", atFault, broken)
+		}
+		if !strings.Contains(problem.reason, "is a broken symlink") {
+			t.Errorf("reason = %q, want broken symlink message", problem.reason)
+		}
+	})
+
+	t.Run("valid symlink to writable directory passes", func(t *testing.T) {
+		base := t.TempDir()
+		realDir := filepath.Join(base, "real-out")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(base, "good-out")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		_, _, problem := inspectWriteDirectory(filepath.Join(link, "target"))
+		if problem != nil {
+			t.Errorf("expected nil problem for valid symlink directory, got %+v", problem)
+		}
+	})
+}
+
 func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
 	t.Run("escapes and tabs in plugins.json are stripped", func(t *testing.T) {
 		binDir := doctorEnv(t)
@@ -860,6 +1034,11 @@ func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
 			t.Errorf("binaries-path check keeps control runes: %q", binCheck.Detail)
 		}
 
+		emptyPluginsCheck := doctorCheckPlugins(viper.GetString("binaries-path"), nil, nil)
+		if strings.ContainsAny(emptyPluginsCheck.Fix, "\x1b\r\n\t") {
+			t.Errorf("empty plugins check fix keeps control runes: %q", emptyPluginsCheck.Fix)
+		}
+
 		writeCheck := doctorCheckWriteDirectory()
 		if strings.ContainsAny(writeCheck.Detail, "\x1b\r\n\t") {
 			t.Errorf("write-directory check keeps control runes: %q", writeCheck.Detail)
@@ -892,4 +1071,123 @@ func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
 			t.Errorf("doctor report allowed newline-forged row: %q", out)
 		}
 	})
+}
+
+func TestDoctorCmd_OfflineFailsInvalidHubURL(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+
+	t.Run("from config file", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		doctorInstall(t, binDir, []manifestPlugin{doctorGrcPlugin("acme/a", "1.0.0")})
+		doctorConfig(t, "hub-url: \"ftp://ci-user:s3cret@hub.example\"\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+
+		var stdout, stderr bytes.Buffer
+		c := newTestCLI(&stdout, "1.2.3", "abc", "now")
+		c.addDoctorCmd()
+		c.rootCmd.SetOut(&stdout)
+		c.rootCmd.SetErr(&stderr)
+		c.rootCmd.SetArgs([]string{"doctor", "--offline", "--json"})
+
+		err := c.rootCmd.Execute()
+		if err == nil || err.Error() != "2 checks failed" {
+			t.Fatalf("expected 2 failed checks, got %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		for _, output := range []string{stdout.String(), stderr.String()} {
+			if strings.Contains(output, "s3cret") || strings.Contains(output, "ci-user") {
+				t.Errorf("credentials leaked in doctor output:\n%s", output)
+			}
+		}
+		var report doctorReport
+		if jerr := json.Unmarshal(stdout.Bytes(), &report); jerr != nil {
+			t.Fatalf("invalid JSON: %v\n%s", jerr, stdout.String())
+		}
+		if report.Healthy {
+			t.Errorf("expected Healthy=false, got report: %+v", report)
+		}
+		var cfgCheck, hubCheck *doctorCheck
+		for i := range report.Checks {
+			switch report.Checks[i].Name {
+			case "config":
+				cfgCheck = &report.Checks[i]
+			case "hub":
+				hubCheck = &report.Checks[i]
+			}
+		}
+		if cfgCheck == nil || cfgCheck.Status != doctorFail {
+			t.Fatalf("expected failing config check, got %+v", cfgCheck)
+		}
+		expectDoctorFinding(t, *cfgCheck, "error: hub-url: the hub URL is not a valid http or https URL")
+		if hubCheck == nil || hubCheck.Status != doctorFail {
+			t.Fatalf("expected failing hub check under --offline, got %+v", hubCheck)
+		}
+		expectDoctorCheck(t, *hubCheck, doctorFail, "the hub URL is not a valid http or https URL")
+	})
+
+	t.Run("from PVTR_HUB_URL without config file", func(t *testing.T) {
+		doctorEnv(t)
+		t.Setenv("PVTR_HUB_URL", "ftp://ci-user:s3cret@hub.example")
+
+		var stdout, stderr bytes.Buffer
+		c := newTestCLI(&stdout, "1.2.3", "abc", "now")
+		c.addDoctorCmd()
+		c.rootCmd.SetOut(&stdout)
+		c.rootCmd.SetErr(&stderr)
+		c.rootCmd.SetArgs([]string{"doctor", "--offline", "--json"})
+
+		err := c.rootCmd.Execute()
+		if err == nil || err.Error() != "1 check failed" {
+			t.Fatalf("expected 1 failed check, got %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		for _, output := range []string{stdout.String(), stderr.String()} {
+			if strings.Contains(output, "s3cret") || strings.Contains(output, "ci-user") {
+				t.Errorf("credentials leaked in doctor output:\n%s", output)
+			}
+		}
+		var report doctorReport
+		if jerr := json.Unmarshal(stdout.Bytes(), &report); jerr != nil {
+			t.Fatalf("invalid JSON: %v\n%s", jerr, stdout.String())
+		}
+		if report.Healthy {
+			t.Errorf("expected Healthy=false, got report: %+v", report)
+		}
+		var cfgCheck, hubCheck *doctorCheck
+		for i := range report.Checks {
+			switch report.Checks[i].Name {
+			case "config":
+				cfgCheck = &report.Checks[i]
+			case "hub":
+				hubCheck = &report.Checks[i]
+			}
+		}
+		if cfgCheck == nil || cfgCheck.Status != doctorWarn {
+			t.Fatalf("expected warning config check without config file, got %+v", cfgCheck)
+		}
+		if hubCheck == nil || hubCheck.Status != doctorFail {
+			t.Fatalf("expected failing hub check under --offline, got %+v", hubCheck)
+		}
+		expectDoctorCheck(t, *hubCheck, doctorFail, "the hub URL is not a valid http or https URL")
+	})
+}
+
+// TestDoctorCmd_HintsNeverPrintHubPath checks the pasteable hints in doctor's
+// text and JSON output show a hub URL with a path only as the placeholder,
+// matching the hub check, which shows only the scheme and host.
+func TestDoctorCmd_HintsNeverPrintHubPath(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+	for _, args := range [][]string{{"--offline"}, {"--offline", "--json"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			binDir := doctorEnv(t)
+			plugin := doctorGrcPlugin("acme/a", "1.0.0")
+			doctorInstall(t, binDir, []manifestPlugin{plugin}, plugin.BinaryPath)
+			doctorConfig(t, "hub-url: \"https://mirror.example.invalid/team-a\"\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+
+			out, _ := runDoctorCmd(t, args...)
+			if strings.Contains(out, "team-a") {
+				t.Errorf("doctor printed the hub path:\n%s", out)
+			}
+			if !strings.Contains(out, "your hub URL") {
+				t.Errorf("expected a --hub-url placeholder in:\n%s", out)
+			}
+		})
+	}
 }
