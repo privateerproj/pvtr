@@ -648,7 +648,7 @@ func TestValidateConfig_BinaryDigest(t *testing.T) {
 
 	report := validateConfig("")
 	expectFinding(t, report, severityError, "targets.changed", "acme/changed@1.0.0 binary at "+filepath.Join(plugins, "changed")+" does not match the digest recorded at install")
-	expectFinding(t, report, severityError, "targets.changed", "reinstall it with `pvtr install acme/changed@1.0.0`")
+	expectFinding(t, report, severityError, "targets.changed", "reinstall it with `pvtr install acme/changed@1.0.0 --binaries-path "+plugins+"`")
 	// Only the version pvtr run would start is checked: the latest one when
 	// unpinned, the pinned one otherwise.
 	expectFinding(t, report, severityError, "targets.oldpinned", "acme/old@1.0.0 binary")

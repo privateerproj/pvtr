@@ -27,7 +27,7 @@ Use -l info to see each check as it runs.
 ```text
       --concurrency int                Max plugins to run in parallel; 0 means one per CPU; capped at 100 or the CPU count, whichever is larger; must not be negative (default 1)
       --include-payload[=true|false]   Include the raw evaluated payload in results output (large; useful for tracing)
-  -o, --output string                  Output format for results: yaml, json, sarif, or gemara (default "yaml")
+  -o, --output string                  Output format for results: yaml, json, sarif, gemara, junit, or markdown (default "yaml")
   -s, --service string                 Named service to execute from the config (alias for --target)
       --target string                  Named target to execute from the config
       --write[=true|false]             Keep all of the detailed result outputs in a file. Disabling does not disable log files (default true)
