@@ -645,3 +645,40 @@ func TestResultsCmd_DefaultGateMatchesRun(t *testing.T) {
 		})
 	}
 }
+
+func TestResultsCmd_CorruptedSuiteExitsInternalError(t *testing.T) {
+	t.Run("all-passing corrupted suite fails with InternalError", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		orch := sampleOrchestrator("t")
+		orch.Evaluation_Suites[0].CorruptedState = true
+		dir := t.TempDir()
+		writeResultsAs(t, dir, orch, "yaml")
+
+		out, err := runResults(t, dir)
+		if err == nil || exitCodeOf(err) != int(command.InternalError) {
+			t.Fatalf("expected InternalError (%d), got %v (code %d)\n%s", command.InternalError, err, exitCodeOf(err), out)
+		}
+		if !strings.Contains(err.Error(), "1 target left in a corrupted state: t") {
+			t.Errorf("error = %q, want corrupted target message", err.Error())
+		}
+		if !strings.Contains(out, "warning: the plugin could not undo its changes") {
+			t.Errorf("expected corrupted-state warning in output:\n%s", out)
+		}
+	})
+
+	t.Run("corrupted suite still fails with --fail-on none and --json", func(t *testing.T) {
+		t.Cleanup(viper.Reset)
+		orch := sampleOrchestrator("t")
+		orch.Evaluation_Suites[0].CorruptedState = true
+		dir := t.TempDir()
+		writeResultsAs(t, dir, orch, "yaml")
+
+		out, err := runResults(t, dir, "--fail-on", "none", "--json")
+		if err == nil || exitCodeOf(err) != int(command.InternalError) {
+			t.Fatalf("expected InternalError (%d), got %v (code %d)\n%s", command.InternalError, err, exitCodeOf(err), out)
+		}
+		if !strings.Contains(out, `"corrupted": true`) {
+			t.Errorf("expected JSON output to include corrupted flag:\n%s", out)
+		}
+	})
+}
