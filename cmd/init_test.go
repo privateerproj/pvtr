@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -752,6 +753,9 @@ func TestInitCmd_SanitizesOutputPathAndPluginRef(t *testing.T) {
 	if !strings.Contains(err.Error(), "cfg[31mRED[0m.yml already exists") {
 		t.Errorf("expected sanitized path in already-exists error, got: %q", err.Error())
 	}
+	if !errors.Is(err, fs.ErrExist) {
+		t.Errorf("expected already-exists error to unwrap to fs.ErrExist, got: %v", err)
+	}
 
 	fileParent := filepath.Join(t.TempDir(), "b\x1b[31mRED")
 	if err := os.WriteFile(fileParent, []byte("file"), 0o600); err != nil {
@@ -766,6 +770,28 @@ func TestInitCmd_SanitizesOutputPathAndPluginRef(t *testing.T) {
 	}
 	if !strings.Contains(mkdirErr.Error(), "b[31mRED") {
 		t.Errorf("expected sanitized path in creating-config-directory error, got: %q", mkdirErr.Error())
+	}
+	var pathErr *fs.PathError
+	if !errors.As(mkdirErr, &pathErr) {
+		t.Errorf("expected creating-config-directory error to preserve *fs.PathError, got: %T (%v)", mkdirErr, mkdirErr)
+	}
+}
+
+func TestWrapSanitized_PreservesErrorChain(t *testing.T) {
+	cause := &fs.PathError{Op: "open", Path: "a\x1b[31mRED.yml", Err: fs.ErrPermission}
+	err := wrapSanitized("creating config", cause)
+	if strings.ContainsRune(err.Error(), 0x1b) {
+		t.Errorf("Error() leaked raw escape byte: %q", err.Error())
+	}
+	if want := "creating config: open a[31mRED.yml: permission denied"; err.Error() != want {
+		t.Errorf("Error() = %q, want %q", err.Error(), want)
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("errors.Is(err, fs.ErrPermission) = false, want true")
+	}
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr != cause {
+		t.Errorf("errors.As(err, &pathErr) = %v, want %v", pathErr, cause)
 	}
 }
 
