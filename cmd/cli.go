@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"text/tabwriter"
 
@@ -302,33 +301,6 @@ func checkHelpAndCompletionArgs(root *cobra.Command) {
 // subcommand on the non-runnable root command (e.g. `pvtr foo`).
 func isRootLookupError(executedCmd, rootCmd *cobra.Command) bool {
 	return executedCmd == rootCmd && !rootCmd.Runnable()
-}
-
-// setupCloseHandler creates a signal listener on a new goroutine which will notify
-// the program if it receives an interrupt from the OS (SIGINT or SIGTERM).
-// It returns a cleanup function that stops signal notifications and terminates
-// the listener goroutine.
-// Shared across subcommands that perform long-running or interruptible work.
-func (c *CLI) setupCloseHandler() func() {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ch:
-			c.logger.Error("Execution was aborted by user")
-			os.Exit(int(command.Aborted))
-		case <-done:
-		}
-	}()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			signal.Stop(ch)
-			close(done)
-		})
-	}
 }
 
 // persistentPreRun initializes the logger and writer for use by all commands.
