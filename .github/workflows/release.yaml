@@ -75,10 +75,11 @@ jobs:
           repository: privateerproj/homebrew-tap
           token: ${{ steps.octo-sts.outputs.token }}
           path: homebrew-tap
-          persist-credentials: true # Required for git push of the formula update
+          persist-credentials: false
       - name: Update homebrew formula
         working-directory: homebrew-tap
         env:
+          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
           TAG: ${{ needs.release.outputs.full-tag }}
           DARWIN_SHA: ${{ steps.checksums.outputs.darwin_sha256 }}
           LINUX_AMD64_SHA: ${{ steps.checksums.outputs.linux_amd64_sha256 }}
@@ -92,8 +93,15 @@ jobs:
             exit 0
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add pvtr.rb
-          git commit -m "Brew formula update for pvtr version ${TAG}"
-          git push
+          # Commit through the contents API so GitHub signs the commit (Verified).
+          # A local git commit and push would land unsigned.
+          BRANCH=$(git rev-parse --abbrev-ref HEAD)
+          BLOB_SHA=$(git rev-parse "HEAD:pvtr.rb")
+          jq -n \
+            --arg message "Brew formula update for pvtr version ${TAG}" \
+            --arg content "$(base64 -w0 pvtr.rb)" \
+            --arg sha "$BLOB_SHA" \
+            --arg branch "$BRANCH" \
+            '{message: $message, content: $content, sha: $sha, branch: $branch}' \
+            | gh api --method PUT repos/privateerproj/homebrew-tap/contents/pvtr.rb --input - \
+              --jq '"Committed \(.commit.sha) (verified: \(.commit.verification.verified))"'
