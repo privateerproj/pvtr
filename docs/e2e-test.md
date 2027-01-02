@@ -17,6 +17,30 @@ needs no templates, hub or network. It checks that `verify`:
 * Refuses a local plugin when signed plugins are required.
 * Passes and says so when nothing is installed.
 
+## Benchmark tests
+
+`TestBenchmarkPlugin` builds an SDK plugin from
+`test/e2e/testdata/benchmark-plugin` and benchmarks the binary directly. The
+fixture records which loaders and steps ran and supplies deterministic API call
+counts. It requires no install, templates checkout, or hub.
+
+The test checks that:
+
+* Full runs time the orchestrator and selected catalog loaders and the applicable
+  steps. The JSON on stdout matches the plugin's report on disk, with wall-clock
+  time added by the harness.
+* A failed assessment still yields a successful benchmark and a failed
+  assessment result.
+* `--payload-only` skips evaluation and writes the benchmark report.
+* `PVTR_WRITE=false` runs all applicable steps and writes only timings.
+* A failed loader leaves the prior assessment result intact, clears the old
+  benchmark report, and allows a later run to write a fresh one.
+* A blocked report path is reported before any loader runs.
+* `--write-directory` selects an explicit destination. With no flag, the
+  benchmark uses its own temporary directory.
+
+Run this test by itself with `go test ./test/e2e -run '^TestBenchmarkPlugin$'`.
+
 ## Local plugin test
 
 `TestLocalPlugin` checks the path a plugin author takes with pvtr, from a catalog to
