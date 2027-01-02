@@ -377,8 +377,9 @@ var boolSettings = []string{
 
 // checkBool reports a true or false setting set to another value. pvtr run
 // reads such a value as false without saying so, which turns off a setting
-// that is on by default, such as write, or one set to turn a check on, such
-// as require-signed-plugins. YAML reads yes and on as strings, so they are
+// that is on by default, such as write. require-signed-plugins is the
+// exception: privateer-sdk reads it fail closed, so any value that is not
+// clearly false turns it on. YAML reads yes and on as strings, so they are
 // common examples. It accepts what viper's GetBool reads without an error.
 func checkBool(report *validationReport, key string) {
 	value := viper.Get(key)
@@ -386,9 +387,17 @@ func checkBool(report *validationReport, key string) {
 		return
 	}
 	if _, err := cast.ToBoolE(value); err != nil {
-		report.add(severityError, key, "%q is not true or false, so pvtr run reads it as false; use true or false", fmt.Sprint(value))
+		readAs := "false"
+		if failClosedBoolSettings[key] {
+			readAs = "true"
+		}
+		report.add(severityError, key, "%q is not true or false, so pvtr run reads it as %s; use true or false", fmt.Sprint(value), readAs)
 	}
 }
+
+// failClosedBoolSettings are the bool settings privateer-sdk reads as true
+// unless they are clearly false.
+var failClosedBoolSettings = map[string]bool{"require-signed-plugins": true}
 
 // targetsInConfig returns the key the SDK reads targets from and the targets
 // under it. Like the SDK, it uses "targets" when that map is non-empty and the

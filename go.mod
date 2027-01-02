@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/hashicorp/go-hclog v1.6.3
-	github.com/privateerproj/privateer-sdk v1.38.4
+	github.com/privateerproj/privateer-sdk v1.39.0
 	github.com/spf13/cast v1.11.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
