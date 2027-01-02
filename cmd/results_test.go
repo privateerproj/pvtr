@@ -112,7 +112,9 @@ func TestWriteResultsReport(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	writeResultsReport(&buf, report, statusFlagValues["failed"])
+	if err := writeResultsReport(&buf, report, statusFlagValues["failed"]); err != nil {
+		t.Fatal(err)
+	}
 
 	want := "my-repo: Failed (github-repo 0.2.0)\n" +
 		"  file: " + path + "\n" +
@@ -135,7 +137,9 @@ func TestWriteResultsReport_StatusAllListsEveryControlWorstFirst(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	writeResultsReport(&buf, report, statusFlagValues["all"])
+	if err := writeResultsReport(&buf, report, statusFlagValues["all"]); err != nil {
+		t.Fatal(err)
+	}
 	out := buf.String()
 
 	order := []string{"Failed OSPS-AC-03", "Needs Review OSPS-DO-01", "Passed OSPS-AC-01", "Not Applicable OSPS-QA-07"}
@@ -595,7 +599,9 @@ func TestWriteResultsReport_DropsControlCharactersFromFileText(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	writeResultsReport(&buf, report, statusFlagValues["all"])
+	if err := writeResultsReport(&buf, report, statusFlagValues["all"]); err != nil {
+		t.Fatal(err)
+	}
 	out := buf.String()
 
 	if strings.ContainsAny(out, esc+"\r") {
