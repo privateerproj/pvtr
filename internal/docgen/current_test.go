@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -91,4 +92,15 @@ func TestReleaseFilesAreCurrent(t *testing.T) {
 			}
 		}
 	}
+}
+
+// HOME is / for a user with no home directory, as in a container run with
+// --user. make docs and these checks must still give the committed files.
+func TestFilesAreCurrent_RootHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("HOME does not set the home directory on Windows")
+	}
+	t.Setenv("HOME", "/")
+	t.Run("reference", TestReferenceIsCurrent)
+	t.Run("release files", TestReleaseFilesAreCurrent)
 }
