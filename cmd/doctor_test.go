@@ -26,6 +26,7 @@ import (
 func doctorEnv(t *testing.T) string {
 	t.Helper()
 	t.Cleanup(viper.Reset)
+	t.Setenv("PVTR_HUB_URL", "")
 	binDir := filepath.Join(t.TempDir(), "bin")
 	viper.Set("binaries-path", binDir)
 	viper.Set("write-directory", filepath.Join(t.TempDir(), "results"))
@@ -281,6 +282,7 @@ func TestDoctorCheckBinariesPath(t *testing.T) {
 }
 
 func TestDoctorCheckPlugins(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
 	t.Run("nothing installed", func(t *testing.T) {
 		binDir := doctorEnv(t)
 		manifest, err := loadManifestPlugins(binDir)
@@ -301,6 +303,26 @@ func TestDoctorCheckPlugins(t *testing.T) {
 		check := doctorCheckPlugins(binDir, nil, nil)
 		if want := "install one with: pvtr install <namespace>/<plugin_id>"; check.Fix != want {
 			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
+	})
+	t.Run("nothing installed keeps the selected hub", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		viper.Set("hub-url", "https://mirror.example.invalid")
+		check := doctorCheckPlugins(binDir, nil, nil)
+		want := "install one with: pvtr install <namespace>/<plugin_id> --binaries-path " + shellQuote(binDir) + " --hub-url https://mirror.example.invalid"
+		if check.Fix != want {
+			t.Errorf("Fix = %q, want %q", check.Fix, want)
+		}
+	})
+	t.Run("nothing installed redacts hub credentials", func(t *testing.T) {
+		binDir := doctorEnv(t)
+		viper.Set("hub-url", "https://user:secret@mirror.example.invalid")
+		check := doctorCheckPlugins(binDir, nil, nil)
+		if strings.Contains(check.Fix, "secret") {
+			t.Errorf("Fix leaked hub credentials: %q", check.Fix)
+		}
+		if want := " --hub-url <your hub URL>"; !strings.Contains(check.Fix, want) {
+			t.Errorf("Fix = %q, want it to contain %q", check.Fix, want)
 		}
 	})
 	t.Run("does not parse", func(t *testing.T) {
@@ -480,7 +502,7 @@ func dirNames(t *testing.T, dir string) []string {
 func TestDoctorCheckHub(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ok/v1/plugins" {
-			_, _ = w.Write([]byte(`{"items":[]}`))
+			_, _ = w.Write([]byte("{\"items\":[]}\n \t"))
 			return
 		}
 		w.WriteHeader(http.StatusBadGateway)
@@ -504,7 +526,7 @@ func TestDoctorCheckHub(t *testing.T) {
 }
 
 func TestDoctorCheckHub_InvalidPluginList(t *testing.T) {
-	for _, body := range []string{"<html>not a plugin list</html>", `{"items":{}}`} {
+	for _, body := range []string{"<html>not a plugin list</html>", `{"items":{}}`, `{"items":[]}garbage`, `{"items":[]}{"items":[]}`} {
 		t.Run(body, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/plugins" {
@@ -605,7 +627,10 @@ func TestDoctorCheckHub_NeverPrintsCredentials(t *testing.T) {
 	}{
 		{"password", "https://ci-user:s3cret@hub.example", "s3cret", "cannot reach https://hub.example: "},
 		{"user name token", "https://ghp_tokenvalue@hub.example", "ghp_tokenvalue", "cannot reach https://hub.example: "},
-		{"query token", "https://hub.example/api?token=s3cret", "s3cret", "cannot reach https://hub.example: "},
+		{"query token", "https://hub.example/api?token=s3cret", "s3cret", "the hub URL must not have a query or fragment"},
+		{"fragment token", "https://hub.example/api#s3cret", "s3cret", "the hub URL must not have a query or fragment"},
+		{"trailing question mark", "https://hub.example?", "unused", "the hub URL must not have a query or fragment"},
+		{"trailing hash", "https://hub.example/api#", "unused", "the hub URL must not have a query or fragment"},
 		{"path", "https://hub.example/t/s3cret", "s3cret", "cannot reach https://hub.example: "},
 		{"unparseable with password", "http://ci-user:s3cret@bad host", "s3cret", "the hub URL is not a valid http or https URL"},
 		{"control character", "https://ci-user:s3cret@hub.example\x7f", "s3cret", "the hub URL is not a valid http or https URL"},
@@ -622,6 +647,23 @@ func TestDoctorCheckHub_NeverPrintsCredentials(t *testing.T) {
 			}
 			if !strings.HasPrefix(check.Detail, tc.wantDetail) {
 				t.Errorf("detail = %q, want prefix %q", check.Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
+func TestDoctorCheckHubOffline_RejectsQueryAndFragment(t *testing.T) {
+	for _, hubURL := range []string{
+		"https://hub.example/api?token=s3cret",
+		"https://hub.example?",
+		"https://hub.example/api#s3cret",
+		"https://hub.example/api#",
+	} {
+		t.Run(hubURL, func(t *testing.T) {
+			check := doctorCheckHubOffline(context.Background(), hubURL)
+			expectDoctorCheck(t, check, doctorFail, "the hub URL must not have a query or fragment")
+			if strings.Contains(check.Detail, "s3cret") || strings.Contains(check.Fix, "s3cret") {
+				t.Errorf("secret leaked in offline hub check: detail=%q fix=%q", check.Detail, check.Fix)
 			}
 		})
 	}
@@ -992,6 +1034,11 @@ func TestDoctor_SanitizesUntrustedOutput(t *testing.T) {
 			t.Errorf("binaries-path check keeps control runes: %q", binCheck.Detail)
 		}
 
+		emptyPluginsCheck := doctorCheckPlugins(viper.GetString("binaries-path"), nil, nil)
+		if strings.ContainsAny(emptyPluginsCheck.Fix, "\x1b\r\n\t") {
+			t.Errorf("empty plugins check fix keeps control runes: %q", emptyPluginsCheck.Fix)
+		}
+
 		writeCheck := doctorCheckWriteDirectory()
 		if strings.ContainsAny(writeCheck.Detail, "\x1b\r\n\t") {
 			t.Errorf("write-directory check keeps control runes: %q", writeCheck.Detail)
@@ -1120,4 +1167,27 @@ func TestDoctorCmd_OfflineFailsInvalidHubURL(t *testing.T) {
 		}
 		expectDoctorCheck(t, *hubCheck, doctorFail, "the hub URL is not a valid http or https URL")
 	})
+}
+
+// TestDoctorCmd_HintsNeverPrintHubPath checks the pasteable hints in doctor's
+// text and JSON output show a hub URL with a path only as the placeholder,
+// matching the hub check, which shows only the scheme and host.
+func TestDoctorCmd_HintsNeverPrintHubPath(t *testing.T) {
+	t.Setenv("PVTR_HUB_URL", "")
+	for _, args := range [][]string{{"--offline"}, {"--offline", "--json"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			binDir := doctorEnv(t)
+			plugin := doctorGrcPlugin("acme/a", "1.0.0")
+			doctorInstall(t, binDir, []manifestPlugin{plugin}, plugin.BinaryPath)
+			doctorConfig(t, "hub-url: \"https://mirror.example.invalid/team-a\"\ntargets:\n  a:\n    plugin: acme/a\n    policy:\n      catalogs: [c]\n      applicability: [x]\n")
+
+			out, _ := runDoctorCmd(t, args...)
+			if strings.Contains(out, "team-a") {
+				t.Errorf("doctor printed the hub path:\n%s", out)
+			}
+			if !strings.Contains(out, "your hub URL") {
+				t.Errorf("expected a --hub-url placeholder in:\n%s", out)
+			}
+		})
+	}
 }

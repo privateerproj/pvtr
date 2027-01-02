@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/privateerproj/privateer-sdk/config"
+	"github.com/privateerproj/privateer-sdk/utils"
 	"github.com/spf13/viper"
 )
 
@@ -33,8 +34,12 @@ func checkWriteDirectory(report *validationReport, key string, targets []string)
 	unsearchable := cannotSearch(dir)
 	reportedShared := false
 	for _, name := range targets {
-		targetDir := filepath.Join(dir, name)
 		scope := key + "." + name + ".write-directory"
+		if !filepath.IsLocal(name) {
+			report.add(severityError, scope, "%s", nonLocalTargetNameMessage(name))
+			continue
+		}
+		targetDir := filepath.Join(dir, utils.SafeFileName(name))
 		if info, err := os.Stat(targetDir); err == nil && info.IsDir() {
 			if !checkExistingRunOutputs(report, scope, targetDir, name, format) {
 				continue
@@ -74,9 +79,12 @@ func runWritesEnabled() bool {
 // When both outputs exist, the SDK opens them in place, so write permission
 // on the directory itself is only needed when creating an output.
 func checkExistingRunOutputs(report *validationReport, scope, dir, target, format string) (needsDirectoryWrite bool) {
-	// Mirror SDK Config.SetupLogging and EvaluationOrchestrator.WriteResults.
-	// The SDK uses stderr in place of a log file for the overview service.
-	names := []string{target + ".log", target + "." + format}
+	// Mirror SDK Config.SetupLogging and EvaluationOrchestrator.WriteResults,
+	// which sanitize target names with utils.SafeFileName before building the
+	// output paths. The SDK uses stderr in place of a log file for the overview
+	// service.
+	safeName := utils.SafeFileName(target)
+	names := []string{safeName + ".log", safeName + "." + format}
 	if target == "overview" {
 		names = names[1:]
 	}
@@ -176,9 +184,48 @@ func selectedRunOutputTargets() []string {
 	return names
 }
 
+func nonLocalTargetNameMessage(name string) string {
+	return fmt.Sprintf("target name %q is not a local path; avoid '..', leading '/', or absolute paths so plugins keep logs and results inside write-directory", name)
+}
+
+// checkLocalTargetNames reports target names that are not local paths
+// (such as "..", "../escape", or absolute paths). Plugins built on SDK
+// versions older than v1.38.4 join the raw target name with write-directory,
+// so a non-local name would write outside write-directory.
+func checkLocalTargetNames(report *validationReport, key string, targets []string) {
+	for _, name := range targets {
+		if !filepath.IsLocal(name) {
+			report.add(severityError, key+"."+name, "%s", nonLocalTargetNameMessage(name))
+		}
+	}
+}
+
+func localTargetNames(targets []string) []string {
+	out := make([]string, 0, len(targets))
+	for _, name := range targets {
+		if filepath.IsLocal(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func preflightRunOutputs() error {
+	key := targetsKeyFor(len(viper.GetStringMap("targets")) > 0)
+	targets := selectedRunOutputTargets()
+
+	var nameReport validationReport
+	checkLocalTargetNames(&nameReport, key, targets)
+	if len(nameReport.Findings) > 0 {
+		messages := make([]string, 0, len(nameReport.Findings))
+		for _, finding := range nameReport.Findings {
+			messages = append(messages, finding.Message)
+		}
+		return newBadUsageErrorNoUsage(errors.New(strings.Join(messages, "\n")))
+	}
+
 	var report validationReport
-	checkWriteDirectory(&report, targetsKeyFor(len(viper.GetStringMap("targets")) > 0), selectedRunOutputTargets())
+	checkWriteDirectory(&report, key, targets)
 	if len(report.Findings) == 0 {
 		return nil
 	}
