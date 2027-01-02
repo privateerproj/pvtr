@@ -63,7 +63,8 @@ SARIF files are listed but not summarized.
 The exit status is the one pvtr run uses, so a CI gate can tell the outcomes
 apart: 1 when a control has a result --fail-on counts as a failure; 4 for an
 invalid --status or --fail-on, a results directory or target that is missing,
-or a result file that cannot be read; 5 when the results show nothing was
+a result file that cannot be read, or a target with no results to summarize
+(a SARIF file, or a run that wrote none); 5 when the results show nothing was
 evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 		Example: `  pvtr results
   pvtr results --status all
@@ -119,6 +120,15 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 			if readErr != nil {
 				return newBadUsageErrorNoUsage(errors.New(printableText(readErr.Error())))
 			}
+			// A target the SDK lists with a note and no suites has no control
+			// results to summarize: a SARIF file, or a plugin that logged a run
+			// but wrote no results. The SDK counts it once as Unknown, which the
+			// default --fail-on counts as a failure, but no control failed, so
+			// it is a usage problem and not a failed gate, whatever --fail-on is.
+			if unsummarized := unsummarizedTargets(report); len(unsummarized) > 0 {
+				return newBadUsageErrorNoUsage(fmt.Errorf("%s with no results to summarize: %s",
+					countNoun(len(unsummarized), "target"), strings.Join(unsummarized, "; ")))
+			}
 			if n := report.Count(failing...); n > 0 {
 				return fmt.Errorf("%s with a failing result (--fail-on %s)", countNoun(n, "control"), failOn)
 			}
@@ -137,6 +147,19 @@ evaluated (every control or suite Not Run), which --fail-on none turns off.`,
 	resultsCmd.Flags().Bool("json", false, "Print the full summary as JSON")
 
 	c.rootCmd.AddCommand(resultsCmd)
+}
+
+// unsummarizedTargets describes each target the SDK listed with a note and no
+// suites, as "<target>: <note>". The text comes from the results directory, so
+// it is cleaned for the terminal.
+func unsummarizedTargets(report results.Report) []string {
+	var out []string
+	for _, t := range report.Targets {
+		if t.Note != "" && len(t.Suites) == 0 {
+			out = append(out, fmt.Sprintf("%s: %s", printableText(t.Target), printableText(t.Note)))
+		}
+	}
+	return out
 }
 
 // notRunTargets counts the targets whose results show nothing was evaluated.

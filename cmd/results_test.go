@@ -286,19 +286,48 @@ func TestCountNoun(t *testing.T) {
 	}
 }
 
-// The command lists what the SDK summarized, with a note for a SARIF file, which
-// has no control results to count.
-func TestResultsCmd_SARIFIsListedWithANote(t *testing.T) {
-	t.Cleanup(viper.Reset)
-	dir := t.TempDir()
-	writeResultsAs(t, dir, sampleOrchestrator("sarif-target"), "sarif")
+// A SARIF file has no control results, and neither does a target whose plugin
+// logged a run but wrote no results. The SDK lists such a target with a note and
+// counts it once as Unknown, which the default --fail-on counts as a failure,
+// but no control failed: this is a usage problem and exits 4 with a message that
+// names the target, whatever --fail-on is.
+func TestResultsCmd_TargetWithNoResultsToSummarizeExitsBadUsage(t *testing.T) {
+	sarif := t.TempDir()
+	writeResultsAs(t, sarif, sampleOrchestrator("sarif-target"), "sarif")
 
-	out, err := runResults(t, dir, "--fail-on", "none")
-	if err != nil {
-		t.Fatalf("results: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "sarif-target: Unknown") || !strings.Contains(out, "note:") {
-		t.Errorf("expected the SARIF target listed with a note, got:\n%s", out)
+	logOnly := t.TempDir()
+	mustWrite(t, filepath.Join(logOnly, "no-results", "no-results.log"), "started\n")
+
+	mixed := t.TempDir()
+	writeResultsAs(t, mixed, sampleOrchestrator("failing"), "yaml")
+	writeResultsAs(t, mixed, sampleOrchestrator("sarif-target"), "sarif")
+
+	for name, tc := range map[string]struct {
+		args   []string
+		target string // named in the error
+		listed string // in the printed report
+	}{
+		"a SARIF file":                     {[]string{sarif}, "sarif-target", "sarif-target: Unknown"},
+		"a SARIF file with --fail-on none": {[]string{sarif, "--fail-on", "none"}, "sarif-target", "sarif-target: Unknown"},
+		"a run that wrote no results":      {[]string{logOnly}, "no-results", "no-results: Unknown"},
+		"a SARIF file beside a failure":    {[]string{mixed}, "sarif-target", "failing: Failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(viper.Reset)
+			out, err := runResults(t, tc.args...)
+			if got := exitCodeOf(err); got != int(command.BadUsage) {
+				t.Fatalf("exit code = %d (%v), want %d\n%s", got, err, command.BadUsage, out)
+			}
+			if !strings.Contains(err.Error(), tc.target) || !strings.Contains(err.Error(), "no results to summarize") {
+				t.Errorf("error %q does not name the target %q and say it has no results to summarize", err, tc.target)
+			}
+			if strings.Contains(err.Error(), "failing result") {
+				t.Errorf("error %q claims a control failed, but none did", err)
+			}
+			if !strings.Contains(out, tc.listed) {
+				t.Errorf("expected %q in the report, got:\n%s", tc.listed, out)
+			}
+		})
 	}
 }
 
